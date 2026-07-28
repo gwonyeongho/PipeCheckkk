@@ -1,0 +1,80 @@
+const configuredBaseUrl =
+  import.meta.env.VITE_API_BASE_URL ?? '/backend-api';
+const configuredOrigin =
+  import.meta.env.VITE_API_ORIGIN ?? 'https://i15c102.p.ssafy.io';
+
+export const API_BASE_URL = configuredBaseUrl.replace(/\/+$/, '');
+export const API_ORIGIN = configuredOrigin.replace(/\/+$/, '');
+export const USE_MOCK = String(import.meta.env.VITE_USE_MOCK ?? 'true') !== 'false';
+
+export class ApiError extends Error {
+  readonly status: number;
+  readonly body?: unknown;
+
+  constructor(status: number, message: string, body?: unknown) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.body = body;
+  }
+}
+
+function getErrorMessage(body: unknown, fallback: string): string {
+  if (typeof body === 'string' && body.trim()) return body;
+  if (!body || typeof body !== 'object' || !('detail' in body)) return fallback;
+
+  const detail = (body as { detail?: unknown }).detail;
+  if (typeof detail === 'string') return detail;
+  if (Array.isArray(detail)) {
+    return detail
+      .map((item) =>
+        item && typeof item === 'object' && 'msg' in item
+          ? String((item as { msg: unknown }).msg)
+          : String(item),
+      )
+      .join(', ');
+  }
+  return fallback;
+}
+
+export async function apiRequest<T>(
+  path: string,
+  options: RequestInit = {},
+): Promise<T> {
+  const headers = new Headers(options.headers);
+  if (options.body && !(options.body instanceof FormData)) {
+    headers.set('Content-Type', 'application/json');
+  }
+
+  const normalizedPath = path.startsWith('/') ? path : `/${path}`;
+  const response = await fetch(`${API_BASE_URL}${normalizedPath}`, {
+    ...options,
+    headers,
+  });
+
+  if (!response.ok) {
+    const contentType = response.headers.get('content-type') ?? '';
+    let body: unknown;
+    try {
+      body = contentType.includes('application/json')
+        ? await response.json()
+        : await response.text();
+    } catch {
+      body = undefined;
+    }
+
+    throw new ApiError(
+      response.status,
+      getErrorMessage(body, `API 요청 실패: ${response.status}`),
+      body,
+    );
+  }
+
+  if (response.status === 204) return undefined as T;
+
+  const contentType = response.headers.get('content-type') ?? '';
+  if (!contentType.includes('application/json')) {
+    return (await response.text()) as T;
+  }
+  return response.json() as Promise<T>;
+}
