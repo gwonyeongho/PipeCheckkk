@@ -1,5 +1,5 @@
 import { AppTab } from '../types';
-import { Bell, Settings, Droplet } from 'lucide-react';
+import { Droplet } from 'lucide-react';
 
 interface HeaderProps {
   activeTab: AppTab;
@@ -7,7 +7,7 @@ interface HeaderProps {
   unreadNotificationsCount: number;
 }
 
-export default function Header({ activeTab, setActiveTab, unreadNotificationsCount }: HeaderProps) {
+export default function Header({ activeTab, setActiveTab }: HeaderProps) {
   return (
     <header className="sticky top-0 z-50 flex items-center justify-between h-[72px] px-6 bg-white border-b border-[#e2e2e9] shadow-sm">
       {/* Brand Logo & Name */}
@@ -52,23 +52,7 @@ export default function Header({ activeTab, setActiveTab, unreadNotificationsCou
       </nav>
 
       {/* Right Controls */}
-      <div className="flex items-center space-x-5">
-        {/* Bell Button */}
-        <button className="relative p-2 text-[#737782] transition-colors rounded-full hover:bg-[#f3f3fa] hover:text-[#1a1b20] cursor-pointer">
-          <Bell className="w-[20px] h-[20px]" />
-          {unreadNotificationsCount > 0 && (
-            <span className="absolute top-[6px] right-[6px] flex w-2.5 h-2.5 bg-[#ba1a1a] border-2 border-white rounded-full animate-pulse" />
-          )}
-        </button>
-
-        {/* Settings Button */}
-        <button className="p-2 text-[#737782] transition-colors rounded-full hover:bg-[#f3f3fa] hover:text-[#1a1b20] cursor-pointer">
-          <Settings className="w-[20px] h-[20px]" />
-        </button>
-
-        {/* Vertical Divider */}
-        <div className="w-[1px] h-5 bg-[#c3c6d3]" />
-
+      <div className="flex items-center">
         {/* User Info */}
         <div className="flex items-center space-x-2.5">
           <div className="flex items-center justify-center w-8 h-8 rounded-full bg-[#cadaff] text-[#0f458f] text-xs font-bold shadow-inner">

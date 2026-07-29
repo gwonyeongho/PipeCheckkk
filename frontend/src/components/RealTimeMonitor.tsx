@@ -405,7 +405,7 @@ export default function RealTimeMonitor({
     { time: new Date().toTimeString().split(' ')[0], text: '카메라와 Raspberry Pi 연결 상태를 확인하고 있습니다.', type: 'info' },
     { time: new Date().toTimeString().split(' ')[0], text: 'AI Agent와 모터 제어는 아직 연결되지 않았습니다.', type: 'warn' },
   ]);
-  const [progressSummary, setProgressSummary] = useState<string>('AI Agent 연결 후 탐사 진행 상황을 요약합니다.');
+  const [progressSummary, setProgressSummary] = useState<string>('');
   const [progressSummaryTime, setProgressSummaryTime] = useState<string>('--:--:--');
   const [completedInspectionLogs, setCompletedInspectionLogs] = useState<InspectionLog[]>([]);
   const resultUi = missionUiState(agentMission);
@@ -429,7 +429,10 @@ export default function RealTimeMonitor({
   const applyMissionSnapshot = (mission: AgentMissionSnapshot) => {
     const ui = missionUiState(mission);
     setAgentMission(mission);
-    if (mission.message?.trim()) {
+    if (mission.state === 'IDLE') {
+      setProgressSummary('');
+      setProgressSummaryTime('--:--:--');
+    } else if (mission.message?.trim()) {
       setProgressSummary(mission.message.trim());
       setProgressSummaryTime(new Date().toTimeString().split(' ')[0]);
     }
@@ -908,8 +911,10 @@ export default function RealTimeMonitor({
                 </tr>
                 <tr>
                   <td className="py-3 px-3 text-[#9ca3af] font-bold">점검 진행률</td>
-                  <td className="py-3 px-3 text-right font-mono text-xs font-black text-[#6ea0ff]">
-                    {inspectionProgress.toFixed(1)}%
+                  <td className={`py-3 px-3 text-right text-xs font-black ${
+                    status === '점검 전' ? 'font-sans text-white' : 'font-mono text-[#6ea0ff]'
+                  }`}>
+                    {status === '점검 전' ? '정보 없음' : `${inspectionProgress.toFixed(1)}%`}
                   </td>
                 </tr>
               </tbody>
@@ -1157,15 +1162,19 @@ export default function RealTimeMonitor({
                   Agent AI
                 </span>
               </div>
-              <div className="flex items-center gap-2 rounded-lg bg-[#f3f3fa] px-3 py-2.5">
-                <Activity className="h-4 w-4 shrink-0 text-[#0f458f]" />
-                <p className="min-w-0 flex-1 truncate text-[11px] font-bold text-[#434751]" title={progressSummary}>
-                  {progressSummary}
-                </p>
-              </div>
-              <p className="text-right font-mono text-[10px] text-[#737782]">
-                최근 업데이트 {progressSummaryTime}
-              </p>
+              {progressSummary && (
+                <>
+                  <div className="flex items-center gap-2 rounded-lg bg-[#f3f3fa] px-3 py-2.5">
+                    <Activity className="h-4 w-4 shrink-0 text-[#0f458f]" />
+                    <p className="min-w-0 flex-1 truncate text-[11px] font-bold text-[#434751]" title={progressSummary}>
+                      {progressSummary}
+                    </p>
+                  </div>
+                  <p className="text-right font-mono text-[10px] text-[#737782]">
+                    최근 업데이트 {progressSummaryTime}
+                  </p>
+                </>
+              )}
             </div>
 
             <div className="bg-white p-4 rounded-xl border border-[#c3c6d3] shadow-2xs space-y-2">
