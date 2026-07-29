@@ -3,4 +3,3 @@ uvicorn[standard]
 pymongo
 pydantic-settings
 python-multipart
-EOF

@@ -122,13 +122,13 @@ async def update_session(
         exclude_none=True,
     )
 
-    session_status = update_data.get("status")
-    if session_status is not None:
-        update_data["status"] = session_status.value
+    if payload.status is not None:
+        update_data["status"] = payload.status.value
 
-    defect_summary = update_data.get("defect_summary")
-    if defect_summary is not None:
-        update_data["defect_summary"] = defect_summary.model_dump()
+    if payload.defect_summary is not None:
+        update_data["defect_summary"] = (
+            payload.defect_summary.model_dump()
+        )
 
     if (
         update_data.get("status")

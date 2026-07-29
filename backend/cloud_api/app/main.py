@@ -1,9 +1,14 @@
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from app.domain.sessions.router import router as sessions_router
 
 from app.core.config import get_settings
 from app.db.mongodb import mongodb_lifespan
+from app.domain.defects.router import router as defects_router
+from app.domain.drive_logs.router import router as drive_logs_router
+from app.domain.reconstructions.router import router as reconstructions_router
+from app.domain.reports.router import router as reports_router
+from app.domain.resources.router import router as resources_router
+from app.domain.sessions.router import router as sessions_router
 
 settings = get_settings()
 
@@ -26,6 +31,11 @@ app.add_middleware(
 )
 
 app.include_router(sessions_router)
+app.include_router(defects_router)
+app.include_router(drive_logs_router)
+app.include_router(reports_router)
+app.include_router(resources_router)
+app.include_router(reconstructions_router)
 
 @app.get("/api/health")
 async def health_check(request: Request) -> dict[str, str]:

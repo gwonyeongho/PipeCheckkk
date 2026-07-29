@@ -5,6 +5,7 @@ from fastapi import FastAPI
 from pymongo import AsyncMongoClient
 
 from app.core.config import get_settings
+from app.db.indexes import ensure_database_indexes
 
 
 @asynccontextmanager
@@ -19,14 +20,7 @@ async def mongodb_lifespan(app: FastAPI) -> AsyncIterator[None]:
     # 서버 시작 전에 MongoDB 연결 여부 확인
     await database.command("ping")
 
-    await database.sessions.create_index(
-    "id",
-    unique=True,
-)
-
-    await database.sessions.create_index(
-        [("started_at", -1)],
-    )
+    await ensure_database_indexes(database)
 
     app.state.mongodb_client = client
     app.state.database = database
