@@ -41,21 +41,16 @@ export default function App() {
     USE_MOCK ? 'REP-20260721-001' : '',
   );
   const [newInspectionTrigger, setNewInspectionTrigger] = useState<number>(0);
-  const [loading, setLoading] = useState<boolean>(false);
-  const [error, setError] = useState<string | null>(null);
-  const [backendConnected, setBackendConnected] = useState<boolean>(false);
 
   useEffect(() => {
     if (USE_MOCK) {
-      setBackendConnected(false);
-      setError(null);
+      console.info('[FastAPI] Mock 모드로 실행 중입니다.');
       return;
     }
 
     const controller = new AbortController();
     const loadFastApiData = async () => {
-      setLoading(true);
-      setError(null);
+      console.info('[FastAPI] 연결 확인 중...');
       try {
         const [apiSessions, apiReports, apiOperators, apiRobots] =
           await Promise.all([
@@ -132,13 +127,12 @@ export default function App() {
           setSelectedDate(nextReports[0].date);
           setSelectedReportId(nextReports[0].id);
         }
-        setBackendConnected(true);
+        console.info('[FastAPI] 연결됨');
       } catch (caught) {
         if (controller.signal.aborted) return;
-        setBackendConnected(false);
-        setError(caught instanceof Error ? caught.message : 'FastAPI 연결에 실패했습니다.');
-      } finally {
-        if (!controller.signal.aborted) setLoading(false);
+        const message =
+          caught instanceof Error ? caught.message : 'FastAPI 연결에 실패했습니다.';
+        console.error('[FastAPI] 데이터 조회 실패:', message);
       }
     };
 
@@ -170,10 +164,9 @@ export default function App() {
         review_status: nextStatus,
         action_type: nextActionType,
       }).catch((caught) => {
-        setError(
-          caught instanceof Error
-            ? `결함 정보 저장 실패: ${caught.message}`
-            : '결함 정보 저장에 실패했습니다.',
+        console.error(
+          '[FastAPI] 결함 정보 저장 실패:',
+          caught instanceof Error ? caught.message : '알 수 없는 오류',
         );
       });
     }
@@ -200,27 +193,6 @@ export default function App() {
         setActiveTab={setActiveTab}
         unreadNotificationsCount={unreadNotifications}
       />
-
-      {(loading || error || !USE_MOCK) && (
-        <div
-          role="status"
-          className={`px-4 py-1.5 text-[11px] font-semibold border-b ${
-            error
-              ? 'bg-red-50 text-red-700 border-red-200'
-              : backendConnected
-              ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-              : 'bg-slate-50 text-slate-600 border-slate-200'
-          }`}
-        >
-          {loading
-            ? 'FastAPI 연결 확인 중...'
-            : error
-            ? `FastAPI 데이터 조회 실패: ${error}`
-            : backendConnected
-            ? 'FastAPI 연결됨'
-            : 'Mock 모드'}
-        </div>
-      )}
 
       {/* Main Content Area based on selected Tab */}
       <div className="flex-1 flex flex-col">
