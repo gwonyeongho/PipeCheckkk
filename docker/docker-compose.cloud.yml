@@ -1,3 +1,5 @@
+name: sewer-cloud
+
 services:
   mongodb:
     image: mongo:7.0
@@ -32,11 +34,11 @@ services:
 
   cloud-api:
     build:
-      context: ./backend/cloud_api
+      context: ../backend/cloud_api
     container_name: sewer-cloud-api
     restart: unless-stopped
     env_file:
-      - ./backend/cloud_api/.env
+      - ../backend/cloud_api/.env
     ports:
       - "127.0.0.1:8001:8000"
     depends_on:
