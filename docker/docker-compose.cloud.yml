@@ -1,0 +1,55 @@
+name: sewer-cloud
+
+services:
+  mongodb:
+    image: mongo:7.0
+    container_name: sewer-mongodb
+    restart: unless-stopped
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: sewer_user
+      MONGO_INITDB_ROOT_PASSWORD: sewer_password
+      MONGO_INITDB_DATABASE: sewer_inspection
+    volumes:
+      - mongodb_data:/data/db
+    networks:
+      - sewer-cloud
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "mongosh",
+          "--quiet",
+          "--username",
+          "sewer_user",
+          "--password",
+          "sewer_password",
+          "--authenticationDatabase",
+          "admin",
+          "--eval",
+          "db.adminCommand('ping')"
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  cloud-api:
+    build:
+      context: ../backend/cloud_api
+    container_name: sewer-cloud-api
+    restart: unless-stopped
+    env_file:
+      - ../backend/cloud_api/.env
+    ports:
+      - "127.0.0.1:8001:8000"
+    depends_on:
+      mongodb:
+        condition: service_healthy
+    networks:
+      - sewer-cloud
+
+volumes:
+  mongodb_data:
+
+networks:
+  sewer-cloud:
+    driver: bridge
