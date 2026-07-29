@@ -1,8 +1,38 @@
-# Backend (Python / FastAPI)
+# Dependencies and build outputs
+node_modules/
+dist/
+deploy/out/
+
+# Environment and secrets
+.env
+.env.*
+!.env.example
+!**/.env.example
+backend/.env
+*.pem
+
+# Python / FastAPI
 backend/venv/
 backend/__pycache__/
 backend/*.pyc
-backend/.env
-*.pem
-venv
-.venv
+venv/
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# IDE and local tools
+.DS_Store
+.vscode/
+.ssh/
+.hermes/
+*.log
+camera-test.jpg
+
+# Models and generated captures
+ai/models/*/weights/
+models/*.pt
+frontend/find_images/manual_capture_*

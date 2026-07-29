@@ -2,12 +2,100 @@ import { useState, useEffect, useRef } from 'react';
 import { Play, Pause, RotateCcw, AlertTriangle, ShieldCheck, Activity, Wifi, Radio, Sliders, Eye, RefreshCw, Info, Ban, HelpCircle, CheckCircle2, Plus, X, Clock, Calendar, Power } from 'lucide-react';
 import { SEWER_IMAGES } from '../data';
 import { AppTab, InspectionItem, InspectionLog, ReportMeta, STATUS_OPTIONS } from '../types';
-import { USE_MOCK } from '../api/client';
-import { createSession, getSessionLogs, updateSession } from '../api/sessions';
-import { createCaptureDefect, getDefectsBySession } from '../api/defects';
-import { apiDefectToInspectionItem, apiDriveLogToUiLog, getApiId } from '../api/adapters';
+import { readCameraHealth } from '../services/camera.mjs';
+import { agentWebSocketUrl, driveCommandUiState, eventToInspectionLog, missionUiState, obstaclePerceptionUiState, postMissionAction, readAgentLogs, readDrive, readModels, readMission, readYoloStatus, ultrasonicTelemetryUiState, yoloStatusUiState, yoloStreamUrl } from '../services/agent.mjs';
 import type { ApiOperator, ApiRobot } from '../types/api';
-import { createReport } from '../api/reports';
+
+const YOLO_STREAM_URL = yoloStreamUrl(import.meta.env);
+const AGENT_WEBSOCKET_URL = agentWebSocketUrl(import.meta.env);
+
+type DashboardStatus = '점검 중' | '점검 중지' | '복귀 중' | '복귀 완료' | '점검 전' | '준비 중' | '완료' | '막힘 종료' | '긴급 정지' | '오류 종료' | '연결 확인 중';
+
+interface AgentMissionSnapshot {
+  missionId?: string | null;
+  state: string;
+  area?: string | null;
+  message?: string;
+  agentAction?: string;
+  agentReason?: string;
+  reasonCode?: string | null;
+  distanceM?: number | null;
+  batteryPercent?: number | null;
+  reportAvailable?: boolean;
+  controlMode?: string;
+}
+
+interface DriveCommandSnapshot {
+  commandId?: string;
+  action: string;
+  leftSpeed: number;
+  rightSpeed: number;
+  safetyApproved: boolean;
+  reason: string;
+  controlMode?: string;
+  perceptionModel?: string;
+  decisionModel?: string;
+}
+
+interface DriveObservationSnapshot {
+  ultrasonicDistanceM?: number | null;
+  perceptionConfidence?: number;
+  frameAgeS?: number;
+  perceptionModel?: string;
+}
+
+interface PerceptionSnapshot {
+  modelName?: string;
+  confidence?: number;
+  latencyMs?: number;
+  pathBlockedProbability?: number;
+  leftFreeScore?: number;
+  centerFreeScore?: number;
+  rightFreeScore?: number;
+  safeForControl?: boolean;
+}
+
+interface LocalPlanSnapshot {
+  action: string;
+  steering: number;
+  throttle: number;
+  risk: number;
+  confidence: number;
+  selectedSector: number;
+  reason: string;
+}
+
+interface DriveStatusSnapshot {
+  controlMode: string;
+  perceptionModel: string;
+  decisionModel: string;
+  latestObservation?: DriveObservationSnapshot | null;
+  latestPerception?: PerceptionSnapshot | null;
+  latestPlan?: LocalPlanSnapshot | null;
+  latestCommand?: DriveCommandSnapshot | null;
+}
+
+interface ModelRuntimeSnapshot {
+  name: string;
+  downloaded: boolean;
+  loaded: boolean;
+  note?: string;
+}
+
+interface ActiveModelsSnapshot {
+  perception: ModelRuntimeSnapshot;
+  decision: ModelRuntimeSnapshot;
+}
+
+interface YoloStatusSnapshot {
+  model?: string | null;
+  modelName?: string | null;
+  detections?: number | null;
+  detectionCount?: number | null;
+  latencyMs?: number | null;
+  latency_ms?: number | null;
+  error?: string | null;
+}
 
 interface RealTimeMonitorProps {
   onViewDefect: (item: InspectionItem) => void;
@@ -192,8 +280,8 @@ const PAGINATED_DEFECTS: InspectionItem[] = [
   }
 ];
 
-export default function RealTimeMonitor({ 
-  onViewDefect, 
+export default function RealTimeMonitor({
+  onViewDefect,
   onNavigateToReport,
   newInspectionTrigger,
   onAddReport,
@@ -205,16 +293,39 @@ export default function RealTimeMonitor({
   operators,
   robots,
 }: RealTimeMonitorProps) {
-  
+
   // Robot Status State: '점검 중' | '점검 중지' | '복귀 중' | '복귀 완료' | '점검 전'
-  const [status, setStatus] = useState<'점검 중' | '점검 중지' | '복귀 중' | '복귀 완료' | '점검 전'>('점검 전');
+  const [status, setStatus] = useState<DashboardStatus>('점검 전');
+  const [agentConnected, setAgentConnected] = useState<boolean>(false);
+  const [agentMission, setAgentMission] = useState<AgentMissionSnapshot>({
+    state: 'IDLE',
+    message: 'AI Agent 서버 연결을 확인하고 있습니다.',
+    distanceM: null,
+    batteryPercent: null,
+    reportAvailable: false,
+    controlMode: 'simulation-no-motor',
+  });
+  const [driveStatus, setDriveStatus] = useState<DriveStatusSnapshot>({
+    controlMode: 'simulation-no-motor',
+    perceptionModel: 'opencv-pipe',
+    decisionModel: 'rule-policy',
+    latestCommand: null,
+  });
+  const [ultrasonicObservation, setUltrasonicObservation] = useState<DriveObservationSnapshot | null>(null);
+  const [obstaclePerception, setObstaclePerception] = useState<PerceptionSnapshot | null>(null);
+  const [localPlan, setLocalPlan] = useState<LocalPlanSnapshot | null>(null);
+  const [telemetryTime, setTelemetryTime] = useState<string>('--:--:--');
+  const [modelStatus, setModelStatus] = useState<ActiveModelsSnapshot>({
+    perception: { name: 'segformer-b2', downloaded: false, loaded: false },
+    decision: { name: 'qwen2.5-vl-3b-instruct-awq', downloaded: false, loaded: false },
+  });
 
   // Frozen distance snapshot when manual defect adding is clicked
   const [manualDefectDistance, setManualDefectDistance] = useState<number>(0);
 
   // Center Defect Table Page (1, 2, 3)
   const [defectPage, setDefectPage] = useState<number>(1);
-  
+
   // State to control visibility of the final inspection result popup
   const [showResultPopup, setShowResultPopup] = useState<boolean>(false);
 
@@ -236,68 +347,16 @@ export default function RealTimeMonitor({
   const [manualSeverity, setManualSeverity] = useState<string>('warning');
   const [manualCaptureUrl, setManualCaptureUrl] = useState<string>('');
   const [isCapturing, setIsCapturing] = useState<boolean>(false);
-  const [isStartingSession, setIsStartingSession] = useState<boolean>(false);
-  const [activeSessionId, setActiveSessionId] = useState<number | null>(null);
-  const [completedSessionId, setCompletedSessionId] = useState<number | null>(null);
-  const videoRef = useRef<HTMLVideoElement>(null);
+  const imageRef = useRef<HTMLImageElement>(null);
+  const [cameraConnected, setCameraConnected] = useState<boolean>(false);
+  const [cameraName, setCameraName] = useState<string>('연결 확인 중');
+  const [yoloStreamConnected, setYoloStreamConnected] = useState<boolean>(false);
+  const [yoloStatus, setYoloStatus] = useState<YoloStatusSnapshot | null>(null);
+  const [streamVersion, setStreamVersion] = useState<number>(Date.now());
+  const cameraStateRef = useRef<boolean | null>(null);
 
-  // Dynamic Defects list state
-  const [defects, setDefects] = useState<InspectionItem[]>(() => USE_MOCK ? [
-    {
-      id: 'INSP-001',
-      defectType: '이음부 결합',
-      severity: 'critical',
-      date: '2026-07-20',
-      time: '13:38:34',
-      location: 'MH-22905 ~ MH-22439',
-      imageUrl: SEWER_IMAGES.image5,
-      reportId: 'REP-20260720-001',
-      confidence: 94.8,
-      aiModel: 'SewerNet-V4.2',
-      status: '검토 필요',
-      coordinates: '37.4624, 126.8268',
-      camId: 'SW-D04-012',
-      originalImageId: '#IMG_24905',
-      recommendation: '이음부 간격이 허용 범위를 초과하여 누수 및 토사 유입의 위험이 높습니다. 3개월 이내 부분 비굴착 보수 공사(CIPP 패커 공법)를 권장합니다.',
-      timeline: []
-    },
-    {
-      id: 'INSP-002',
-      defectType: '퇴적물',
-      severity: 'warning',
-      date: '2026-07-20',
-      time: '13:32:11',
-      location: 'MH-22439 ~ MH-22102',
-      imageUrl: SEWER_IMAGES.image7,
-      reportId: 'REP-20260720-001',
-      confidence: 91.2,
-      aiModel: 'SewerNet-V4.2',
-      status: '미처리',
-      coordinates: '37.4619, 126.8255',
-      camId: 'SW-D04-010',
-      originalImageId: '#IMG_24810',
-      recommendation: '퇴적물이 관로 저부의 30% 이상을 차지하고 있어 통수 능력을 저하시킵니다. 고압 준설차 청소가 권고됩니다.',
-      timeline: []
-    },
-    {
-      id: 'INSP-003',
-      defectType: '균열',
-      severity: 'warning',
-      date: '2026-07-20',
-      time: '13:24:08',
-      location: 'MH-22102 ~ MH-21840',
-      imageUrl: SEWER_IMAGES.image8,
-      reportId: 'REP-20260720-001',
-      confidence: 93.5,
-      aiModel: 'SewerNet-V4.2',
-      status: '담당자 배정',
-      coordinates: '37.4611, 126.8241',
-      camId: 'SW-D04-008',
-      originalImageId: '#IMG_24750',
-      recommendation: '종방향 표면 미세 균열이 발생했습니다. 즉각 붕괴 위험은 없으나 주기적 모니터링이 필요합니다.',
-      timeline: []
-    }
-  ] : []);
+  // Defect detection is outside the current autonomy milestone; never preload sample defects.
+  const [defects, setDefects] = useState<InspectionItem[]>([]);
 
   useEffect(() => {
     if (selectedRobotId === null && robots.length > 0) {
@@ -323,9 +382,9 @@ export default function RealTimeMonitor({
 
   // Simulation states
   const [distance, setDistance] = useState<number>(0.00);
-  const [speed, setSpeed] = useState<number>(0.00); // m/s
-  const [battery, setBattery] = useState<number>(USE_MOCK ? 100 : 0); // %
-  const [latency, setLatency] = useState<number>(USE_MOCK ? 31 : 0); // ms
+  const [speed, setSpeed] = useState<number>(0.00);
+  const [battery, setBattery] = useState<number | null>(null);
+  const [latency, setLatency] = useState<number | null>(null);
   const [timeStr, setTimeStr] = useState<string>('14:55:04');
   const [dateStr, setDateStr] = useState<string>(() => {
     const now = new Date();
@@ -333,11 +392,18 @@ export default function RealTimeMonitor({
   });
 
   // Dynamic Live Driving Logs
-  const [logs, setLogs] = useState<InspectionLog[]>(USE_MOCK ? [
-    { time: '13:30:15', text: '정밀 하수관 탐사 개시 준비 완료. 관로 진입 대기 중.', type: 'success' },
-    { time: '13:30:00', text: '시스템 자체 점검 완료 - 통신 상태 양호.', type: 'info' },
-  ] : []);
+  const [logs, setLogs] = useState<InspectionLog[]>([
+    { time: new Date().toTimeString().split(' ')[0], text: '카메라와 Raspberry Pi 연결 상태를 확인하고 있습니다.', type: 'info' },
+    { time: new Date().toTimeString().split(' ')[0], text: 'AI Agent와 모터 제어는 아직 연결되지 않았습니다.', type: 'warn' },
+  ]);
   const [completedInspectionLogs, setCompletedInspectionLogs] = useState<InspectionLog[]>([]);
+  const resultUi = missionUiState(agentMission);
+  const driveUi = driveCommandUiState(driveStatus.latestCommand);
+  const ultrasonicUi = ultrasonicTelemetryUiState(ultrasonicObservation);
+  const obstacleUi = obstaclePerceptionUiState(obstaclePerception);
+  const yoloUi = yoloStatusUiState(yoloStatus);
+  const missionActive = ['PREPARING', 'RUNNING', 'STOPPING'].includes(agentMission.state);
+  const missionTerminal = ['COMPLETED', 'FAILED_BLOCKED', 'EMERGENCY_STOP', 'ERROR'].includes(agentMission.state);
 
   // Helper to add logs in real-time
   const addLog = (text: string, type: 'info' | 'warn' | 'success' | 'alert' = 'info') => {
@@ -346,80 +412,188 @@ export default function RealTimeMonitor({
     setLogs((prev) => [
       { time: curTime, text, type },
       ...prev,
-    ]);
+    ].slice(0, 200));
   };
+
+  const applyMissionSnapshot = (mission: AgentMissionSnapshot) => {
+    const ui = missionUiState(mission);
+    setAgentMission(mission);
+    if (mission.area) setInspectionSection(mission.area);
+    setStatus(ui.status as DashboardStatus);
+    setShowResultPopup(ui.showResult);
+    setDistance(Number.isFinite(mission.distanceM) ? Number(mission.distanceM) : 0);
+    setBattery(Number.isFinite(mission.batteryPercent) ? Number(mission.batteryPercent) : null);
+  };
+
+  useEffect(() => {
+    let disposed = false;
+    const socket = new WebSocket(AGENT_WEBSOCKET_URL);
+
+    readMission(fetch, import.meta.env)
+      .then((mission) => {
+        if (!disposed) applyMissionSnapshot(mission as AgentMissionSnapshot);
+      })
+      .catch((error) => {
+        if (!disposed) addLog(`AI Agent 상태 조회 실패: ${error instanceof Error ? error.message : '응답 없음'}`, 'alert');
+      });
+
+    readAgentLogs(fetch, import.meta.env)
+      .then((events) => {
+        if (!disposed) {
+          setLogs(events.slice().reverse().map(eventToInspectionLog) as InspectionLog[]);
+        }
+      })
+      .catch((error) => {
+        if (!disposed) addLog(`AI Agent 로그 조회 실패: ${error instanceof Error ? error.message : '응답 없음'}`, 'warn');
+      });
+
+    readDrive(fetch, import.meta.env)
+      .then((drive) => {
+        if (!disposed) {
+          const snapshot = drive as DriveStatusSnapshot;
+          setDriveStatus(snapshot);
+          setUltrasonicObservation(snapshot.latestObservation || null);
+          setObstaclePerception(snapshot.latestPerception || null);
+          setLocalPlan(snapshot.latestPlan || null);
+        }
+      })
+      .catch((error) => {
+        if (!disposed) addLog(`주행 상태 조회 실패: ${error instanceof Error ? error.message : '응답 없음'}`, 'warn');
+      });
+
+    readModels(fetch, import.meta.env)
+      .then((models) => {
+        if (!disposed) setModelStatus(models as ActiveModelsSnapshot);
+      })
+      .catch((error) => {
+        if (!disposed) addLog(`AI 모델 상태 조회 실패: ${error instanceof Error ? error.message : '응답 없음'}`, 'warn');
+      });
+
+    socket.onopen = () => {
+      if (disposed) return;
+      setAgentConnected(true);
+      addLog('PipeCheckkk 통합 AI Agent 이벤트 스트림에 연결됐습니다.', 'success');
+    };
+    socket.onmessage = (message) => {
+      if (disposed) return;
+      try {
+        const payload = JSON.parse(message.data);
+        if (payload.type === 'mission.snapshot') {
+          applyMissionSnapshot(payload.mission as AgentMissionSnapshot);
+        } else if (payload.type === 'agent.event') {
+          const log = eventToInspectionLog(payload.event) as InspectionLog;
+          setLogs((previous) => [log, ...previous].slice(0, 200));
+        } else if (payload.type === 'perception.result') {
+          setObstaclePerception(payload.perception as PerceptionSnapshot);
+          setUltrasonicObservation(payload.observation as DriveObservationSnapshot);
+          setTelemetryTime(new Date().toTimeString().split(' ')[0]);
+        } else if (payload.type === 'planner.decision') {
+          const plan = payload.plan as LocalPlanSnapshot;
+          setLocalPlan(plan);
+          addLog(
+            `[PLANNER] ${plan.reason}`,
+            plan.action === 'STOP' ? 'alert' : plan.risk >= 0.70 ? 'warn' : 'info',
+          );
+        } else if (payload.type === 'drive.command') {
+          const command = payload.command as DriveCommandSnapshot;
+          setDriveStatus((previous) => ({
+            ...previous,
+            controlMode: command.controlMode || previous.controlMode,
+            perceptionModel: command.perceptionModel || previous.perceptionModel,
+            decisionModel: command.decisionModel || previous.decisionModel,
+            latestCommand: command,
+          }));
+          const commandUi = driveCommandUiState(command);
+          addLog(`Simulation 주행 명령: ${commandUi.steeringLabel} · ${commandUi.wheelLabel}`, command.safetyApproved ? 'info' : 'alert');
+        }
+      } catch {
+        addLog('AI Agent 이벤트 형식이 올바르지 않아 무시했습니다.', 'warn');
+      }
+    };
+    socket.onerror = () => {
+      if (!disposed) setAgentConnected(false);
+    };
+    socket.onclose = () => {
+      if (disposed) return;
+      setAgentConnected(false);
+      addLog('AI Agent 이벤트 연결이 끊겼습니다. 주행 명령은 허용되지 않습니다.', 'alert');
+    };
+
+    return () => {
+      disposed = true;
+      socket.close();
+    };
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    const checkCamera = async () => {
+      const startedAt = performance.now();
+      const health = await readCameraHealth(fetch, import.meta.env);
+      if (cancelled) return;
+
+      setLatency(Math.round(performance.now() - startedAt));
+      setCameraConnected(health.connected);
+      setCameraName(health.camera || '카메라 오프라인');
+
+      if (cameraStateRef.current !== health.connected) {
+        cameraStateRef.current = health.connected;
+        addLog(
+          health.connected
+            ? `${health.camera || 'Raspberry Pi 카메라'} 영상 스트림 연결 완료.`
+            : `카메라 연결 실패: ${health.error || '응답 없음'}`,
+          health.connected ? 'success' : 'alert',
+        );
+      }
+    };
+
+    checkCamera();
+    const timer = window.setInterval(checkCamera, 3000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    const checkYoloStatus = async () => {
+      try {
+        const snapshot = await readYoloStatus(fetch, import.meta.env) as YoloStatusSnapshot;
+        if (!cancelled) {
+          setYoloStatus(snapshot);
+          setTelemetryTime(new Date().toTimeString().split(' ')[0]);
+        }
+      } catch (error) {
+        if (!cancelled) {
+          setYoloStatus({ error: error instanceof Error ? error.message : 'YOLO 상태 응답 없음' });
+        }
+      }
+    };
+
+    checkYoloStatus();
+    const timer = window.setInterval(checkYoloStatus, 3000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, []);
 
   // References for interval
   const intervalRef = useRef<any>(null);
 
-  useEffect(() => {
-    if (USE_MOCK || activeTab !== 'realtime') return;
-
-    const controller = new AbortController();
-    let disposed = false;
-
-    const refreshFastApiData = async () => {
-      try {
-        if (!activeSessionId) return;
-        const [serverLogs, serverDefects] = await Promise.all([
-          getSessionLogs(activeSessionId, controller.signal),
-          getDefectsBySession(activeSessionId, controller.signal),
-        ]);
-        if (disposed) return;
-
-        if (serverLogs.length > 0) {
-          setLogs(serverLogs.map(apiDriveLogToUiLog).reverse());
-        }
-
-        if (serverDefects.length > 0) {
-          const adapted = serverDefects.map((defect) =>
-            apiDefectToInspectionItem(defect),
-          );
-          setDefects((previous) => {
-            const localPending = previous.filter((item) => item.reportId === 'REP-LIVE-PENDING');
-            const serverIds = new Set(adapted.map((item) => item.id));
-            return [...localPending.filter((item) => !serverIds.has(item.id)), ...adapted];
-          });
-        }
-      } catch (error) {
-        if (controller.signal.aborted || disposed) return;
-        console.warn('FastAPI 실시간 조회 실패:', error);
-      }
-    };
-
-    void refreshFastApiData();
-    const polling = window.setInterval(() => void refreshFastApiData(), 3000);
-    return () => {
-      disposed = true;
-      controller.abort();
-      window.clearInterval(polling);
-    };
-  }, [activeSessionId, activeTab]);
-
-  useEffect(() => {
-    const video = videoRef.current;
-    if (!video) return;
-
-    if (status === '점검 중' && USE_MOCK) {
-      video.play().catch(() => addLog('브라우저의 자동 재생 제한으로 영상 재생에 실패했습니다.', 'warn'));
-    } else if (status === '점검 전') {
-      video.pause();
-      video.currentTime = 0;
-    } else {
-      video.pause();
-    }
-  }, [status]);
-
   const captureCurrentFrame = async () => {
-    const video = videoRef.current;
-    if (!video || video.readyState < 2) throw new Error('캡처할 영상 화면이 아직 준비되지 않았습니다.');
+    const image = imageRef.current;
+    if (!image || !image.complete || image.naturalWidth === 0) throw new Error('캡처할 영상 화면이 아직 준비되지 않았습니다.');
 
     const canvas = document.createElement('canvas');
-    canvas.width = video.videoWidth;
-    canvas.height = video.videoHeight;
+    canvas.width = image.naturalWidth;
+    canvas.height = image.naturalHeight;
     const context = canvas.getContext('2d');
     if (!context) throw new Error('화면 캡처 기능을 사용할 수 없습니다.');
-    context.drawImage(video, 0, 0, canvas.width, canvas.height);
+    context.drawImage(image, 0, 0, canvas.width, canvas.height);
 
     const capturedAt = new Date().toISOString();
     const response = await fetch('/api/captures', {
@@ -456,51 +630,10 @@ export default function RealTimeMonitor({
     return () => clearInterval(tInterval);
   }, []);
 
-  // Distance tracking
+  // Motor telemetry is not connected yet. Never fabricate distance, speed, battery, or movement.
   useEffect(() => {
-    if (status === '점검 중') {
-      intervalRef.current = setInterval(() => {
-        setDistance((prev) => {
-          let nextDist = +(prev + 0.05).toFixed(2);
-          if (nextDist > 120.00) {
-            nextDist = 10.00; // loop
-          }
-          return nextDist;
-        });
-
-        // Randomly flutter speed, battery, latency slightly
-        setSpeed((s) => {
-          const change = (Math.random() * 0.04 - 0.02);
-          const next = +(s + change).toFixed(2);
-          return next > 0.3 ? 0.15 : next < 0.05 ? 0.12 : next;
-        });
-        setBattery((b) => (Math.random() > 0.85 ? Math.max(10, b - 1) : b));
-        setLatency((l) => {
-          const change = Math.floor(Math.random() * 6 - 3);
-          return Math.max(20, Math.min(100, l + change));
-        });
-      }, 800);
-    } else if (status === '복귀 중') {
-      // In return state, decrease distance to 0
-      intervalRef.current = setInterval(() => {
-        setDistance((prev) => {
-          let nextDist = +(prev - 0.80).toFixed(2);
-          if (nextDist <= 0) {
-            nextDist = 0;
-            setStatus('복귀 완료');
-            addLog('로봇 출발지 원점 안전 복귀 완료 - 복귀 완료 상태 대기', 'success');
-            setSpeed(0);
-            if (intervalRef.current) clearInterval(intervalRef.current);
-          }
-          return nextDist;
-        });
-        setSpeed(0.80); // fast return speed
-        setLatency((l) => Math.max(20, l + Math.floor(Math.random() * 4 - 2)));
-      }, 400);
-    } else {
-      if (intervalRef.current) clearInterval(intervalRef.current);
-    }
-
+    setSpeed(0);
+    if (intervalRef.current) clearInterval(intervalRef.current);
     return () => {
       if (intervalRef.current) clearInterval(intervalRef.current);
     };
@@ -521,101 +654,93 @@ export default function RealTimeMonitor({
       setStatus('점검 전');
       setDistance(0.00);
       setSpeed(0.00);
-      setBattery(100);
+      setBattery(null);
       setDefects([]);
       const now = new Date();
       const curTime = now.toTimeString().split(' ')[0];
       setLogs([
-        { time: curTime, text: '신규 실시간 점검이 개시되었습니다. 관로 점검 준비 대기 상태.', type: 'info' },
-        { time: curTime, text: '센서 교정 완료 및 구동 배터리 만충전 확인', type: 'success' }
+        { time: curTime, text: '신규 카메라 관제 세션이 준비되었습니다.', type: 'info' },
+        { time: curTime, text: '모터·초음파·배터리 telemetry는 아직 연결되지 않았습니다.', type: 'warn' }
       ]);
     }
   }, [newInspectionTrigger]);
 
-  // Toggle Driving State ('로봇 주행' vs '로봇 정지')
-  const handleStartInspection = async () => {
-    setIsStartingSession(true);
-    try {
-      if (!USE_MOCK) {
-        if (selectedRobotId === null || selectedOperatorId === null) {
-          throw new Error('로봇 또는 운영자 목록이 비어 있어 세션을 생성할 수 없습니다.');
-        }
-        const session = await createSession({
-          district_id: Number(import.meta.env.VITE_DEFAULT_DISTRICT_ID ?? 1),
-          priority_score_id: Number(
-            import.meta.env.VITE_DEFAULT_PRIORITY_SCORE_ID ?? 1,
-          ),
-          robot_id: selectedRobotId,
-          approved_by: selectedOperatorId,
-          mode: 'auto',
-        });
-        setActiveSessionId(getApiId(session));
-      }
-
-      const now = new Date();
-      const autoTime = `${now.toISOString().slice(0, 10)} ${now.toTimeString().split(' ')[0]}`;
-      setInspectionStartTime(autoTime);
-      setDistance(0.00);
-      setSpeed(USE_MOCK ? 0.18 : 0);
-      setBattery(100);
-      setDefects([]);
-      setCompletedInspectionLogs([]);
-      setStatus('점검 중');
-      setShowSetupPopup(false);
-
-      const curTime = now.toTimeString().split(' ')[0];
-      setLogs([
-        { time: curTime, text: `[${inspectionSection}] 실시간 탐사 주행을 시작합니다. (방향: ${inspectionDirection})`, type: 'success' },
-        { time: curTime, text: `장비 매개변수 교정 완료: ${pipeType}`, type: 'info' }
-      ]);
-    } catch (error) {
-      alert(error instanceof Error ? error.message : 'FastAPI 세션 생성에 실패했습니다.');
-    } finally {
-      setIsStartingSession(false);
-    }
-  };
-
+  // Motor actions remain disabled until the Raspberry Pi safety API is implemented.
   const handleToggleDrive = () => {
-    if (status === '점검 중') {
-      setStatus('점검 중지');
-      addLog('로봇 정지 명령 수신 - 실시간 점검이 일시 중지되었습니다.', 'warn');
-      setSpeed(0);
-    } else {
-      setStatus('점검 중');
-      addLog('로봇 주행 구동 명령 수신 - 실시간 하수관로 검측을 재개합니다.', 'success');
-      setSpeed(0.18);
-    }
+    setStatus('점검 중지');
+    setSpeed(0);
+    addLog('주행 명령 차단: 모터 안전 제어 API가 아직 연결되지 않았습니다.', 'warn');
   };
 
-  // Return to MH-22905
   const handleReturn = () => {
-    setStatus('복귀 중');
-    addLog(`로봇 원격 복귀 명령 수신 - 출발 맨홀(${startLocation}) 방향으로 회송 개시 (상태: 복귀 중)`, 'info');
+    setStatus('점검 중지');
+    setSpeed(0);
+    addLog(`복귀 명령 차단: ${startLocation} 방향 복귀 제어는 아직 활성화되지 않았습니다.`, 'warn');
   };
 
   // Close/End inspection ('점검 종료' -> '점검 전')
   const handleEndInspection = async () => {
-    const now = new Date();
-    const completionLog: InspectionLog = {
-      time: now.toTimeString().split(' ')[0],
-      text: '실시간 점검 완료 - 탐사 진행 로그를 보고서에 저장했습니다.',
-      type: 'success'
-    };
-    setCompletedInspectionLogs([completionLog, ...logs]);
-    setLogs([]);
-    setStatus('점검 전');
-    setSpeed(0.00);
-    setShowResultPopup(true);
-
-    if (!USE_MOCK && activeSessionId) {
-      setCompletedSessionId(activeSessionId);
-      try {
-        await updateSession(activeSessionId, { status: 'completed' });
-      } catch (error) {
-        console.warn('FastAPI 세션 종료 처리 실패:', error);
-      }
+    try {
+      const snapshot = await postMissionAction(fetch, 'complete', {}, import.meta.env);
+      setCompletedInspectionLogs([...logs]);
+      applyMissionSnapshot(snapshot as AgentMissionSnapshot);
+    } catch (error) {
+      addLog(`임무 종료 요청 실패: ${error instanceof Error ? error.message : '응답 없음'}`, 'alert');
     }
-    setActiveSessionId(null);
+  };
+
+  const handleStartInspection = async () => {
+    const now = new Date();
+    const autoTime = `${now.toISOString().slice(0, 10)} ${now.toTimeString().split(' ')[0]}`;
+    try {
+      const snapshot = await postMissionAction(
+        fetch,
+        'start',
+        { area: inspectionSection },
+        import.meta.env,
+      );
+      setInspectionStartTime(autoTime);
+      setDistance(0);
+      setSpeed(0);
+      setBattery(null);
+      setDefects([]);
+      setCompletedInspectionLogs([]);
+      setShowSetupPopup(false);
+      setLogs([
+        {
+          time: now.toTimeString().split(' ')[0],
+          text: `[MISSION] ${inspectionSection} Agent 관제 임무를 시작했습니다. 모터는 아직 미연동입니다.`,
+          type: 'success',
+        },
+        {
+          time: now.toTimeString().split(' ')[0],
+          text: '[SCOPE] 결함 탐지 제외 · 자율주행 로직은 simulation-no-motor 모드입니다.',
+          type: 'warn',
+        },
+      ]);
+      applyMissionSnapshot(snapshot as AgentMissionSnapshot);
+    } catch (error) {
+      addLog(`AI Agent 임무 시작 실패: ${error instanceof Error ? error.message : '응답 없음'}`, 'alert');
+    }
+  };
+
+  const handleResetMission = async () => {
+    try {
+      const snapshot = await postMissionAction(fetch, 'reset', {}, import.meta.env);
+      setDefects([]);
+      setCompletedInspectionLogs([]);
+      setShowResultPopup(false);
+      setLogs([
+        {
+          time: new Date().toTimeString().split(' ')[0],
+          text: '[MISSION] 신규 점검을 위해 Agent를 IDLE 상태로 초기화했습니다.',
+          type: 'info',
+        },
+      ]);
+      applyMissionSnapshot(snapshot as AgentMissionSnapshot);
+    } catch (error) {
+      addLog(`Agent 초기화 실패: ${error instanceof Error ? error.message : '응답 없음'}`, 'alert');
+    }
   };
 
   const handleSystemShutdown = () => {
@@ -628,31 +753,15 @@ export default function RealTimeMonitor({
   };
 
   // Generate Report using dynamic defects
-  const handleCreateReport = async () => {
-    let nextRepId = `REP-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${String(reportsCount + 1).padStart(3, '0')}`;
-    if (!USE_MOCK) {
-      if (completedSessionId === null) {
-        throw new Error('완료된 API 세션을 찾을 수 없습니다.');
-      }
-      const report = await createReport(
-        completedSessionId,
-        `결함 ${defects.length}건, 주요 결함 ${defects.filter((d) => d.severity === 'critical').length}건`,
-      );
-      nextRepId = String(report.id);
-    }
-    
+  const handleCreateReport = () => {
+    const nextRepId = `REP-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${String(reportsCount + 1).padStart(3, '0')}`;
+
     const newReport: ReportMeta = {
       id: nextRepId,
       region: inspectionSection,
-      robotName: robots.find((robot) => robot.id === selectedRobotId)
-        ? `${robots.find((robot) => robot.id === selectedRobotId)!.name} (${robots.find((robot) => robot.id === selectedRobotId)!.model})`
-        : '정보 없음',
-      operatorName: operators.find((operator) => operator.id === selectedOperatorId)
-        ? `${operators.find((operator) => operator.id === selectedOperatorId)!.name} (${operators.find((operator) => operator.id === selectedOperatorId)!.role})`
-        : '정보 없음',
       date: new Date().toISOString().slice(0, 10),
       duration: '01:45:20',
-      totalInspected: defects.length,
+      totalInspected: Math.floor(distance) || 120,
       criticalCount: defects.filter(d => d.severity === 'critical').length,
       healthScore: Math.max(60, +(100 - defects.length * 8.5).toFixed(1)),
       gradeZone: defects.length === 0 ? 'A등급' : defects.length <= 2 ? 'B등급' : 'C등급',
@@ -668,6 +777,12 @@ export default function RealTimeMonitor({
     }));
 
     onAddReport(newReport, updatedInsps);
+  };
+
+  const handleCreateReportAndReset = async () => {
+    handleCreateReport();
+    await handleResetMission();
+    onNavigateToReport();
   };
 
   const currentDefects = status === '점검 전' ? [] : defects;
@@ -702,7 +817,7 @@ export default function RealTimeMonitor({
 
   return (
     <div className="flex flex-col lg:flex-row h-[calc(100vh-72px)] overflow-hidden bg-[#f9f9ff]">
-      
+
       {/* 1. LEFT SIDEBAR: 실시간 점검 */}
       <aside className="w-full lg:w-[280px] bg-[#1e2433] text-white flex flex-col justify-between shrink-0 border-r border-[#151a26] shadow-xl">
         <div className="p-5 flex-1 overflow-y-auto space-y-6">
@@ -741,7 +856,9 @@ export default function RealTimeMonitor({
                 </tr>
                 <tr className="border-b border-[#2d3548]/50">
                   <td className="py-3 px-3 text-[#9ca3af] font-bold">실행 시간</td>
-                  <td className="py-3 px-3 text-white font-sans font-bold text-right">{status === '점검 전' ? '정보 없음' : '01:45:20'}</td>
+                  <td className="py-3 px-3 text-white font-sans font-bold text-right">
+                    {status === '점검 전' ? '정보 없음' : missionActive ? '관제 중' : '임무 종료됨'}
+                  </td>
                 </tr>
                 <tr>
                   <td className="py-3 px-3 text-[#9ca3af] font-bold">점검 시작</td>
@@ -755,7 +872,7 @@ export default function RealTimeMonitor({
 
           {/* Controls */}
           <div className="space-y-3 pt-2">
-            {status === '점검 전' ? (
+            {status === '점검 전' && (
               <button
                 onClick={() => setShowSetupPopup(true)}
                 className="flex items-center justify-center space-x-2 py-4 w-full bg-[#00875a] hover:bg-[#006644] text-white rounded-xl text-sm font-black transition-all shadow-md hover:shadow-lg cursor-pointer border border-[#005c3d]"
@@ -763,12 +880,14 @@ export default function RealTimeMonitor({
                 <Play className="w-4 h-4 fill-current shrink-0" />
                 <span>점검 시작</span>
               </button>
-            ) : (
+            )}
+            {missionActive && (
               <div className="space-y-2.5">
                 <div className="grid grid-cols-2 gap-2.5">
                   <button
                     onClick={handleToggleDrive}
-                    disabled={status === '복귀 중'}
+                    disabled
+                    title="모터 안전 제어 API 연결 후 활성화됩니다."
                     className={`flex items-center justify-center space-x-1.5 py-3 text-white rounded-lg text-xs font-bold transition-all shadow-md hover:shadow-lg cursor-pointer border ${
                       status === '점검 중'
                         ? 'bg-[#ba1a1a] hover:bg-[#93000a] border-[#a21212]'
@@ -782,12 +901,13 @@ export default function RealTimeMonitor({
                       // Triangle Icon (세모)
                       <Play className="w-3.5 h-3.5 fill-current shrink-0 mr-1" />
                     )}
-                    <span>{status === '점검 중' ? '로봇 정지' : '로봇 주행'}</span>
+                    <span>주행 미연동</span>
                   </button>
-                  
+
                   <button
                     onClick={handleReturn}
-                    disabled={status === '복귀 중' || status === '복귀 완료'}
+                    disabled
+                    title="복귀 제어는 아직 활성화되지 않았습니다."
                     className="flex items-center justify-center space-x-1.5 py-3 bg-[#374151] hover:bg-[#4b5563] text-[#e5e7eb] disabled:opacity-50 rounded-lg text-xs font-bold transition-all border border-[#2e3748] cursor-pointer"
                   >
                     <RotateCcw className="w-3.5 h-3.5 mr-1" />
@@ -797,13 +917,14 @@ export default function RealTimeMonitor({
 
                 <button
                   onClick={handleOpenManualDefect}
-                  disabled={isCapturing}
-                  className="flex items-center justify-center space-x-1.5 py-3.5 w-full bg-[#0f458f] hover:bg-[#0a336c] text-white border border-[#0a2f64] rounded-lg text-xs font-black transition-all shadow-md cursor-pointer"
+                  disabled
+                  title="결함 탐지 기능은 자율주행 안정화 이후 연결됩니다."
+                  className="flex items-center justify-center space-x-1.5 py-3.5 w-full bg-[#0f458f] text-white border border-[#0a2f64] rounded-lg text-xs font-black transition-all shadow-md disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   <Plus className="w-3.5 h-3.5 mr-0.5" />
-                  <span>{isCapturing ? '화면 저장 중...' : '수동 결함 추가'}</span>
+                  <span>결함 추가 미연동</span>
                 </button>
-                
+
                 <button
                   onClick={handleEndInspection}
                   className="flex items-center justify-center space-x-1.5 py-2 w-full text-[#ff6b6b] hover:text-[#ff3b3b] font-bold text-xs transition-colors mt-1 cursor-pointer"
@@ -813,6 +934,16 @@ export default function RealTimeMonitor({
                 </button>
               </div>
             )}
+            {missionTerminal && (
+              <button
+                onClick={handleResetMission}
+                title="종료된 임무를 초기화하고 새로운 탐사를 준비합니다."
+                className="flex items-center justify-center space-x-2 py-4 w-full bg-[#00875a] hover:bg-[#006644] text-white rounded-xl text-sm font-black border border-[#005c3d] cursor-pointer transition-all"
+              >
+                <RefreshCw className="w-4 h-4" />
+                <span>새로운 탐사 시작</span>
+              </button>
+            )}
           </div>
 
           {/* Hardware status */}
@@ -820,20 +951,24 @@ export default function RealTimeMonitor({
             <div className="flex items-center justify-between text-xs bg-[#151a26] py-3.5 px-4 rounded-lg border border-[#2d3548]/30">
               <span className="text-[#9ca3af] font-medium flex items-center gap-1.5">
                 <span className="flex h-2.5 w-2.5 relative">
-                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
-                  <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-emerald-500"></span>
+                  {cameraConnected && <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>}
+                  <span className={`relative inline-flex rounded-full h-2.5 w-2.5 ${cameraConnected ? 'bg-emerald-500' : 'bg-red-500'}`}></span>
                 </span>
-                장비 상태
+                원본 카메라 (Pi)
               </span>
-              <span className="font-bold text-emerald-400 font-sans">정상</span>
+              <span className={`font-bold font-sans ${cameraConnected ? 'text-emerald-400' : 'text-red-400'}`}>
+                {cameraConnected ? cameraName : '카메라 오프라인'}
+              </span>
             </div>
 
             <div className="flex items-center justify-between text-xs bg-[#151a26] py-3.5 px-4 rounded-lg border border-[#2d3548]/30">
               <span className="text-[#9ca3af] font-medium flex items-center gap-1.5">
                 <Wifi className="w-4 h-4 text-[#4e81ee]" />
-                통신 상태
+                YOLO 주석 스트림
               </span>
-              <span className="font-bold text-[#4e81ee] font-sans">연결됨</span>
+              <span className={`font-bold font-sans ${yoloStreamConnected ? 'text-[#4e81ee]' : 'text-red-400'}`}>
+                {yoloStreamConnected ? '영상 연결됨' : '연결 끊김'}
+              </span>
             </div>
           </div>
         </div>
@@ -842,24 +977,26 @@ export default function RealTimeMonitor({
         <div className="p-4 bg-[#151a26] border-t border-[#1a202d]">
           <button
             onClick={handleSystemShutdown}
-            className="w-full py-2.5 bg-[#ba1a1a] hover:bg-[#a21212] text-white rounded-lg text-xs font-bold transition-all flex items-center justify-center space-x-1.5 shadow-sm cursor-pointer border border-[#8f1010]"
+            disabled
+            title="실제 시스템 종료 API가 연결되지 않았습니다."
+            className="w-full py-2.5 bg-[#ba1a1a] text-white rounded-lg text-xs font-bold transition-all flex items-center justify-center space-x-1.5 shadow-sm border border-[#8f1010] disabled:opacity-50 disabled:cursor-not-allowed"
           >
             <Power className="w-3.5 h-3.5" />
-            <span>시스템 종료</span>
+            <span>시스템 종료 미연동</span>
           </button>
         </div>
       </aside>
 
       {/* 2. CENTER PANEL: CCTV Video Feed, Stats Rows, and Recent Defect Table */}
       <main className="flex-1 p-6 overflow-y-auto space-y-6 flex flex-col justify-between">
-        
+
         <div className="space-y-4">
           {/* Header row with reactive status badge */}
           <div className="flex items-center justify-between">
             <h2 className="text-xl font-black text-[#1a1b20] tracking-tight">
               하수관로 실시간 점검
             </h2>
-            
+
             <div className="flex items-center space-x-2">
               {status === '점검 중' && (
                 <span className="inline-flex items-center gap-1 px-3 py-1 bg-emerald-50 text-emerald-700 font-bold text-xs rounded-md border border-emerald-200">
@@ -891,19 +1028,51 @@ export default function RealTimeMonitor({
                   점검 전
                 </span>
               )}
+              {status === '완료' && (
+                <span className="inline-flex items-center gap-1 px-3 py-1 bg-emerald-50 text-emerald-700 font-bold text-xs rounded-md border border-emerald-200">
+                  <CheckCircle2 className="w-3.5 h-3.5" /> 완료
+                </span>
+              )}
+              {status === '막힘 종료' && (
+                <span className="inline-flex items-center gap-1 px-3 py-1 bg-red-50 text-red-700 font-bold text-xs rounded-md border border-red-200">
+                  <AlertTriangle className="w-3.5 h-3.5" /> 막힘 · 임무 종료
+                </span>
+              )}
+              {missionTerminal && (status === '긴급 정지' || status === '오류') && (
+                <span className="inline-flex items-center gap-1 px-3 py-1 bg-red-50 text-red-700 font-bold text-xs rounded-md border border-red-200">
+                  <AlertTriangle className="w-3.5 h-3.5" /> {status}
+                </span>
+              )}
             </div>
           </div>
 
           {/* Main CCTV Player */}
           <div className="relative aspect-video w-full bg-[#121318] rounded-xl overflow-hidden border border-[#c3c6d3] shadow-lg group">
-            <video
-              ref={videoRef}
-              src="/local-media/images/inner_video.mp4"
-              className={`w-full h-full object-cover select-none ${status === '점검 전' ? 'invisible' : ''}`}
-              playsInline
-              preload="auto"
-              onEnded={handleEndInspection}
+            <img
+              ref={imageRef}
+              key={streamVersion}
+              src={YOLO_STREAM_URL}
+              crossOrigin="anonymous"
+              alt="YOLO 장애물 탐지 영상"
+              className="w-full h-full object-contain select-none"
+              onLoad={() => setYoloStreamConnected(true)}
+              onError={() => {
+                setYoloStreamConnected(false);
+                window.setTimeout(() => setStreamVersion(Date.now()), 2000);
+              }}
             />
+
+            {!yoloStreamConnected && (
+              <div className="absolute inset-0 flex flex-col items-center justify-center bg-[#121318] text-white">
+                <RefreshCw className="w-8 h-8 mb-3 text-[#4e81ee] animate-spin" />
+                <p className="text-sm font-black">YOLO 주석 스트림 연결 중</p>
+                <p className="mt-1 text-[11px] text-slate-400">AI Agent · /api/vision/yolo-stream.mjpg</p>
+              </div>
+            )}
+
+            <div className="absolute top-5 left-5 text-white text-[11px] font-black bg-black/55 px-2.5 py-1.5 rounded-sm pointer-events-none">
+              YOLO 장애물 탐지 영상
+            </div>
 
             <div className="absolute top-5 right-5 text-white text-[11px] font-mono text-right leading-relaxed bg-black/45 px-2.5 py-1.5 rounded-sm pointer-events-none">
               <p className="font-bold">{dateStr}</p>
@@ -926,12 +1095,12 @@ export default function RealTimeMonitor({
             </div>
 
             <div className="absolute inset-0 pointer-events-none border-2 border-[#0f458f]/10" />
-            
+
           </div>
 
           {/* Three Info Cards below CCTV */}
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-            
+
             <div className="bg-white p-4 rounded-xl border border-[#c3c6d3] shadow-2xs space-y-2.5">
               <div className="flex justify-between items-center">
                 <span className="text-xs font-bold text-[#737782]">점검 진행률</span>
@@ -939,11 +1108,11 @@ export default function RealTimeMonitor({
                   {((distance / 120.0) * 100).toFixed(1)}%
                 </span>
               </div>
-              
+
               <div className="w-full bg-[#ededf4] h-2.5 rounded-full overflow-hidden">
                 <div className="bg-[#0f458f] h-full rounded-full transition-all duration-500" style={{ width: `${Math.min(100, (distance / 120.0) * 100)}%` }} />
               </div>
-              
+
             </div>
 
             <div className="bg-white p-4 rounded-xl border border-[#c3c6d3] shadow-2xs space-y-2">
@@ -953,7 +1122,7 @@ export default function RealTimeMonitor({
                   <span className="text-red-600 font-extrabold text-base mr-1">{currentDefects.length}</span>건 발견됨
                 </span>
               </div>
-              
+
               <div className="flex flex-wrap gap-1.5 pt-1">
                 {currentDefects.length === 0 ? (
                   <span className="text-[11px] text-[#737782] font-semibold italic">현재 검출된 결함 없음</span>
@@ -968,20 +1137,60 @@ export default function RealTimeMonitor({
             </div>
 
             <div className="bg-white p-4 rounded-xl border border-[#c3c6d3] shadow-2xs">
-              <span className="text-xs font-bold text-[#737782] block mb-2">환경 및 장비</span>
-              
+              <span className="text-xs font-bold text-[#737782] block mb-2">AI 주행 및 장비</span>
+
               <div className="space-y-1.5 text-xs">
-                <div className="flex justify-between">
-                  <span className="text-[#737782] font-medium">속도</span>
-                  <span className="font-mono font-bold text-[#1a1b20]">{speed.toFixed(2)} m/s</span>
+                <div className="flex justify-between gap-2">
+                  <span className="text-[#737782] font-medium">현재 인식 Backend</span>
+                  <span className="font-mono font-bold text-[#0f458f] truncate" title={driveStatus.perceptionModel}>{driveStatus.perceptionModel}</span>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <span className="text-[#737782] font-medium">현재 빠른 판단</span>
+                  <span className="font-mono font-bold text-[#1a1b20] truncate" title={driveStatus.decisionModel}>{driveStatus.decisionModel}</span>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <span className="text-[#737782] font-medium">현재 인식 모델</span>
+                  <span className={`font-mono font-bold truncate ${modelStatus.perception.downloaded ? 'text-emerald-600' : 'text-red-600'}`} title={modelStatus.perception.note}>{modelStatus.perception.name} · {modelStatus.perception.downloaded ? '다운로드됨' : '없음'}</span>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <span className="text-[#737782] font-medium">이벤트 판단 모델</span>
+                  <span className={`font-mono font-bold truncate ${modelStatus.decision.downloaded ? 'text-emerald-600' : 'text-red-600'}`} title={modelStatus.decision.note}>{modelStatus.decision.name} · {modelStatus.decision.loaded ? '실행 중' : modelStatus.decision.downloaded ? '대기' : '없음'}</span>
                 </div>
                 <div className="flex justify-between">
-                  <span className="text-[#737782] font-medium">배터리</span>
-                  <span className="font-mono font-bold text-[#1a1b20]">{battery}%</span>
+                  <span className="text-[#737782] font-medium">현재 주행 명령</span>
+                  <span className="font-bold text-[#1a1b20]">{driveUi.steeringLabel}</span>
                 </div>
                 <div className="flex justify-between">
-                  <span className="text-[#737782] font-medium">지연</span>
-                  <span className="font-mono font-bold text-[#0f458f]">{latency}ms</span>
+                  <span className="text-[#737782] font-medium">현재 좌·우 명령값</span>
+                  <span className="font-mono font-bold text-[#1a1b20]">{driveUi.wheelLabel}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-[#737782] font-medium">Safety</span>
+                  <span className={`font-bold ${driveStatus.latestCommand?.safetyApproved ? 'text-emerald-600' : 'text-amber-600'}`}>{driveUi.safetyLabel}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-[#737782] font-medium">실측 속도·배터리</span>
+                  <span className="font-mono font-bold text-[#1a1b20]">미연동 · {battery === null ? '미연동' : `${battery}%`}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-[#737782] font-medium">원본 카메라 상태 응답</span>
+                  <span className="font-mono font-bold text-[#0f458f]">{latency === null ? '확인 중' : `${latency}ms`}</span>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <span className="text-[#737782] font-medium">YOLO 모델</span>
+                  <span className="font-mono font-bold text-[#1a1b20] truncate" title={yoloUi.modelLabel}>{yoloUi.modelLabel}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-[#737782] font-medium">YOLO 검출</span>
+                  <span className="font-mono font-bold text-[#1a1b20]">{yoloUi.detectionsLabel}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-[#737782] font-medium">YOLO 추론 지연</span>
+                  <span className="font-mono font-bold text-[#1a1b20]">{yoloUi.latencyLabel}</span>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <span className="text-[#737782] font-medium">YOLO 오류</span>
+                  <span className={`font-mono font-bold truncate ${yoloStatus?.error ? 'text-red-600' : 'text-[#1a1b20]'}`} title={yoloUi.errorLabel}>{yoloUi.errorLabel}</span>
                 </div>
               </div>
             </div>
@@ -996,7 +1205,7 @@ export default function RealTimeMonitor({
               <Sliders className="w-4.5 h-4.5 text-[#0f458f]" />
               <span>최근 발견 결함</span>
             </span>
-            <span className="text-xs font-bold text-[#737782]">실시간 데이터 동기화 완료</span>
+            <span className="text-xs font-bold text-[#737782]">AI 결함 탐지 연동 대기</span>
           </h3>
 
           <div className="overflow-x-auto">
@@ -1023,7 +1232,7 @@ export default function RealTimeMonitor({
                   paginatedItems.map((item, idx) => {
                     const globalIdx = (defectPage - 1) * 3 + idx + 1;
                     const isCritical = item.severity === 'critical';
-                    
+
                     // Calculate dynamic distance for list
                     const displayDist = item.id === 'INSP-001' ? '41.70 m' : item.id === 'INSP-002' ? '35.42 m' : item.id === 'INSP-003' ? '27.15 m' : `${(30 + globalIdx * 8.4).toFixed(2)} m`;
 
@@ -1122,60 +1331,131 @@ export default function RealTimeMonitor({
 
       </main>
 
-      {/* 3. RIGHT SIDEBAR: AI 진행 상황 & AI 진행 상황 로그 */}
-      <aside className="w-full lg:w-[280px] bg-white border-l border-[#c3c6d3] p-5 shrink-0 flex flex-col justify-between">
-        <div className="space-y-5 flex-1 overflow-y-auto">
-          
+      {/* 3. RIGHT SIDEBAR: separated live sensor, perception, and decision telemetry. */}
+      <aside className="w-full lg:w-[340px] bg-white border-l border-[#c3c6d3] p-4 shrink-0 flex flex-col">
+        <div className="space-y-4 flex-1 overflow-y-auto">
           <div className="flex items-center justify-between pb-3 border-b border-[#e2e2e9]">
             <div className="flex items-center space-x-1.5">
               <Activity className="w-4.5 h-4.5 text-[#0f458f]" />
-              <h2 className="text-[14px] font-black text-[#1a1b20]">AI 진행 상황</h2>
+              <h2 className="text-[14px] font-black text-[#1a1b20]">AI 실시간 상태</h2>
             </div>
-            <Info className="w-4 h-4 text-[#737782] cursor-pointer hover:text-[#1a1b20]" />
+            <span className="font-mono text-[10px] font-bold text-[#737782]">{telemetryTime}</span>
           </div>
 
-          {/* Real-time driving log */}
-          <div className="space-y-3 pt-2">
-            <div className="relative border-l border-dashed border-[#c3c6d3] ml-2 pl-4 space-y-4">
-              {logs.map((log, index) => {
+          <section className="rounded-xl border border-[#c3c6d3] bg-[#f8f9ff] p-3 space-y-2" aria-label="초음파 상태">
+            <div className="flex items-center justify-between">
+              <h3 className="flex items-center gap-1.5 text-xs font-black text-[#1a1b20]">
+                <Radio className="w-4 h-4 text-[#0f458f]" /> 초음파 상태
+              </h3>
+              <span className={`text-[10px] font-black ${ultrasonicUi.tone === 'alert' ? 'text-red-600' : ultrasonicUi.tone === 'warn' ? 'text-amber-600' : ultrasonicUi.tone === 'success' ? 'text-emerald-600' : 'text-[#737782]'}`}>
+                {ultrasonicUi.stateLabel}
+              </span>
+            </div>
+            <div className="flex items-end justify-between">
+              <span className="text-[10px] font-bold text-[#737782]">전방 실측 거리</span>
+              <span className="font-mono text-base font-black text-[#1a1b20]">{ultrasonicUi.distanceLabel}</span>
+            </div>
+            <p className="text-[10px] leading-relaxed text-[#737782]">초음파는 원통형 관로에서 속도 보조 telemetry로만 사용하며 거리만으로 정지하지 않습니다.</p>
+          </section>
+
+          <section className="rounded-xl border border-[#c3c6d3] bg-[#f8f9ff] p-3 space-y-2" aria-label="장애물 인식 상태">
+            <div className="flex items-center justify-between">
+              <h3 className="flex items-center gap-1.5 text-xs font-black text-[#1a1b20]">
+                <Eye className="w-4 h-4 text-[#0f458f]" /> 장애물 인식 상태
+              </h3>
+              <span className={`text-[10px] font-black ${obstacleUi.tone === 'warn' ? 'text-amber-600' : obstacleUi.tone === 'success' ? 'text-emerald-600' : 'text-[#737782]'}`}>
+                {obstacleUi.stateLabel}
+              </span>
+            </div>
+            <div className="grid grid-cols-2 gap-2 text-[10px]">
+              <div className="rounded-lg bg-white border border-[#e2e2e9] p-2">
+                <span className="block font-bold text-[#737782]">막힘 확률</span>
+                <span className="font-mono text-sm font-black text-[#1a1b20]">{obstacleUi.blockedLabel}</span>
+              </div>
+              <div className="rounded-lg bg-white border border-[#e2e2e9] p-2">
+                <span className="block font-bold text-[#737782]">AI 신뢰도</span>
+                <span className="font-mono text-sm font-black text-[#1a1b20]">{obstacleUi.confidenceLabel}</span>
+              </div>
+            </div>
+            <p className="font-mono text-[10px] font-bold text-[#434751]">{obstacleUi.freeSpaceLabel}</p>
+            <div className="flex justify-between text-[10px] text-[#737782]">
+              <span>{obstaclePerception?.modelName || 'Depth 모델 대기'}</span>
+              <span className="font-mono">추론 {obstacleUi.latencyLabel}</span>
+            </div>
+          </section>
+
+          <section className="rounded-xl border border-[#c3c6d3] bg-[#f8f9ff] p-3 space-y-2" aria-label="AI 회피 판단">
+            <div className="flex items-center justify-between">
+              <h3 className="flex items-center gap-1.5 text-xs font-black text-[#1a1b20]">
+                <Sliders className="w-4 h-4 text-[#0f458f]" /> AI 회피 판단
+              </h3>
+              <span className={`text-[10px] font-black ${localPlan?.action === 'STOP' ? 'text-red-600' : (localPlan?.risk ?? 0) >= 0.70 ? 'text-amber-600' : 'text-emerald-600'}`}>
+                {localPlan?.action || '계획 대기'}
+              </span>
+            </div>
+            <div className="grid grid-cols-3 gap-1.5 text-center">
+              <div className="rounded-lg bg-white border border-[#e2e2e9] p-1.5">
+                <span className="block text-[9px] font-bold text-[#737782]">조향</span>
+                <span className="font-mono text-xs font-black">{localPlan ? `${Math.round(localPlan.steering * 100)}%` : '대기'}</span>
+              </div>
+              <div className="rounded-lg bg-white border border-[#e2e2e9] p-1.5">
+                <span className="block text-[9px] font-bold text-[#737782]">출력 목표</span>
+                <span className="font-mono text-xs font-black">{localPlan ? `${Math.round(localPlan.throttle * 100)}%` : '대기'}</span>
+              </div>
+              <div className="rounded-lg bg-white border border-[#e2e2e9] p-1.5">
+                <span className="block text-[9px] font-bold text-[#737782]">위험도</span>
+                <span className="font-mono text-xs font-black">{localPlan ? `${Math.round(localPlan.risk * 100)}%` : '대기'}</span>
+              </div>
+            </div>
+            <p className="text-[10px] font-bold leading-relaxed text-[#434751]">
+              {localPlan ? `선택 후보 ${localPlan.selectedSector + 1}/9 · ${localPlan.reason}` : 'Depth AI 결과를 기다리고 있습니다.'}
+            </p>
+          </section>
+
+          <section className="space-y-2" aria-label="AI 판단 로그">
+            <div className="flex items-center justify-between border-b border-[#e2e2e9] pb-2">
+              <h3 className="text-xs font-black text-[#1a1b20]">AI 판단 로그</h3>
+              <span className="text-[10px] font-bold text-[#737782]">최근 {Math.min(logs.length, 30)}건</span>
+            </div>
+            <div className="relative border-l border-dashed border-[#c3c6d3] ml-2 pl-4 space-y-3">
+              {logs.slice(0, 30).map((log, index) => {
                 let dotBg = 'bg-blue-500';
                 if (log.type === 'alert') dotBg = 'bg-red-600 shadow-[0_0_4px_#ef4444]';
                 else if (log.type === 'warn') dotBg = 'bg-amber-500';
                 else if (log.type === 'success') dotBg = 'bg-[#00e676] shadow-[0_0_4px_#00e676]';
-                
                 return (
-                  <div key={index} className="relative transition-all duration-300">
+                  <div key={`${log.time}-${index}`} className="relative">
                     <span className={`absolute -left-[20.5px] top-1 flex h-2.5 w-2.5 rounded-full border border-white ${dotBg}`} />
-                    <div className="text-xs">
-                      <p className={`font-mono text-[10px] font-extrabold ${
-                        log.type === 'alert' ? 'text-red-600' : log.type === 'warn' ? 'text-amber-500' : log.type === 'success' ? 'text-emerald-500' : 'text-blue-500'
-                      }`}>
-                        {log.time}
-                      </p>
-                      <p className="font-bold text-[#434751] mt-0.5 leading-relaxed">{log.text}</p>
-                    </div>
+                    <p className={`font-mono text-[10px] font-extrabold ${log.type === 'alert' ? 'text-red-600' : log.type === 'warn' ? 'text-amber-500' : log.type === 'success' ? 'text-emerald-500' : 'text-blue-500'}`}>{log.time}</p>
+                    <p className="text-xs font-bold text-[#434751] mt-0.5 leading-relaxed">{log.text}</p>
                   </div>
                 );
               })}
             </div>
-          </div>
+          </section>
         </div>
-
       </aside>
 
       {/* 4. Real-time Final Inspection Result Modal */}
       {showResultPopup && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
           <div className="bg-white rounded-2xl p-6 max-w-md w-full border border-[#c3c6d3] shadow-2xl space-y-5 animate-in fade-in zoom-in-95 duration-200">
-            <div className="flex items-center space-x-3 text-emerald-600 border-b border-slate-100 pb-3">
-              <CheckCircle2 className="w-6 h-6 stroke-[2.5]" />
-              <h3 className="text-lg font-black text-[#1a1b20]">실시간 점검 완료 보고</h3>
+            <div className={`flex items-center space-x-3 border-b border-slate-100 pb-3 ${resultUi.resultTone === 'danger' ? 'text-red-600' : 'text-emerald-600'}`}>
+              {resultUi.resultTone === 'danger'
+                ? <AlertTriangle className="w-6 h-6 stroke-[2.5]" />
+                : <CheckCircle2 className="w-6 h-6 stroke-[2.5]" />}
+              <h3 className="text-lg font-black text-[#1a1b20]">{resultUi.resultTitle}</h3>
             </div>
 
             <div className="space-y-3.5 text-xs">
               <p className="text-[#434751] leading-relaxed">
-                관로의 실시간 탐사 주행이 안전하게 종료되었습니다. 판독된 진단 데이터 요약은 다음과 같습니다:
+                {resultUi.resultMessage}
               </p>
+              {agentMission.state === 'FAILED_BLOCKED' && agentMission.agentReason && (
+                <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-red-800">
+                  <span className="font-black">Agent 판단 근거:</span> {agentMission.agentReason}
+                </div>
+              )}
 
               <div className="bg-[#f3f3fa] rounded-xl p-4 border border-[#c3c6d3]/45 space-y-2.5 font-semibold">
                 <div className="flex justify-between">
@@ -1184,58 +1464,33 @@ export default function RealTimeMonitor({
                 </div>
                 <div className="flex justify-between">
                   <span className="text-[#737782]">최종 주행 거리</span>
-                  <span className="text-[#0f458f] font-bold font-mono">{distance.toFixed(2)} m</span>
+                  <span className="text-[#0f458f] font-bold font-mono">{resultUi.distanceLabel}</span>
                 </div>
                 <div className="flex justify-between">
-                  <span className="text-[#737782]">발견 결함 수</span>
-                  <span className="text-red-600 font-extrabold">{defects.length} 건 (심각 {defects.filter(d => d.severity === 'critical').length}, 주의 {defects.filter(d => d.severity === 'warning').length})</span>
+                  <span className="text-[#737782]">결함 탐지</span>
+                  <span className="text-[#1a1b20] font-bold">현재 개발 범위 제외</span>
                 </div>
                 <div className="flex justify-between">
                   <span className="text-[#737782]">잔여 배터리</span>
-                  <span className="text-[#1a1b20] font-mono">{battery}%</span>
+                  <span className="text-[#1a1b20] font-mono">{resultUi.batteryLabel}</span>
                 </div>
               </div>
             </div>
 
             <div className="flex gap-2.5 pt-2">
               <button
-                onClick={() => {
-                  // Reset simulation for a brand new run!
-                  setDistance(0.00);
-                  setBattery(100);
-                  setStatus('점검 전');
-                  setDefects([]);
-                  setShowResultPopup(false);
-                  const now = new Date();
-                  const curTime = now.toTimeString().split(' ')[0];
-                  setLogs([
-                    { time: curTime, text: '신규 점검 작업이 리셋되어 대기 모드로 전환되었습니다.', type: 'info' }
-                  ]);
-                }}
+                onClick={handleResetMission}
                 className="flex-1 py-3 bg-white hover:bg-slate-50 border border-[#c3c6d3] text-xs font-bold text-[#434751] rounded-lg transition-all text-center cursor-pointer"
               >
-                새로운 점검 시작
-              </button>
-              <button
-                onClick={async () => {
-                  try {
-                    await handleCreateReport();
-                  } catch (error) {
-                    alert(error instanceof Error ? error.message : '보고서 생성에 실패했습니다.');
-                    return;
-                  }
-                  // Reset state completely when clicking generate report as well
-                  setDistance(0.00);
-                  setBattery(100);
-                  setStatus('점검 전');
-                  setDefects([]);
-                  setShowResultPopup(false);
-                  onNavigateToReport();
-                }}
+                새로운 탐사 시작
+                </button>
+                <button
+                onClick={handleCreateReportAndReset}
+                title="현재 임무 결과로 보고서를 생성합니다."
                 className="flex-1 py-3 bg-[#0f458f] hover:bg-[#0a336c] text-xs font-black text-white rounded-lg transition-all shadow-md text-center cursor-pointer"
-              >
+                >
                 보고서 생성
-              </button>
+                </button>
             </div>
           </div>
         </div>
@@ -1269,38 +1524,46 @@ export default function RealTimeMonitor({
                 />
               </div>
 
-              {!USE_MOCK && (
-                <div className="grid grid-cols-2 gap-3">
-                  <div className="space-y-1">
-                    <label className="block font-black text-[#434751]">점검 로봇</label>
-                    <select
-                      value={selectedRobotId ?? ''}
-                      onChange={(event) => setSelectedRobotId(Number(event.target.value))}
-                      className="w-full px-3 py-2.5 bg-[#f3f3fa] border border-[#c3c6d3] rounded-lg font-bold text-[#1a1b20] focus:outline-none focus:ring-2 focus:ring-[#0f458f]"
-                    >
-                      {robots.map((robot) => (
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <label className="block font-black text-[#434751]">점검 로봇</label>
+                  <select
+                    value={selectedRobotId ?? ''}
+                    onChange={(event) => setSelectedRobotId(Number(event.target.value))}
+                    disabled={robots.length === 0}
+                    className="w-full px-3 py-2.5 bg-[#f3f3fa] border border-[#c3c6d3] rounded-lg font-bold text-[#1a1b20] focus:outline-none focus:ring-2 focus:ring-[#0f458f] disabled:opacity-50"
+                  >
+                    {robots.length === 0 ? (
+                      <option value="">등록된 로봇 없음</option>
+                    ) : (
+                      robots.map((robot) => (
                         <option key={robot.id} value={robot.id}>
                           {robot.name} ({robot.model})
                         </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div className="space-y-1">
-                    <label className="block font-black text-[#434751]">승인 운영자</label>
-                    <select
-                      value={selectedOperatorId ?? ''}
-                      onChange={(event) => setSelectedOperatorId(Number(event.target.value))}
-                      className="w-full px-3 py-2.5 bg-[#f3f3fa] border border-[#c3c6d3] rounded-lg font-bold text-[#1a1b20] focus:outline-none focus:ring-2 focus:ring-[#0f458f]"
-                    >
-                      {operators.map((operator) => (
+                      ))
+                    )}
+                  </select>
+                </div>
+                <div className="space-y-1">
+                  <label className="block font-black text-[#434751]">승인 운영자</label>
+                  <select
+                    value={selectedOperatorId ?? ''}
+                    onChange={(event) => setSelectedOperatorId(Number(event.target.value))}
+                    disabled={operators.length === 0}
+                    className="w-full px-3 py-2.5 bg-[#f3f3fa] border border-[#c3c6d3] rounded-lg font-bold text-[#1a1b20] focus:outline-none focus:ring-2 focus:ring-[#0f458f] disabled:opacity-50"
+                  >
+                    {operators.length === 0 ? (
+                      <option value="">등록된 운영자 없음</option>
+                    ) : (
+                      operators.map((operator) => (
                         <option key={operator.id} value={operator.id}>
                           {operator.name} ({operator.role})
                         </option>
-                      ))}
-                    </select>
-                  </div>
+                      ))
+                    )}
+                  </select>
                 </div>
-              )}
+              </div>
 
               <div className="grid grid-cols-2 gap-3">
                 <div className="space-y-1">
@@ -1321,7 +1584,7 @@ export default function RealTimeMonitor({
                     className="w-full px-3 py-2.5 bg-[#f3f3fa] border border-[#c3c6d3] rounded-lg font-bold text-[#1a1b20] focus:outline-none focus:ring-2 focus:ring-[#0f458f]"
                   >
                     <option value="정방향">정방향 (➔)</option>
-                    <option value="역방향">역방향 ( can't reverse )</option>
+                    <option value="역방향" disabled>역방향 (현재 미지원)</option>
                   </select>
                 </div>
               </div>
@@ -1358,10 +1621,11 @@ export default function RealTimeMonitor({
               </button>
               <button
                 onClick={handleStartInspection}
-                disabled={isStartingSession}
-                className="flex-1 py-3 bg-[#0f458f] hover:bg-[#0a336c] text-xs font-black text-white rounded-lg transition-all shadow-md"
+                disabled={!agentConnected}
+                title={agentConnected ? 'AI Agent 관제 임무를 시작합니다.' : 'AI Agent 서버 연결 후 시작할 수 있습니다.'}
+                className="flex-1 py-3 bg-[#0f458f] hover:bg-[#0a336c] text-xs font-black text-white rounded-lg transition-all shadow-md disabled:opacity-50 disabled:cursor-not-allowed"
               >
-                {isStartingSession ? 'FastAPI 세션 생성 중...' : '설정 완료 및 점검 시작'}
+                설정 완료 및 Agent 점검 시작
               </button>
             </div>
           </div>
@@ -1394,8 +1658,11 @@ export default function RealTimeMonitor({
                   className="w-full px-3 py-2.5 bg-[#f3f3fa] border border-[#c3c6d3] rounded-lg font-bold text-[#1a1b20] focus:outline-none focus:ring-2 focus:ring-[#0f458f]"
                 >
                   <option value="균열">균열</option>
-                  <option value="표면손상">표면손상</option>
-                  <option value="막힘">막힘</option>
+                  <option value="이음부 결합">이음부 결합</option>
+                  <option value="퇴적물">퇴적물</option>
+                  <option value="이물질">이물질</option>
+                  <option value="파손">파손</option>
+                  <option value="수목 뿌리 침투">수목 뿌리 침투</option>
                 </select>
               </div>
 
@@ -1430,38 +1697,11 @@ export default function RealTimeMonitor({
                 취소
               </button>
               <button
-                onClick={async () => {
+                onClick={() => {
                   const now = new Date();
                   const nowTime = now.toTimeString().split(' ')[0];
-                  let newId = `INSP-M${String(defects.length + 1).padStart(3, '0')}`;
+                  const newId = `INSP-M${String(defects.length + 1).padStart(3, '0')}`;
 
-                  if (!USE_MOCK) {
-                    if (activeSessionId === null) {
-                      alert('활성 점검 세션이 없어 결함을 저장할 수 없습니다.');
-                      return;
-                    }
-                    try {
-                      const defectType = manualDefectType === '균열'
-                        ? 'CRACK'
-                        : manualDefectType === '막힘'
-                        ? 'BLOCKAGE'
-                        : 'SURFACE_DAMAGE';
-                      const created = await createCaptureDefect(activeSessionId, {
-                        defect_type: defectType,
-                        severity: manualSeverity,
-                        confidence: 1,
-                        blockage_ratio: manualDefectType === '막힘' ? 1 : 0,
-                        approx_position_m: manualDefectDistance,
-                        snapshot_path: manualCaptureUrl,
-                        detected_at: now.toISOString(),
-                      });
-                      newId = String(created.id);
-                    } catch (error) {
-                      alert(error instanceof Error ? error.message : '결함 저장에 실패했습니다.');
-                      return;
-                    }
-                  }
-                  
                   const manualItem: InspectionItem = {
                     id: newId,
                     defectType: manualDefectType,
