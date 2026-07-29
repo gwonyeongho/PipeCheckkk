@@ -8,7 +8,7 @@ async function source(path) {
   return readFile(new URL(path, root), 'utf8')
 }
 
-test('unimplemented and sample features are visibly identified', async () => {
+test('unimplemented features are visibly identified without a sample report label', async () => {
   const [app, header, monitor] = await Promise.all([
     source('src/App.tsx'),
     source('src/components/Header.tsx'),
@@ -16,7 +16,8 @@ test('unimplemented and sample features are visibly identified', async () => {
   ])
 
   assert.match(app, /useState<number>\(0\)/)
-  assert.match(header, /점검 보고서 \(샘플\)/)
+  assert.match(header, />점검 보고서</)
+  assert.doesNotMatch(header, /점검 보고서 \(샘플\)/)
   assert.match(monitor, /결함 추가 미연동/)
   assert.match(monitor, /시스템 종료 미연동/)
   assert.doesNotMatch(monitor, /보고서 생성 미연동/)

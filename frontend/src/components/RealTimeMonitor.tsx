@@ -42,6 +42,15 @@ interface DriveObservationSnapshot {
   perceptionConfidence?: number;
   frameAgeS?: number;
   perceptionModel?: string;
+  inclinePercent?: number | null;
+  pitchDegrees?: number | null;
+  pitch?: number | null;
+  imuReading?: {
+    pitch?: number | null;
+  } | null;
+  imu_reading?: {
+    pitch?: number | null;
+  } | null;
 }
 
 interface PerceptionSnapshot {
@@ -396,6 +405,8 @@ export default function RealTimeMonitor({
     { time: new Date().toTimeString().split(' ')[0], text: '카메라와 Raspberry Pi 연결 상태를 확인하고 있습니다.', type: 'info' },
     { time: new Date().toTimeString().split(' ')[0], text: 'AI Agent와 모터 제어는 아직 연결되지 않았습니다.', type: 'warn' },
   ]);
+  const [progressSummary, setProgressSummary] = useState<string>('AI Agent 연결 후 탐사 진행 상황을 요약합니다.');
+  const [progressSummaryTime, setProgressSummaryTime] = useState<string>('--:--:--');
   const [completedInspectionLogs, setCompletedInspectionLogs] = useState<InspectionLog[]>([]);
   const resultUi = missionUiState(agentMission);
   const driveUi = driveCommandUiState(driveStatus.latestCommand);
@@ -418,6 +429,10 @@ export default function RealTimeMonitor({
   const applyMissionSnapshot = (mission: AgentMissionSnapshot) => {
     const ui = missionUiState(mission);
     setAgentMission(mission);
+    if (mission.message?.trim()) {
+      setProgressSummary(mission.message.trim());
+      setProgressSummaryTime(new Date().toTimeString().split(' ')[0]);
+    }
     if (mission.area) setInspectionSection(mission.area);
     setStatus(ui.status as DashboardStatus);
     setShowResultPopup(ui.showResult);
@@ -483,6 +498,19 @@ export default function RealTimeMonitor({
         } else if (payload.type === 'agent.event') {
           const log = eventToInspectionLog(payload.event) as InspectionLog;
           setLogs((previous) => [log, ...previous].slice(0, 200));
+          const category = String(payload.event?.category || '').toUpperCase();
+          if (
+            ['SUMMARY', 'PROGRESS', 'MISSION'].includes(category)
+            && typeof payload.event?.message === 'string'
+            && payload.event.message.trim()
+          ) {
+            setProgressSummary(payload.event.message.trim());
+            setProgressSummaryTime(
+              typeof payload.event.timestamp === 'string'
+                ? payload.event.timestamp.slice(11, 19)
+                : new Date().toTimeString().split(' ')[0],
+            );
+          }
         } else if (payload.type === 'perception.result') {
           setObstaclePerception(payload.perception as PerceptionSnapshot);
           setUltrasonicObservation(payload.observation as DriveObservationSnapshot);
@@ -815,6 +843,18 @@ export default function RealTimeMonitor({
     return acc;
   }, {} as Record<string, number>);
 
+  const inspectionProgress = Math.min(100, Math.max(0, (distance / 120.0) * 100));
+  const explicitInclinePercent = ultrasonicObservation?.inclinePercent;
+  const pitchDegrees = ultrasonicObservation?.pitchDegrees
+    ?? ultrasonicObservation?.pitch
+    ?? ultrasonicObservation?.imuReading?.pitch
+    ?? ultrasonicObservation?.imu_reading?.pitch;
+  const inclinePercent = Number.isFinite(explicitInclinePercent)
+    ? Number(explicitInclinePercent)
+    : Number.isFinite(pitchDegrees)
+      ? Math.tan((Number(pitchDegrees) * Math.PI) / 180) * 100
+      : 0;
+
   return (
     <div className="flex flex-col lg:flex-row h-[calc(100vh-72px)] overflow-hidden bg-[#f9f9ff]">
 
@@ -860,10 +900,16 @@ export default function RealTimeMonitor({
                     {status === '점검 전' ? '정보 없음' : missionActive ? '관제 중' : '임무 종료됨'}
                   </td>
                 </tr>
-                <tr>
+                <tr className="border-b border-[#2d3548]/50">
                   <td className="py-3 px-3 text-[#9ca3af] font-bold">점검 시작</td>
                   <td className="py-3 px-3 text-white font-sans text-xs font-bold text-right">
                     {status === '점검 전' ? '정보 없음' : inspectionStartTime}
+                  </td>
+                </tr>
+                <tr>
+                  <td className="py-3 px-3 text-[#9ca3af] font-bold">점검 진행률</td>
+                  <td className="py-3 px-3 text-right font-mono text-xs font-black text-[#6ea0ff]">
+                    {inspectionProgress.toFixed(1)}%
                   </td>
                 </tr>
               </tbody>
@@ -944,6 +990,7 @@ export default function RealTimeMonitor({
                 <span>새로운 탐사 시작</span>
               </button>
             )}
+
           </div>
 
           {/* Hardware status */}
@@ -1092,6 +1139,7 @@ export default function RealTimeMonitor({
             <div className="absolute bottom-5 right-5 text-white text-right text-[10px] font-mono leading-relaxed bg-black/50 p-3.5 rounded-md pointer-events-none">
               <p>{status === '점검 전' ? '정보 없음' : pipeType} / 정면</p>
               <p className="text-[#00ffcc] font-bold text-xs mt-1">SPD: {speed.toFixed(2)} m/s</p>
+              <p className="text-[#00ffcc] font-bold text-xs">SLOPE: {inclinePercent.toFixed(2)}%</p>
             </div>
 
             <div className="absolute inset-0 pointer-events-none border-2 border-[#0f458f]/10" />
@@ -1102,17 +1150,22 @@ export default function RealTimeMonitor({
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
 
             <div className="bg-white p-4 rounded-xl border border-[#c3c6d3] shadow-2xs space-y-2.5">
-              <div className="flex justify-between items-center">
-                <span className="text-xs font-bold text-[#737782]">점검 진행률</span>
-                <span className="text-[17px] font-extrabold text-[#0f458f]">
-                  {((distance / 120.0) * 100).toFixed(1)}%
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-bold text-[#737782]">진행 상황 요약</span>
+                <span className="inline-flex shrink-0 items-center gap-1 text-[10px] font-bold text-[#0f458f]">
+                  <span className={`h-1.5 w-1.5 rounded-full ${agentConnected ? 'bg-emerald-500 animate-pulse' : 'bg-slate-400'}`} />
+                  Agent AI
                 </span>
               </div>
-
-              <div className="w-full bg-[#ededf4] h-2.5 rounded-full overflow-hidden">
-                <div className="bg-[#0f458f] h-full rounded-full transition-all duration-500" style={{ width: `${Math.min(100, (distance / 120.0) * 100)}%` }} />
+              <div className="flex items-center gap-2 rounded-lg bg-[#f3f3fa] px-3 py-2.5">
+                <Activity className="h-4 w-4 shrink-0 text-[#0f458f]" />
+                <p className="min-w-0 flex-1 truncate text-[11px] font-bold text-[#434751]" title={progressSummary}>
+                  {progressSummary}
+                </p>
               </div>
-
+              <p className="text-right font-mono text-[10px] text-[#737782]">
+                최근 업데이트 {progressSummaryTime}
+              </p>
             </div>
 
             <div className="bg-white p-4 rounded-xl border border-[#c3c6d3] shadow-2xs space-y-2">

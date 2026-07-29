@@ -1,6 +1,5 @@
 import { AppTab } from '../types';
 import { Bell, Settings, Droplet } from 'lucide-react';
-import { USE_MOCK } from '../api/client';
 
 interface HeaderProps {
   activeTab: AppTab;
@@ -45,7 +44,7 @@ export default function Header({ activeTab, setActiveTab, unreadNotificationsCou
             activeTab === 'report' ? 'text-[#0f458f]' : 'text-[#737782] hover:text-[#1a1b20]'
           }`}
         >
-          <span>{USE_MOCK ? '점검 보고서 (샘플)' : '점검 보고서'}</span>
+          <span>점검 보고서</span>
           {activeTab === 'report' && (
             <div className="absolute bottom-0 left-0 right-0 h-[3px] bg-[#0f458f] rounded-t-full" />
           )}

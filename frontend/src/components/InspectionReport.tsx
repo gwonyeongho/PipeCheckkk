@@ -1,9 +1,19 @@
 import { useState, useEffect } from 'react';
-import { Search, Plus, Download, AlertTriangle, FileText, LayoutGrid, Calendar, LogOut, Eye, CheckCircle2, Power } from 'lucide-react';
+import { Search, Plus, Download, AlertTriangle, FileText, LayoutGrid, Calendar, LogOut, Eye, CheckCircle2, Power, ChevronLeft, ChevronRight } from 'lucide-react';
 import { InspectionItem, ReportMeta } from '../types';
 import { jsPDF } from 'jspdf';
 
 const REPAIR_STATUSES = ['보수 이전', '보수 중', '보수완료'] as const;
+const WEEKDAYS = ['일', '월', '화', '수', '목', '금', '토'];
+
+function getDateKey(year: number, month: number, day: number) {
+  return `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+}
+
+function getCalendarMonth(date: string) {
+  const parsed = date ? new Date(`${date}T00:00:00`) : new Date();
+  return new Date(parsed.getFullYear(), parsed.getMonth(), 1);
+}
 
 function getRepairStatus(status?: string): typeof REPAIR_STATUSES[number] {
   return REPAIR_STATUSES.includes(status as typeof REPAIR_STATUSES[number])
@@ -51,6 +61,8 @@ export default function InspectionReport({
 }: InspectionReportProps) {
   
   const [currentPage, setCurrentPage] = useState<number>(1);
+  const [isCalendarOpen, setIsCalendarOpen] = useState<boolean>(false);
+  const [calendarMonth, setCalendarMonth] = useState<Date>(() => getCalendarMonth(selectedDate));
   const threeDAnalysisUrl = import.meta.env.VITE_3D_ANALYSIS_URL?.trim() ?? '';
 
   const openThreeDAnalysis = (item: InspectionItem) => {
@@ -69,6 +81,15 @@ export default function InspectionReport({
   const reportsForDate = selectedDate === ''
     ? reports
     : reports.filter((r) => r.date === selectedDate);
+  const reportDates = new Set(reports.map((report) => report.date));
+  const calendarYear = calendarMonth.getFullYear();
+  const calendarMonthIndex = calendarMonth.getMonth();
+  const firstWeekday = new Date(calendarYear, calendarMonthIndex, 1).getDay();
+  const daysInMonth = new Date(calendarYear, calendarMonthIndex + 1, 0).getDate();
+  const calendarDays = [
+    ...Array.from({ length: firstWeekday }, () => null),
+    ...Array.from({ length: daysInMonth }, (_, index) => index + 1),
+  ];
 
   const activeReport = selectedReportId !== '' ? (reports.find((r) => r.id === selectedReportId) || null) : null;
 
@@ -92,6 +113,12 @@ export default function InspectionReport({
   // Synchronize Report ID selection when the date changes - default to "선택" (empty string) so user selects manually
   useEffect(() => {
     setSelectedReportId('');
+  }, [selectedDate]);
+
+  useEffect(() => {
+    if (selectedDate) {
+      setCalendarMonth(getCalendarMonth(selectedDate));
+    }
   }, [selectedDate]);
 
   // Dynamic client-side pagination variables
@@ -506,14 +533,101 @@ export default function InspectionReport({
           <div className="space-y-1.5">
             <label className="text-xs font-bold text-[#434751] block">날짜 선택</label>
             <div className="relative">
-              <input
-                type="date"
-                value={selectedDate}
-                onChange={(e) => {
-                  setSelectedDate(e.target.value);
-                }}
-                className="w-full h-10 px-3 bg-white border border-[#c3c6d3] rounded-lg text-xs font-semibold text-[#1a1b20] focus:border-[#0f458f] focus:outline-none cursor-pointer"
-              />
+              <button
+                type="button"
+                onClick={() => setIsCalendarOpen((open) => !open)}
+                className="flex h-10 w-full items-center justify-between rounded-lg border border-[#c3c6d3] bg-white px-3 text-xs font-semibold text-[#1a1b20] transition-colors hover:border-[#0f458f] focus:border-[#0f458f] focus:outline-none"
+                aria-expanded={isCalendarOpen}
+                aria-label="점검 보고서 날짜 선택"
+              >
+                <span>{selectedDate || '날짜를 선택하세요'}</span>
+                <Calendar className="h-4 w-4 text-[#0f458f]" />
+              </button>
+
+              {isCalendarOpen && (
+                <div className="absolute left-0 top-11 z-40 w-full min-w-[280px] rounded-xl border border-[#c3c6d3] bg-white p-3 shadow-xl">
+                  <div className="mb-3 flex items-center justify-between">
+                    <button
+                      type="button"
+                      onClick={() => setCalendarMonth(new Date(calendarYear, calendarMonthIndex - 1, 1))}
+                      className="rounded-md p-1.5 text-[#434751] hover:bg-[#f3f3fa]"
+                      aria-label="이전 달"
+                    >
+                      <ChevronLeft className="h-4 w-4" />
+                    </button>
+                    <strong className="text-sm text-[#1a1b20]">
+                      {calendarYear}년 {calendarMonthIndex + 1}월
+                    </strong>
+                    <button
+                      type="button"
+                      onClick={() => setCalendarMonth(new Date(calendarYear, calendarMonthIndex + 1, 1))}
+                      className="rounded-md p-1.5 text-[#434751] hover:bg-[#f3f3fa]"
+                      aria-label="다음 달"
+                    >
+                      <ChevronRight className="h-4 w-4" />
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-7 text-center">
+                    {WEEKDAYS.map((weekday, index) => (
+                      <span
+                        key={weekday}
+                        className={`pb-2 text-[10px] font-bold ${
+                          index === 0 ? 'text-red-500' : index === 6 ? 'text-blue-500' : 'text-[#737782]'
+                        }`}
+                      >
+                        {weekday}
+                      </span>
+                    ))}
+
+                    {calendarDays.map((day, index) => {
+                      if (day === null) {
+                        return <span key={`empty-${index}`} className="h-8" />;
+                      }
+
+                      const dateKey = getDateKey(calendarYear, calendarMonthIndex, day);
+                      const hasReport = reportDates.has(dateKey);
+                      const isSelected = selectedDate === dateKey;
+
+                      return (
+                        <button
+                          key={dateKey}
+                          type="button"
+                          onClick={() => {
+                            setSelectedDate(dateKey);
+                            setIsCalendarOpen(false);
+                          }}
+                          className={`mx-auto flex h-8 w-8 items-center justify-center rounded-md text-xs font-semibold transition-colors ${
+                            hasReport
+                              ? 'bg-sky-100 text-[#0f458f] hover:bg-sky-200'
+                              : 'text-[#434751] hover:bg-[#f3f3fa]'
+                          } ${isSelected ? 'ring-2 ring-[#0f458f] ring-offset-1' : ''}`}
+                          title={hasReport ? '점검 보고서 있음' : undefined}
+                        >
+                          {day}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="mt-3 flex items-center justify-between border-t border-[#ededf4] pt-2">
+                    <span className="flex items-center gap-1.5 text-[10px] font-semibold text-[#737782]">
+                      <span className="h-3 w-3 rounded-sm bg-sky-100" />
+                      보고서가 있는 날짜
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedDate('');
+                        setIsCalendarOpen(false);
+                      }}
+                      className="text-[10px] font-bold text-[#0f458f] hover:underline"
+                    >
+                      전체 날짜
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           </div>
 
