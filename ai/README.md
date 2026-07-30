@@ -67,6 +67,8 @@ cd /home/ssafy/S15P11C102/ai
 ```text
 GET  /health
 GET  /api/mission
+GET  /api/navigation
+PUT  /api/navigation
 GET  /api/logs
 POST /api/mission/start
 POST /api/mission/telemetry
@@ -75,6 +77,32 @@ POST /api/mission/blocked
 POST /api/mission/reset
 WS   /ws/events
 ```
+
+## V1/V2 주행 전환
+
+Dashboard의 `주행 버전 선택`에서 임무 시작 전에 전환할 수 있습니다.
+
+```text
+V1 = LocalFreeSpacePlanner 규칙 기반
+V2 = pipecheckkk_ai_v2 PyTorch Neural Policy
+```
+
+V2는 9방향 free-space, 막힘 확률, 인식 신뢰도, 이전 steering을 입력받아
+steering, throttle과 좌·우 회피 점수를 예측합니다. 장애물 위험이 0.60 이상이면
+`FOLLOW`는 사용하지 않고 반드시 `AVOID_LEFT` 또는 `AVOID_RIGHT`를 선택합니다.
+장애물 통과 action은 V2 학습 label과 runtime action space에 없습니다.
+초음파가 로봇 전면 접촉 기준인 6cm 이하를 측정하면 vision 위험도와 무관하게
+전진 출력을 0으로 만들어 통과를 막으며, `safeForControl=false` 또는 신뢰도 낮은
+neural prediction에도 주행하지 않습니다. 접촉 전 vision 장애물은 좌·우로 회피합니다.
+
+V2 weight 재학습:
+
+```bash
+cd /home/ssafy/S15P11C102/ai
+.venv/bin/python scripts/train_navigation_v2.py
+```
+
+생성되는 `models/navigation-v2/navigation_policy.pt`는 로컬 파일이며 Git에 포함하지 않습니다.
 
 합성 telemetry 예시:
 

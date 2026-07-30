@@ -145,13 +145,23 @@ class DriveController:
         self,
         observation: DriveObservation,
         plan: LocalPlan,
+        *,
+        decision_model: str = "depth-local-planner",
     ) -> DriveCommand:
         if observation.frame_age_s > 3.0:
-            return self._stop(observation, "Camera frame is stale; AI local plan was rejected.")
+            return self._stop(
+                observation,
+                "Camera frame is stale; AI local plan was rejected.",
+                decision_model=decision_model,
+            )
         if observation.perception_confidence < 0.60:
-            return self._stop(observation, "Perception confidence is too low; AI local plan was rejected.")
+            return self._stop(
+                observation,
+                "Perception confidence is too low; AI local plan was rejected.",
+                decision_model=decision_model,
+            )
         if plan.action == "STOP" or plan.throttle <= 0:
-            return self._stop(observation, plan.reason)
+            return self._stop(observation, plan.reason, decision_model=decision_model)
 
         steering = min(1.0, max(-1.0, plan.steering))
         throttle = min(self.max_speed, max(0.0, plan.throttle))
@@ -169,13 +179,19 @@ class DriveController:
             safety_approved=True,
             reason=plan.reason,
             perception_model=observation.perception_model,
-            decision_model="depth-local-planner",
+            decision_model=decision_model,
         )
 
     def _clamp(self, speed: float) -> float:
         return min(self.max_speed, max(0.0, speed))
 
-    def _stop(self, observation: DriveObservation, reason: str) -> DriveCommand:
+    def _stop(
+        self,
+        observation: DriveObservation,
+        reason: str,
+        *,
+        decision_model: str = "rule-policy",
+    ) -> DriveCommand:
         now = utc_now()
         return DriveCommand(
             command_id=f"cmd-{uuid4().hex[:12]}",
@@ -188,4 +204,5 @@ class DriveController:
             safety_approved=False,
             reason=reason,
             perception_model=observation.perception_model,
+            decision_model=decision_model,
         )

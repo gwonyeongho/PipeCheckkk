@@ -54,6 +54,20 @@ test('realtime dashboard is driven by the integrated agent canonical state', asy
   assert.match(monitor, /const \[defects, setDefects\] = useState<InspectionItem\[\]>\(\[\]\)/)
 })
 
+test('dashboard exposes a server-backed V1/V2 navigation selector', async () => {
+  const monitor = await source('src/components/RealTimeMonitor.tsx')
+
+  assert.match(monitor, /readNavigation/)
+  assert.match(monitor, /setNavigationVersion/)
+  assert.match(monitor, /handleNavigationVersionChange/)
+  assert.match(monitor, /주행 버전 선택/)
+  assert.match(monitor, /V1 규칙 기반/)
+  assert.match(monitor, /V2 AI 판단/)
+  assert.match(monitor, /const navigationSelectable = agentMission\.state === 'IDLE'/)
+  assert.match(monitor, /disabled=\{!navigationSelectable \|\| navigationChanging/)
+  assert.match(monitor, /장애물 통과 없음/)
+})
+
 test('terminal mission exposes report generation and a new exploration action', async () => {
   const monitor = await source('src/components/RealTimeMonitor.tsx')
 

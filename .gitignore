@@ -33,8 +33,14 @@ htmlcov/
 camera-test.jpg
 
 # Models and generated captures
+*.pt
+*.pth
+*.onnx
+*.safetensors
+*.bin
+*.h5
+*.ckpt
+*.gguf
 ai/models/*/weights/
 ai/models/*/weights
-ai/models/*.pt
-models/*.pt
 frontend/find_images/manual_capture_*

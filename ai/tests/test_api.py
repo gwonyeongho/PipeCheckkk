@@ -1,10 +1,14 @@
 import time
 
+import pytest
 from fastapi.testclient import TestClient
 
 from pipecheckkk_ai.api import create_app, create_runtime_app
 from pipecheckkk_ai.command.bridge import CommandBridge
+from pipecheckkk_ai.local_planner import LocalFreeSpacePlanner
 from pipecheckkk_ai.models import PerceptionResult
+from pipecheckkk_ai_v2.policy import NavigationPolicyV2, PolicyPrediction
+from pipecheckkk_ai_v2.router import NavigationRouter
 
 
 def test_cors_allows_c102_frontend_dev_origin() -> None:
@@ -20,6 +24,60 @@ def test_cors_allows_c102_frontend_dev_origin() -> None:
 
     assert response.status_code == 200
     assert response.headers["access-control-allow-origin"] == "http://localhost:3000"
+
+
+def navigation_router_with_v2() -> NavigationRouter:
+    return NavigationRouter(
+        v1=LocalFreeSpacePlanner(),
+        v2=NavigationPolicyV2(
+            predictor=lambda _features: PolicyPrediction(
+                steering=0.75,
+                throttle=0.4,
+                confidence=0.9,
+                left_score=0.1,
+                right_score=0.9,
+                clear_score=0.0,
+            )
+        ),
+    )
+
+
+def test_navigation_api_switches_between_v1_and_v2() -> None:
+    client = TestClient(create_app(navigation_router=navigation_router_with_v2()))
+
+    initial = client.get("/api/navigation").json()
+    switched = client.put("/api/navigation", json={"version": "v2"})
+    drive = client.get("/api/drive").json()
+
+    assert initial == {
+        "activeVersion": "v1",
+        "v1Available": True,
+        "v2Available": True,
+        "v1Label": "V1 LocalFreeSpacePlanner",
+        "v2Label": "V2 Neural Navigation Policy",
+    }
+    assert switched.status_code == 200
+    assert switched.json()["activeVersion"] == "v2"
+    assert drive["decisionModel"] == "pipecheckkk-ai-v2-neural-policy"
+
+
+def test_navigation_api_rejects_switch_while_mission_is_running() -> None:
+    client = TestClient(create_app(navigation_router=navigation_router_with_v2()))
+    assert client.post("/api/mission/start", json={"area": "V2 전환 시험"}).status_code == 200
+
+    response = client.put("/api/navigation", json={"version": "v2"})
+
+    assert response.status_code == 409
+
+
+def test_navigation_api_reports_unavailable_v2_model() -> None:
+    router = NavigationRouter(v1=LocalFreeSpacePlanner(), v2=None)
+    client = TestClient(create_app(navigation_router=router))
+
+    response = client.put("/api/navigation", json={"version": "v2"})
+
+    assert response.status_code == 409
+    assert client.get("/api/navigation").json()["v2Available"] is False
 
 
 class ApiFakeEdgeClient:
@@ -264,6 +322,31 @@ def test_autonomy_loop_steers_toward_ai_depth_profile_open_side() -> None:
         assert float(edge.commands[0]["rightSpeed"]) <= 0.90
 
 
+def test_v2_camera_step_uses_neural_right_avoidance_and_never_crosses() -> None:
+    client = TestClient(
+        create_app(
+            perception_provider=ObstaclePerceptionProvider(),
+            snapshot_fetcher=lambda _url: b"jpeg-frame",
+            navigation_router=navigation_router_with_v2(),
+        )
+    )
+    assert client.put("/api/navigation", json={"version": "v2"}).status_code == 200
+    assert client.post("/api/mission/start", json={"area": "V2 장애물 시험"}).status_code == 200
+
+    response = client.post(
+        "/api/drive/camera-step",
+        json={"snapshotUrl": "http://camera.test/snapshot.jpg"},
+    )
+    drive = client.get("/api/drive").json()
+
+    assert response.status_code == 200
+    assert drive["decisionModel"] == "pipecheckkk-ai-v2-neural-policy"
+    assert drive["latestPlan"]["action"] == "AI_NAVIGATION_V2_AVOID_RIGHT"
+    assert drive["latestCommand"]["decisionModel"] == "pipecheckkk-ai-v2-neural-policy"
+    assert "CROSS" not in drive["latestPlan"]["action"]
+    assert drive["latestCommand"]["leftSpeed"] > drive["latestCommand"]["rightSpeed"]
+
+
 def test_mission_loads_perception_before_edge_arm() -> None:
     perception = LoadTrackingPerceptionProvider()
     edge = LoadAwareEdgeClient(perception)
@@ -323,6 +406,26 @@ def test_heartbeat_continues_while_slow_perception_is_running() -> None:
         time.sleep(0.5)
 
         assert edge.heartbeat_count >= 2
+
+
+def test_runtime_app_falls_back_to_v1_when_v2_weight_is_corrupt(
+    monkeypatch,
+    tmp_path,
+) -> None:
+    corrupt_weight = tmp_path / "corrupt-navigation-v2.pt"
+    corrupt_weight.write_bytes(b"not-a-pytorch-checkpoint")
+    monkeypatch.delenv("PIPECHECKKK_EDGE_URL", raising=False)
+    monkeypatch.delenv("PIPECHECKKK_EDGE_TOKEN", raising=False)
+    monkeypatch.setenv("PIPECHECKKK_NAVIGATION_V2_MODEL", str(corrupt_weight))
+    monkeypatch.setenv("PIPECHECKKK_NAVIGATION_VERSION", "v2")
+
+    with pytest.warns(RuntimeWarning, match="V2 navigation model"):
+        runtime_app = create_runtime_app()
+
+    response = TestClient(runtime_app).get("/api/navigation")
+    assert response.status_code == 200
+    assert response.json()["activeVersion"] == "v1"
+    assert response.json()["v2Available"] is False
 
 
 def test_runtime_app_enables_real_bridge_only_when_edge_environment_is_configured(monkeypatch) -> None:

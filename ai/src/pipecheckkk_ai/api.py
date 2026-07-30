@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import asyncio
 import os
+import warnings
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import AsyncIterator, Callable
 from urllib.request import urlopen
 
@@ -39,6 +41,12 @@ from pipecheckkk_ai.perception.yolo import (
     YoloStreamProducer,
     fuse_yolo_with_depth,
 )
+from pipecheckkk_ai_v2.policy import NavigationPolicyV2
+from pipecheckkk_ai_v2.router import (
+    NavigationRouter,
+    NavigationStatus,
+    NavigationVersion,
+)
 
 
 class StartMissionRequest(ApiModel):
@@ -53,6 +61,28 @@ class BlockedMissionRequest(ApiModel):
 class CameraStepRequest(ApiModel):
     snapshot_url: str = "http://192.168.100.246:8081/snapshot.jpg"
     ultrasonic_distance_m: float | None = None
+
+
+class NavigationVersionRequest(ApiModel):
+    version: NavigationVersion
+
+
+class NavigationStatusResponse(ApiModel):
+    active_version: NavigationVersion
+    v1_available: bool
+    v2_available: bool
+    v1_label: str
+    v2_label: str
+
+
+def navigation_status_response(status: NavigationStatus) -> NavigationStatusResponse:
+    return NavigationStatusResponse(
+        active_version=status.active_version,
+        v1_available=status.v1_available,
+        v2_available=status.v2_available,
+        v1_label=status.v1_label,
+        v2_label=status.v2_label,
+    )
 
 
 def fetch_snapshot(url: str) -> bytes:
@@ -135,6 +165,7 @@ def create_app(
     command_bridge: CommandBridge | None = None,
     auto_drive_loop: bool = False,
     preload_perception: bool = False,
+    navigation_router: NavigationRouter | None = None,
     drive_loop_interval_s: float = 0.10,
     drive_snapshot_url: str = "http://192.168.100.246:8081/snapshot.jpg",
     yolo_stream_fps: float = 20.0,
@@ -158,9 +189,11 @@ def create_app(
     )
     drive_controller = DriveController()
     local_planner = LocalFreeSpacePlanner()
+    active_navigation = navigation_router or NavigationRouter(v1=local_planner, v2=None)
     drive_status = DriveStatus(
         loop_mode="continuous" if auto_drive_loop and command_bridge is not None else "manual-step",
         control_mode="real-motor" if command_bridge is not None else "simulation-no-motor",
+        decision_model=active_navigation.decision_model,
     )
     hub = EventHub()
     app = FastAPI(title="PipeCheckkk Integrated Agent", version="0.1.0")
@@ -179,6 +212,7 @@ def create_app(
     app.state.event_hub = hub
     app.state.drive_controller = drive_controller
     app.state.local_planner = local_planner
+    app.state.navigation_router = active_navigation
     app.state.perception_provider = active_perception
     app.state.yolo_pipeline = active_yolo_pipeline
     app.state.yolo_stream_producer = active_yolo_producer
@@ -254,7 +288,7 @@ def create_app(
                     ultrasonic_distance_m=distance_m,
                     perception_model=perception.model_name,
                 )
-                plan = local_planner.plan(
+                plan = active_navigation.plan(
                     perception,
                     ultrasonic_distance_m=distance_m,
                 )
@@ -263,12 +297,13 @@ def create_app(
                 command = drive_controller.compute_local_plan(
                     observation,
                     plan,
+                    decision_model=active_navigation.decision_model,
                 )
                 command.control_mode = "real-motor"
                 await asyncio.to_thread(command_bridge.heartbeat)
                 ack = await asyncio.to_thread(command_bridge.dispatch, command)
                 drive_status.perception_model = perception.model_name
-                drive_status.decision_model = "depth-local-planner"
+                drive_status.decision_model = active_navigation.decision_model
                 drive_status.latest_observation = observation.model_copy(deep=True)
                 drive_status.latest_perception = perception.model_copy(deep=True)
                 drive_status.latest_plan = plan.model_copy(deep=True)
@@ -368,6 +403,34 @@ def create_app(
     async def drive() -> DriveStatus:
         return drive_status.model_copy(deep=True)
 
+    @app.get("/api/navigation", response_model=NavigationStatusResponse)
+    async def navigation_status() -> NavigationStatusResponse:
+        return navigation_status_response(active_navigation.status())
+
+    @app.put("/api/navigation", response_model=NavigationStatusResponse)
+    async def select_navigation(request: NavigationVersionRequest) -> NavigationStatusResponse:
+        if mission_agent.snapshot.state.value != "IDLE":
+            raise HTTPException(
+                status_code=409,
+                detail="주행 버전은 임무 시작 전에만 변경할 수 있습니다.",
+            )
+        try:
+            status = active_navigation.select(request.version)
+        except RuntimeError as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
+        drive_status.decision_model = active_navigation.decision_model
+        drive_status.latest_plan = None
+        drive_status.latest_command = None
+        hub.publish(
+            {
+                "type": "navigation.version",
+                "navigation": navigation_status_response(status).model_dump(
+                    mode="json", by_alias=True
+                ),
+            }
+        )
+        return navigation_status_response(status)
+
     @app.get("/api/vision/yolo")
     async def yolo_status():
         return active_yolo_pipeline.status()
@@ -444,18 +507,22 @@ def create_app(
             ultrasonic_distance_m=request.ultrasonic_distance_m,
             perception_model=perception.model_name,
         )
-        plan = local_planner.plan(
+        plan = active_navigation.plan(
             perception,
             ultrasonic_distance_m=request.ultrasonic_distance_m,
         )
-        command = drive_controller.compute_local_plan(observation, plan)
+        command = drive_controller.compute_local_plan(
+            observation,
+            plan,
+            decision_model=active_navigation.decision_model,
+        )
         if command_bridge is not None:
             command.control_mode = "real-motor"
             command_bridge.heartbeat()
             ack = command_bridge.dispatch(command)
             hub.publish({"type": "edge.ack", "ack": _dump(ack)})
         drive_status.perception_model = perception.model_name
-        drive_status.decision_model = "depth-local-planner"
+        drive_status.decision_model = active_navigation.decision_model
         drive_status.latest_observation = observation.model_copy(deep=True)
         drive_status.latest_perception = perception.model_copy(deep=True)
         drive_status.latest_plan = plan.model_copy(deep=True)
@@ -478,7 +545,7 @@ def create_app(
                 status_code=409,
                 detail="새 임무를 시작하려면 현재 임무를 먼저 초기화해야 합니다.",
             )
-        local_planner.reset()
+        active_navigation.reset()
         event_index = len(mission_agent.events)
         snapshot = mission_agent.start_mission(request.area)
         if command_bridge is not None:
@@ -574,8 +641,46 @@ def create_runtime_app() -> FastAPI:
         if edge_url and edge_token
         else None
     )
+    v2_weight = Path(
+        os.environ.get(
+            "PIPECHECKKK_NAVIGATION_V2_MODEL",
+            "models/navigation-v2/navigation_policy.pt",
+        )
+    ).expanduser()
+    requested_navigation = NavigationVersion(
+        os.environ.get("PIPECHECKKK_NAVIGATION_VERSION", "v1").strip().lower()
+    )
+    v2_policy = None
+    if v2_weight.is_file():
+        try:
+            from pipecheckkk_ai_v2.neural import TorchPolicyPredictor
+
+            v2_policy = NavigationPolicyV2(
+                predictor=TorchPolicyPredictor.from_file(v2_weight),
+                model_name=v2_weight.stem,
+            )
+        except Exception as error:
+            warnings.warn(
+                f"V2 navigation model could not be loaded; V1 remains available: {error}",
+                RuntimeWarning,
+                stacklevel=2,
+            )
+    if requested_navigation is NavigationVersion.V2 and v2_policy is None:
+        if not v2_weight.is_file():
+            warnings.warn(
+                f"V2 navigation model is missing at {v2_weight}; starting with V1.",
+                RuntimeWarning,
+                stacklevel=2,
+            )
+        requested_navigation = NavigationVersion.V1
+    navigation_router = NavigationRouter(
+        v1=LocalFreeSpacePlanner(),
+        v2=v2_policy,
+        initial=requested_navigation,
+    )
     return create_app(
         command_bridge=bridge,
+        navigation_router=navigation_router,
         auto_drive_loop=bridge is not None,
         preload_perception=True,
         drive_snapshot_url=os.environ.get(

@@ -89,6 +89,69 @@ def test_ai_local_plan_becomes_continuous_bounded_differential_drive() -> None:
     assert command.safety_approved is True
 
 
+def test_ai_local_plan_carries_active_navigation_model_into_drive_command() -> None:
+    controller = DriveController(max_speed=0.90)
+    observation = DriveObservation(
+        center_error=0.0,
+        perception_confidence=0.9,
+        frame_age_s=0.0,
+        ultrasonic_distance_m=0.50,
+        perception_model="depth-freespace",
+    )
+    plan = LocalPlan(
+        action="AI_NAVIGATION_V2_AVOID_RIGHT",
+        steering=0.6,
+        throttle=0.4,
+        risk=0.8,
+        confidence=0.9,
+        selected_sector=7,
+        candidate_scores=[0.2] * 9,
+        smoothed_free_space=[0.2] * 9,
+        reason="V2 우측 회피",
+    )
+
+    command = controller.compute_local_plan(
+        observation,
+        plan,
+        decision_model="pipecheckkk-ai-v2-neural-policy",
+    )
+
+    assert command.decision_model == "pipecheckkk-ai-v2-neural-policy"
+
+
+def test_v2_stop_plan_carries_active_navigation_model_into_drive_command() -> None:
+    controller = DriveController()
+    observation = DriveObservation(
+        center_error=0.0,
+        perception_confidence=0.9,
+        frame_age_s=0.0,
+        ultrasonic_distance_m=0.05,
+        perception_model="depth-freespace",
+    )
+    plan = LocalPlan(
+        action="STOP",
+        steering=0.0,
+        throttle=0.0,
+        risk=1.0,
+        confidence=0.9,
+        selected_sector=4,
+        candidate_scores=[0.2] * 9,
+        smoothed_free_space=[0.2] * 9,
+        reason="접촉 거리에서 전진 금지",
+    )
+
+    command = controller.compute_local_plan(
+        observation,
+        plan,
+        decision_model="pipecheckkk-ai-v2-neural-policy",
+    )
+
+    assert command.action == "STOP"
+    assert command.left_speed == 0.0
+    assert command.right_speed == 0.0
+    assert command.decision_model == "pipecheckkk-ai-v2-neural-policy"
+
+
 def test_close_ultrasonic_reading_does_not_override_a_moving_local_plan() -> None:
     controller = DriveController(max_speed=0.90)
     observation = DriveObservation(
