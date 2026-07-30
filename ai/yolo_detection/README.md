@@ -5,12 +5,10 @@
 ## 데이터셋
 
 - 출처: AI학습데이터구축 — 하수관로 내부 이미지 (㈜태성에스엔아이, COCO 포맷)
-- 이미지: 640×360 PNG, 총 2,000장 / 어노테이션 2,868개
+- 이미지: 640×360 PNG, 총 10,000장 / 어노테이션 10,868개
 - 클래스 2개: `EX`(0), `CL`(1, 종방향 균열)
-- 분할: train 1,600 / val 200 / test 200 (8:1:1, seed 42)
-- ⚠️ 클래스 불균형 심함: CL 2,827개 vs EX 41개 (약 69:1)
+- 분할: train 8,000 / val 1,000 / test 1,000 (8:1:1, seed 42)
 
-> `data/` 폴더(원본 이미지, YOLO 변환 데이터)는 용량 문제로 리포에 포함하지 않습니다. `configs/*.yaml`의 `path`를 로컬 데이터 경로에 맞게 수정한 뒤 사용하세요.
 
 ## 사용 모델
 
@@ -19,26 +17,6 @@
 | Detection | `yolo11n.pt` | `models/detect/crack_detect_best.pt` |
 | Segmentation | `yolo11n-seg.pt` | `models/segment/crack_seg_best.pt` |
 | Pseudo-labeling | `sam2.1_b.pt` (SAM 2.1 base) | bbox → 세그멘테이션 폴리곤 생성 (학습 X) |
-
-## 학습 결과
-
-공통 설정: 80 epochs, batch 16, imgsz 640, 단일 GPU, ultralytics 기본 하이퍼파라미터 (상세: 각 run 폴더의 `args.yaml`).
-
-**Detection** (`runs/detect/models/crack_detect/`, best @ epoch 69)
-
-| Precision | Recall | mAP50 | mAP50-95 |
-|---|---|---|---|
-| 0.826 | 0.313 | 0.321 | 0.182 |
-
-**Segmentation** (`runs/segment/models/crack_seg/`, best @ epoch 51)
-
-| 항목 | Precision | Recall | mAP50 | mAP50-95 |
-|---|---|---|---|---|
-| Box | — | — | 0.310 | 0.187 |
-| Mask | 0.821 | 0.248 | 0.261 | 0.122 |
-
-- Precision은 높으나(0.82~0.86) **Recall이 낮음**(0.25~0.31) → 미탐지가 많은 상태. EX 클래스 샘플 부족(41개)과 SAM pseudo-label 품질이 주요 원인으로 추정.
-- 각 run 폴더에 PR 커브, confusion matrix, GT vs 예측 비교 이미지(`val_batch*_labels.jpg` / `_pred.jpg`) 등 시각화 산출물 포함.
 
 ## 파이프라인
 
@@ -69,13 +47,4 @@ yolo_detection/
 ├── models/        # 최종 배포용 best 가중치 (detect / segment)
 ├── runs/          # 학습 로그·지표·시각화 (results.csv, *.png, weights/)
 └── venv/          # (git 제외)
-```
-
-## 추론 예시
-
-```python
-from ultralytics import YOLO
-
-model = YOLO("models/detect/crack_detect_best.pt")
-results = model.predict("path/to/image.png", conf=0.25)
 ```
