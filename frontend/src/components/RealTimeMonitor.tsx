@@ -3,7 +3,7 @@ import { Play, Pause, RotateCcw, AlertTriangle, ShieldCheck, Activity, Wifi, Rad
 import { SEWER_IMAGES } from '../data';
 import { AppTab, InspectionItem, InspectionLog, ReportMeta, STATUS_OPTIONS } from '../types';
 import { readCameraHealth } from '../services/camera.mjs';
-import { agentWebSocketUrl, driveCommandUiState, eventToInspectionLog, missionUiState, obstaclePerceptionUiState, postMissionAction, readAgentLogs, readDrive, readModels, readMission, readNavigation, readYoloStatus, setNavigationVersion, ultrasonicTelemetryUiState, yoloStatusUiState, yoloStreamUrl } from '../services/agent.mjs';
+import { agentWebSocketUrl, driveCommandUiState, eventToInspectionLog, missionUiState, obstaclePerceptionUiState, postMissionAction, progressAnnouncementUiState, readAgentLogs, readDrive, readModels, readMission, readNavigation, readProgressSummary, readYoloStatus, reportProgressDefect, setNavigationVersion, shouldApplyProgressAnnouncement, shouldApplyProgressRestSnapshot, ultrasonicTelemetryUiState, yoloStatusUiState, yoloStreamUrl } from '../services/agent.mjs';
 import type { ApiOperator, ApiRobot, ApiSession } from '../types/api';
 import { USE_MOCK } from '../api/client';
 import { createCaptureDefect } from '../api/defects';
@@ -108,6 +108,18 @@ interface NavigationStatusSnapshot {
   v2Available: boolean;
   v1Label: string;
   v2Label: string;
+}
+
+interface ProgressAnnouncementSnapshot {
+  revision?: number;
+  missionId?: string | null;
+  missionState?: string;
+  eventType?: 'DEFECT_DETECTED' | 'OBSTACLE_DETECTED' | 'OBSTACLE_AVOIDANCE_COMPLETED' | 'EXPLORATION_UNAVAILABLE' | null;
+  message?: string;
+  sourceModel?: string;
+  generatedAt?: string | null;
+  latencyMs?: number | null;
+  status: 'idle' | 'pending' | 'ready' | 'unavailable' | 'error';
 }
 
 interface YoloStatusSnapshot {
@@ -429,8 +441,10 @@ export default function RealTimeMonitor({
     { time: new Date().toTimeString().split(' ')[0], text: '카메라와 Raspberry Pi 연결 상태를 확인하고 있습니다.', type: 'info' },
     { time: new Date().toTimeString().split(' ')[0], text: 'AI Agent와 모터 제어는 아직 연결되지 않았습니다.', type: 'warn' },
   ]);
-  const [progressSummary, setProgressSummary] = useState<string>('');
+  const [progressSummary, setProgressSummary] = useState<string>('안내 이벤트 대기 중');
   const [progressSummaryTime, setProgressSummaryTime] = useState<string>('--:--:--');
+  const [progressSummaryTone, setProgressSummaryTone] = useState<'idle' | 'pending' | 'ready' | 'error'>('idle');
+  const progressRevisionRef = useRef<number>(-1);
   const [completedInspectionLogs, setCompletedInspectionLogs] = useState<InspectionLog[]>([]);
   const resultUi = missionUiState(agentMission);
   const driveUi = driveCommandUiState(driveStatus.latestCommand);
@@ -473,16 +487,33 @@ export default function RealTimeMonitor({
     }
   };
 
+  const applyProgressAnnouncement = (announcement: ProgressAnnouncementSnapshot) => {
+    if (!shouldApplyProgressAnnouncement(progressRevisionRef.current, announcement)) return;
+    if (Number.isInteger(announcement.revision)) {
+      progressRevisionRef.current = Number(announcement.revision);
+    }
+    const ui = progressAnnouncementUiState(announcement) as {
+      message: string;
+      tone: 'idle' | 'pending' | 'ready' | 'error';
+    };
+    setProgressSummary(ui.message);
+    setProgressSummaryTone(ui.tone);
+    setProgressSummaryTime(
+      typeof announcement.generatedAt === 'string'
+        ? announcement.generatedAt.slice(11, 19)
+        : '--:--:--',
+    );
+    if (announcement.status === 'ready') {
+      setModelStatus((previous) => ({
+        ...previous,
+        decision: { ...previous.decision, loaded: true },
+      }));
+    }
+  };
+
   const applyMissionSnapshot = (mission: AgentMissionSnapshot) => {
     const ui = missionUiState(mission);
     setAgentMission(mission);
-    if (mission.state === 'IDLE') {
-      setProgressSummary('');
-      setProgressSummaryTime('--:--:--');
-    } else if (mission.message?.trim()) {
-      setProgressSummary(mission.message.trim());
-      setProgressSummaryTime(new Date().toTimeString().split(' ')[0]);
-    }
     if (mission.area) setInspectionSection(mission.area);
     setStatus(ui.status as DashboardStatus);
     setShowResultPopup(ui.showResult);
@@ -492,6 +523,7 @@ export default function RealTimeMonitor({
 
   useEffect(() => {
     let disposed = false;
+    let progressReceivedFromSocket = false;
     const socket = new WebSocket(AGENT_WEBSOCKET_URL);
 
     readMission(fetch, import.meta.env)
@@ -500,6 +532,20 @@ export default function RealTimeMonitor({
       })
       .catch((error) => {
         if (!disposed) addLog(`AI Agent 상태 조회 실패: ${error instanceof Error ? error.message : '응답 없음'}`, 'alert');
+      });
+
+    readProgressSummary(fetch, import.meta.env)
+      .then((announcement) => {
+        if (!disposed && shouldApplyProgressRestSnapshot(progressReceivedFromSocket)) {
+          applyProgressAnnouncement(announcement as ProgressAnnouncementSnapshot);
+        }
+      })
+      .catch((error) => {
+        if (!disposed && shouldApplyProgressRestSnapshot(progressReceivedFromSocket)) {
+          setProgressSummary('Qwen 안내 멘트 상태를 불러오지 못했습니다.');
+          setProgressSummaryTone('error');
+          addLog(`Qwen 진행 요약 조회 실패: ${error instanceof Error ? error.message : '응답 없음'}`, 'warn');
+        }
       });
 
     readAgentLogs(fetch, import.meta.env)
@@ -553,22 +599,12 @@ export default function RealTimeMonitor({
         const payload = JSON.parse(message.data);
         if (payload.type === 'mission.snapshot') {
           applyMissionSnapshot(payload.mission as AgentMissionSnapshot);
+        } else if (payload.type === 'progress.summary') {
+          progressReceivedFromSocket = true;
+          applyProgressAnnouncement(payload.summary as ProgressAnnouncementSnapshot);
         } else if (payload.type === 'agent.event') {
           const log = eventToInspectionLog(payload.event) as InspectionLog;
           setLogs((previous) => [log, ...previous].slice(0, 200));
-          const category = String(payload.event?.category || '').toUpperCase();
-          if (
-            ['SUMMARY', 'PROGRESS', 'MISSION'].includes(category)
-            && typeof payload.event?.message === 'string'
-            && payload.event.message.trim()
-          ) {
-            setProgressSummary(payload.event.message.trim());
-            setProgressSummaryTime(
-              typeof payload.event.timestamp === 'string'
-                ? payload.event.timestamp.slice(11, 19)
-                : new Date().toTimeString().split(' ')[0],
-            );
-          }
         } else if (payload.type === 'perception.result') {
           setObstaclePerception(payload.perception as PerceptionSnapshot);
           setUltrasonicObservation(payload.observation as DriveObservationSnapshot);
@@ -1028,6 +1064,19 @@ export default function RealTimeMonitor({
 
       setDefects((previous) => [manualItem, ...previous]);
       addLog(`[수동결함 추가] ${manualDefectType} 검측 (${manualDefectDistance.toFixed(2)}m) - 작업자 직접 입력`, 'alert');
+      if (agentMission.state === 'RUNNING' && agentMission.missionId) {
+        try {
+          await reportProgressDefect(fetch, {
+            eventId: `defect:${String(newId).replace(/[^A-Za-z0-9._:-]/g, '_')}`,
+            missionId: agentMission.missionId,
+            defectType: getApiDefectType(manualDefectType),
+            confidence: 1,
+            locationM: manualDefectDistance,
+          }, import.meta.env);
+        } catch (error) {
+          addLog(`Qwen 결함 안내 실패: ${error instanceof Error ? error.message : '응답 없음'}`, 'warn');
+        }
+      }
       if (!USE_MOCK && manualCaptureUrl.startsWith('blob:')) {
         URL.revokeObjectURL(manualCaptureUrl);
       }
@@ -1390,23 +1439,19 @@ export default function RealTimeMonitor({
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-bold text-[#737782]">진행 상황 요약</span>
                 <span className="inline-flex shrink-0 items-center gap-1 text-[10px] font-bold text-[#0f458f]">
-                  <span className={`h-1.5 w-1.5 rounded-full ${agentConnected ? 'bg-emerald-500 animate-pulse' : 'bg-slate-400'}`} />
-                  Agent AI
+                  <span className={`h-1.5 w-1.5 rounded-full ${progressSummaryTone === 'ready' ? 'bg-emerald-500' : progressSummaryTone === 'pending' ? 'bg-amber-500 animate-pulse' : progressSummaryTone === 'error' ? 'bg-red-500' : 'bg-slate-400'}`} />
+                  Qwen2.5-VL
                 </span>
               </div>
-              {progressSummary && (
-                <>
-                  <div className="flex items-center gap-2 rounded-lg bg-[#f3f3fa] px-3 py-2.5">
-                    <Activity className="h-4 w-4 shrink-0 text-[#0f458f]" />
-                    <p className="min-w-0 flex-1 truncate text-[11px] font-bold text-[#434751]" title={progressSummary}>
-                      {progressSummary}
-                    </p>
-                  </div>
-                  <p className="text-right font-mono text-[10px] text-[#737782]">
-                    최근 업데이트 {progressSummaryTime}
-                  </p>
-                </>
-              )}
+              <div className={`flex items-center gap-2 rounded-lg px-3 py-2.5 ${progressSummaryTone === 'error' ? 'bg-red-50' : progressSummaryTone === 'pending' ? 'bg-amber-50' : 'bg-[#f3f3fa]'}`}>
+                <Activity className={`h-4 w-4 shrink-0 ${progressSummaryTone === 'error' ? 'text-red-600' : progressSummaryTone === 'pending' ? 'text-amber-600' : 'text-[#0f458f]'}`} />
+                <p className="min-w-0 flex-1 text-[11px] font-bold leading-relaxed text-[#434751]" title={progressSummary}>
+                  {progressSummary}
+                </p>
+              </div>
+              <p className="text-right font-mono text-[10px] text-[#737782]">
+                최근 업데이트 {progressSummaryTime}
+              </p>
             </div>
 
             <div className="bg-white p-4 rounded-xl border border-[#c3c6d3] shadow-2xs space-y-2">

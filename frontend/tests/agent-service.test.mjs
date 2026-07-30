@@ -7,19 +7,106 @@ import {
   eventToInspectionLog,
   missionUiState,
   postMissionAction,
+  progressAnnouncementUiState,
   readAgentLogs,
   readDrive,
   readModels,
   readMission,
   readNavigation,
+  readProgressSummary,
   readYoloStatus,
+  reportProgressDefect,
   setNavigationVersion,
+  shouldApplyProgressAnnouncement,
+  shouldApplyProgressRestSnapshot,
   driveCommandUiState,
   obstaclePerceptionUiState,
   ultrasonicTelemetryUiState,
   yoloStatusUiState,
   yoloStreamUrl,
 } from '../src/services/agent.mjs'
+
+test('progress summary helper reads the canonical Qwen announcement endpoint', async () => {
+  const calls = []
+  const payload = {
+    eventType: 'OBSTACLE_DETECTED',
+    message: '전방 장애물을 인식해 우측 회피를 시작합니다.',
+    status: 'ready',
+  }
+  const result = await readProgressSummary(async (url, options) => {
+    calls.push({ url, options })
+    return { ok: true, json: async () => payload }
+  }, { VITE_AGENT_API_URL: 'http://agent.test:8000/' })
+
+  assert.deepEqual(result, payload)
+  assert.deepEqual(calls, [{
+    url: 'http://agent.test:8000/api/progress-summary',
+    options: { cache: 'no-store' },
+  }])
+})
+
+test('progress summary UI accepts only the four Qwen event types', () => {
+  assert.deepEqual(progressAnnouncementUiState({ status: 'pending' }), {
+    message: 'Qwen 안내 멘트를 생성하고 있습니다.',
+    tone: 'pending',
+  })
+  assert.deepEqual(progressAnnouncementUiState({
+    status: 'ready',
+    eventType: 'OBSTACLE_DETECTED',
+    message: '전방 장애물을 인식했습니다.',
+  }), {
+    message: '전방 장애물을 인식했습니다.',
+    tone: 'ready',
+  })
+  assert.deepEqual(progressAnnouncementUiState({
+    status: 'ready',
+    eventType: 'CAMERA_ERROR',
+    message: '카메라 오류입니다.',
+  }), {
+    message: '안내 이벤트 대기 중',
+    tone: 'idle',
+  })
+  assert.deepEqual(progressAnnouncementUiState({ status: 'error' }), {
+    message: 'Qwen 안내 멘트 생성에 실패했습니다.',
+    tone: 'error',
+  })
+})
+
+test('REST progress snapshot never overwrites a WebSocket progress event', () => {
+  assert.equal(shouldApplyProgressRestSnapshot(false), true)
+  assert.equal(shouldApplyProgressRestSnapshot(true), false)
+})
+
+test('progress revision rejects queued events older than the initial snapshot', () => {
+  assert.equal(shouldApplyProgressAnnouncement(8, { revision: 7 }), false)
+  assert.equal(shouldApplyProgressAnnouncement(8, { revision: 8 }), true)
+  assert.equal(shouldApplyProgressAnnouncement(8, { revision: 9 }), true)
+})
+
+test('confirmed defect is reported to the local Qwen progress endpoint', async () => {
+  const calls = []
+  const payload = {
+    eventId: 'defect:defect-1',
+    missionId: 'mission-test123',
+    defectType: 'CRACK',
+    confidence: 0.91,
+    locationM: 2.4,
+  }
+  const result = await reportProgressDefect(async (url, options) => {
+    calls.push({ url, options })
+    return { ok: true, json: async () => ({ accepted: true }) }
+  }, payload, { VITE_AGENT_API_URL: 'http://agent.test:8000/' })
+
+  assert.deepEqual(result, { accepted: true })
+  assert.deepEqual(calls, [{
+    url: 'http://agent.test:8000/api/progress-summary/defect',
+    options: {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    },
+  }])
+})
 
 test('navigation version helpers read and update the canonical AI endpoint', async () => {
   const calls = []
