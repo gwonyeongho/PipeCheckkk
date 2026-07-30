@@ -3,7 +3,7 @@ import { Play, Pause, RotateCcw, AlertTriangle, ShieldCheck, Activity, Wifi, Rad
 import { SEWER_IMAGES } from '../data';
 import { AppTab, InspectionItem, InspectionLog, ReportMeta, STATUS_OPTIONS } from '../types';
 import { readCameraHealth } from '../services/camera.mjs';
-import { agentWebSocketUrl, driveCommandUiState, eventToInspectionLog, missionUiState, obstaclePerceptionUiState, postMissionAction, readAgentLogs, readDrive, readModels, readMission, readYoloStatus, ultrasonicTelemetryUiState, yoloStatusUiState, yoloStreamUrl } from '../services/agent.mjs';
+import { agentWebSocketUrl, driveCommandUiState, eventToInspectionLog, missionUiState, obstaclePerceptionUiState, postMissionAction, readAgentLogs, readDrive, readModels, readMission, readNavigation, readYoloStatus, setNavigationVersion, ultrasonicTelemetryUiState, yoloStatusUiState, yoloStreamUrl } from '../services/agent.mjs';
 import type { ApiOperator, ApiRobot, ApiSession } from '../types/api';
 import { USE_MOCK } from '../api/client';
 import { createCaptureDefect } from '../api/defects';
@@ -100,6 +100,14 @@ interface ModelRuntimeSnapshot {
 interface ActiveModelsSnapshot {
   perception: ModelRuntimeSnapshot;
   decision: ModelRuntimeSnapshot;
+}
+
+interface NavigationStatusSnapshot {
+  activeVersion: 'v1' | 'v2';
+  v1Available: boolean;
+  v2Available: boolean;
+  v1Label: string;
+  v2Label: string;
 }
 
 interface YoloStatusSnapshot {
@@ -334,6 +342,14 @@ export default function RealTimeMonitor({
     perception: { name: 'segformer-b2', downloaded: false, loaded: false },
     decision: { name: 'qwen2.5-vl-3b-instruct-awq', downloaded: false, loaded: false },
   });
+  const [navigationStatus, setNavigationStatus] = useState<NavigationStatusSnapshot>({
+    activeVersion: 'v1',
+    v1Available: true,
+    v2Available: false,
+    v1Label: 'V1 LocalFreeSpacePlanner',
+    v2Label: 'V2 Neural Navigation Policy',
+  });
+  const [navigationChanging, setNavigationChanging] = useState<boolean>(false);
 
   // Frozen distance snapshot when manual defect adding is clicked
   const [manualDefectDistance, setManualDefectDistance] = useState<number>(0);
@@ -423,6 +439,7 @@ export default function RealTimeMonitor({
   const yoloUi = yoloStatusUiState(yoloStatus);
   const missionActive = ['PREPARING', 'RUNNING', 'STOPPING'].includes(agentMission.state);
   const missionTerminal = ['COMPLETED', 'FAILED_BLOCKED', 'EMERGENCY_STOP', 'ERROR'].includes(agentMission.state);
+  const navigationSelectable = agentMission.state === 'IDLE';
 
   // Helper to add logs in real-time
   const addLog = (text: string, type: 'info' | 'warn' | 'success' | 'alert' = 'info') => {
@@ -432,6 +449,28 @@ export default function RealTimeMonitor({
       { time: curTime, text, type },
       ...prev,
     ].slice(0, 200));
+  };
+
+  const handleNavigationVersionChange = async (version: 'v1' | 'v2') => {
+    setNavigationChanging(true);
+    try {
+      const navigation = await setNavigationVersion(fetch, version, import.meta.env) as NavigationStatusSnapshot;
+      setNavigationStatus(navigation);
+      setLocalPlan(null);
+      setDriveStatus((previous) => ({
+        ...previous,
+        decisionModel: version === 'v2'
+          ? 'pipecheckkk-ai-v2-neural-policy'
+          : 'depth-local-planner-v1',
+        latestPlan: null,
+        latestCommand: null,
+      }));
+      addLog(`주행 버전을 ${version.toUpperCase()}로 변경했습니다.`, 'success');
+    } catch (error) {
+      addLog(`주행 버전 변경 실패: ${error instanceof Error ? error.message : '응답 없음'}`, 'alert');
+    } finally {
+      setNavigationChanging(false);
+    }
   };
 
   const applyMissionSnapshot = (mission: AgentMissionSnapshot) => {
@@ -495,6 +534,14 @@ export default function RealTimeMonitor({
         if (!disposed) addLog(`AI 모델 상태 조회 실패: ${error instanceof Error ? error.message : '응답 없음'}`, 'warn');
       });
 
+    readNavigation(fetch, import.meta.env)
+      .then((navigation) => {
+        if (!disposed) setNavigationStatus(navigation as NavigationStatusSnapshot);
+      })
+      .catch((error) => {
+        if (!disposed) addLog(`주행 버전 조회 실패: ${error instanceof Error ? error.message : '응답 없음'}`, 'warn');
+      });
+
     socket.onopen = () => {
       if (disposed) return;
       setAgentConnected(true);
@@ -544,6 +591,8 @@ export default function RealTimeMonitor({
           }));
           const commandUi = driveCommandUiState(command);
           addLog(`Simulation 주행 명령: ${commandUi.steeringLabel} · ${commandUi.wheelLabel}`, command.safetyApproved ? 'info' : 'alert');
+        } else if (payload.type === 'navigation.version') {
+          setNavigationStatus(payload.navigation as NavigationStatusSnapshot);
         }
       } catch {
         addLog('AI Agent 이벤트 형식이 올바르지 않아 무시했습니다.', 'warn');
@@ -1385,6 +1434,26 @@ export default function RealTimeMonitor({
               <span className="text-xs font-bold text-[#737782] block mb-2">AI 주행 및 장비</span>
 
               <div className="space-y-1.5 text-xs">
+                <div className="rounded-lg border border-[#d8dbe8] bg-[#f8f9ff] p-2 mb-2 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <label htmlFor="navigation-version" className="font-black text-[#434751]">주행 버전 선택</label>
+                    <select
+                      id="navigation-version"
+                      value={navigationStatus.activeVersion}
+                      onChange={(event) => handleNavigationVersionChange(event.target.value as 'v1' | 'v2')}
+                      disabled={!navigationSelectable || navigationChanging}
+                      className="rounded-md border border-[#c3c6d3] bg-white px-2 py-1 font-bold text-[#1a1b20] disabled:opacity-50"
+                    >
+                      <option value="v1" disabled={!navigationStatus.v1Available}>V1 규칙 기반</option>
+                      <option value="v2" disabled={!navigationStatus.v2Available}>V2 AI 판단</option>
+                    </select>
+                  </div>
+                  <p className="text-[10px] font-bold text-[#737782]">
+                    {navigationStatus.activeVersion === 'v2'
+                      ? 'V2: Neural Policy 좌·우 회피 · 장애물 통과 없음'
+                      : 'V1: LocalFreeSpacePlanner 규칙 기반 회피'}
+                  </p>
+                </div>
                 <div className="flex justify-between gap-2">
                   <span className="text-[#737782] font-medium">현재 인식 Backend</span>
                   <span className="font-mono font-bold text-[#0f458f] truncate" title={driveStatus.perceptionModel}>{driveStatus.perceptionModel}</span>

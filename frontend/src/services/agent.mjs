@@ -69,6 +69,26 @@ export async function readDrive(fetchImpl = fetch, env = {}) {
   return payload
 }
 
+export async function readNavigation(fetchImpl = fetch, env = {}) {
+  const response = await fetchImpl(`${agentApiBaseUrl(env)}/api/navigation`, {
+    cache: 'no-store',
+  })
+  const payload = await response.json()
+  if (!response.ok) throw new Error(payload.detail || '주행 버전 조회에 실패했습니다.')
+  return payload
+}
+
+export async function setNavigationVersion(fetchImpl = fetch, version, env = {}) {
+  const response = await fetchImpl(`${agentApiBaseUrl(env)}/api/navigation`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ version }),
+  })
+  const payload = await response.json()
+  if (!response.ok) throw new Error(payload.detail || '주행 버전 변경에 실패했습니다.')
+  return payload
+}
+
 export async function readModels(fetchImpl = fetch, env = {}) {
   const response = await fetchImpl(`${agentApiBaseUrl(env)}/api/models`, {
     cache: 'no-store',

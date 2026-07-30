@@ -38,8 +38,16 @@ camera-test.jpg
 CLAUDE.local.md
 
 # Models and generated captures
+*.pt
+*.pth
+*.onnx
+*.safetensors
+*.bin
+*.h5
+*.ckpt
+*.gguf
 ai/models/*/weights/
-models/*.pt
+ai/models/*/weights
 frontend/find_images/manual_capture_*
 
 # AI 모듈 로컬 데이터 / 대용량 학습 산출물

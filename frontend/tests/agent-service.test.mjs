@@ -11,13 +11,44 @@ import {
   readDrive,
   readModels,
   readMission,
+  readNavigation,
   readYoloStatus,
+  setNavigationVersion,
   driveCommandUiState,
   obstaclePerceptionUiState,
   ultrasonicTelemetryUiState,
   yoloStatusUiState,
   yoloStreamUrl,
 } from '../src/services/agent.mjs'
+
+test('navigation version helpers read and update the canonical AI endpoint', async () => {
+  const calls = []
+  const fetchImpl = async (url, options = {}) => {
+    calls.push({ url, options })
+    return {
+      ok: true,
+      json: async () => ({ activeVersion: options.method === 'PUT' ? 'v2' : 'v1' }),
+    }
+  }
+  const env = { VITE_AGENT_API_URL: 'http://agent.test:8000/' }
+
+  assert.equal((await readNavigation(fetchImpl, env)).activeVersion, 'v1')
+  assert.equal((await setNavigationVersion(fetchImpl, 'v2', env)).activeVersion, 'v2')
+  assert.deepEqual(calls, [
+    {
+      url: 'http://agent.test:8000/api/navigation',
+      options: { cache: 'no-store' },
+    },
+    {
+      url: 'http://agent.test:8000/api/navigation',
+      options: {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ version: 'v2' }),
+      },
+    },
+  ])
+})
 
 test('agent endpoints use configured server and derive websocket URL', () => {
   const env = { VITE_AGENT_API_URL: 'http://10.0.0.5:8000' }
