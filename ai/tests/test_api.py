@@ -1,0 +1,578 @@
+import time
+
+from fastapi.testclient import TestClient
+
+from pipecheckkk_ai.api import create_app, create_runtime_app
+from pipecheckkk_ai.command.bridge import CommandBridge
+from pipecheckkk_ai.models import PerceptionResult
+
+
+def test_cors_allows_c102_frontend_dev_origin() -> None:
+    client = TestClient(create_app())
+
+    response = client.options(
+        "/health",
+        headers={
+            "Origin": "http://localhost:3000",
+            "Access-Control-Request-Method": "GET",
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.headers["access-control-allow-origin"] == "http://localhost:3000"
+
+
+class ApiFakeEdgeClient:
+    def __init__(self) -> None:
+        self.armed = False
+        self.commands: list[dict[str, object]] = []
+        self.stop_sequences: list[int] = []
+        self.front_distance_m: float | None = 0.5
+        self.heartbeat_count = 0
+
+    def health(self):
+        return {
+            "ok": True,
+            "armed": self.armed,
+            "emergencyStop": False,
+            "frontDistanceM": self.front_distance_m,
+        }
+
+    def arm(self) -> dict[str, object]:
+        self.armed = True
+        return {"armed": True, "reason": "ARMED"}
+
+    def heartbeat(self) -> dict[str, object]:
+        self.heartbeat_count += 1
+        return {"ok": True, "armed": self.armed}
+
+    def command(self, payload: dict[str, object]) -> dict[str, object]:
+        self.commands.append(payload)
+        return {
+            "commandId": payload["commandId"],
+            "sequence": payload["sequence"],
+            "accepted": True,
+            "reason": "COMMAND_APPLIED",
+            "appliedLeftSpeed": payload["leftSpeed"],
+            "appliedRightSpeed": payload["rightSpeed"],
+            "timestamp": payload["issuedAt"],
+        }
+
+    def stop(self, sequence: int) -> dict[str, object]:
+        self.stop_sequences.append(sequence)
+        return {"accepted": True, "reason": "STOP_APPLIED", "sequence": sequence}
+
+    def disarm(self) -> dict[str, object]:
+        self.armed = False
+        return {"armed": False, "reason": "DISARMED"}
+
+
+class FakePerceptionProvider:
+    name = "fake-pipe-model"
+
+    def analyze(self, image_bytes: bytes) -> PerceptionResult:
+        assert image_bytes == b"jpeg-frame"
+        return PerceptionResult(
+            model_name=self.name,
+            backend="test",
+            center_error=0.3,
+            confidence=0.91,
+            latency_ms=4.2,
+            image_width=640,
+            image_height=480,
+            safe_for_control=True,
+            path_blocked_probability=0.05,
+            left_free_score=0.82,
+            center_free_score=0.96,
+            right_free_score=0.78,
+            free_space_profile=[0.55, 0.68, 0.80, 0.91, 0.98, 0.90, 0.78, 0.65, 0.52],
+            note="synthetic provider",
+        )
+
+
+class ObstaclePerceptionProvider(FakePerceptionProvider):
+    name = "depth-freespace"
+
+    def analyze(self, image_bytes: bytes) -> PerceptionResult:
+        result = super().analyze(image_bytes)
+        return result.model_copy(
+            update={
+                "model_name": self.name,
+                "path_blocked_probability": 0.92,
+                "left_free_score": 0.81,
+                "center_free_score": 0.08,
+                "right_free_score": 0.22,
+                "free_space_profile": [0.95, 0.90, 0.82, 0.30, 0.08, 0.10, 0.14, 0.20, 0.25],
+            }
+        )
+
+
+class LoadTrackingPerceptionProvider(FakePerceptionProvider):
+    def __init__(self) -> None:
+        self.loaded = False
+
+    def load(self) -> None:
+        self.loaded = True
+
+
+class LoadAwareEdgeClient(ApiFakeEdgeClient):
+    def __init__(self, perception: LoadTrackingPerceptionProvider) -> None:
+        super().__init__()
+        self.perception = perception
+
+    def arm(self) -> dict[str, object]:
+        assert self.perception.loaded is True
+        return super().arm()
+
+
+class SlowPerceptionProvider(FakePerceptionProvider):
+    def analyze(self, image_bytes: bytes) -> PerceptionResult:
+        time.sleep(0.65)
+        return super().analyze(image_bytes)
+
+
+class AvoidThenClearPerceptionProvider(FakePerceptionProvider):
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def analyze(self, image_bytes: bytes) -> PerceptionResult:
+        self.calls += 1
+        result = super().analyze(image_bytes)
+        if self.calls <= 2:
+            return result.model_copy(
+                update={
+                    "path_blocked_probability": 0.9,
+                    "left_free_score": 0.8,
+                    "center_free_score": 0.1,
+                    "right_free_score": 0.2,
+                    "free_space_profile": [0.94, 0.90, 0.82, 0.30, 0.10, 0.12, 0.18, 0.20, 0.22],
+                }
+            )
+        return result.model_copy(
+            update={
+                "path_blocked_probability": 0.1,
+                "left_free_score": 0.8,
+                "center_free_score": 0.9,
+                "right_free_score": 0.8,
+                "free_space_profile": [0.62, 0.72, 0.82, 0.92, 0.98, 0.92, 0.82, 0.72, 0.62],
+            }
+        )
+
+
+def test_camera_step_connects_depth_perception_local_planner_and_command() -> None:
+    client = TestClient(
+        create_app(
+            perception_provider=FakePerceptionProvider(),
+            snapshot_fetcher=lambda _url: b"jpeg-frame",
+        )
+    )
+    client.post("/api/mission/start", json={"area": "카메라 시험 관로"})
+
+    response = client.post(
+        "/api/drive/camera-step",
+        json={"snapshotUrl": "http://camera/snapshot.jpg", "ultrasonicDistanceM": 1.0},
+    )
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["perception"]["modelName"] == "fake-pipe-model"
+    assert payload["command"]["action"] == "AI_LOCAL_PLAN"
+    assert 0 < payload["command"]["leftSpeed"] <= 0.90
+    assert 0 < payload["command"]["rightSpeed"] <= 0.90
+    assert payload["command"]["controlMode"] == "simulation-no-motor"
+
+
+def test_default_app_uses_general_depth_freespace_perception() -> None:
+    app = create_app()
+
+    assert app.state.perception_provider.name == "depth-freespace"
+
+
+def test_drive_status_reports_continuous_real_motor_mode_when_bridge_is_configured() -> None:
+    edge = ApiFakeEdgeClient()
+    client = TestClient(
+        create_app(
+            command_bridge=CommandBridge(edge),
+            auto_drive_loop=True,
+        )
+    )
+
+    response = client.get("/api/drive")
+
+    assert response.status_code == 200
+    assert response.json()["loopMode"] == "continuous"
+    assert response.json()["controlMode"] == "real-motor"
+
+
+def test_autonomy_loop_dispatches_commands_after_start_and_stops_after_completion() -> None:
+    edge = ApiFakeEdgeClient()
+    edge.front_distance_m = None
+    app = create_app(
+        command_bridge=CommandBridge(edge),
+        perception_provider=FakePerceptionProvider(),
+        snapshot_fetcher=lambda _url: b"jpeg-frame",
+        auto_drive_loop=True,
+        drive_loop_interval_s=0.01,
+    )
+
+    with TestClient(app) as client:
+        started = client.post("/api/mission/start", json={"area": "자동 주행 시험"})
+        assert started.status_code == 200
+
+        deadline = time.monotonic() + 1.0
+        while not edge.commands and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert edge.commands
+        left_speed = float(edge.commands[0]["leftSpeed"])
+        right_speed = float(edge.commands[0]["rightSpeed"])
+        assert left_speed <= 0.90
+        assert right_speed <= 0.90
+        assert edge.commands[0]["action"] == "AI_LOCAL_PLAN"
+        assert left_speed > 0
+        assert right_speed > 0
+
+        completed = client.post("/api/mission/complete")
+        assert completed.status_code == 200
+        dispatched = len(edge.commands)
+        time.sleep(0.05)
+        assert len(edge.commands) == dispatched
+        assert edge.armed is False
+
+
+def test_autonomy_loop_steers_toward_ai_depth_profile_open_side() -> None:
+    edge = ApiFakeEdgeClient()
+    app = create_app(
+        command_bridge=CommandBridge(edge),
+        perception_provider=ObstaclePerceptionProvider(),
+        snapshot_fetcher=lambda _url: b"jpeg-frame",
+        auto_drive_loop=True,
+        drive_loop_interval_s=0.01,
+    )
+
+    with TestClient(app) as client:
+        started = client.post("/api/mission/start", json={"area": "장애물 회피 시험"})
+        assert started.status_code == 200
+
+        deadline = time.monotonic() + 1.0
+        while not edge.commands and time.monotonic() < deadline:
+            time.sleep(0.01)
+
+        assert edge.commands
+        assert edge.commands[0]["action"] == "AI_LOCAL_PLAN"
+        assert float(edge.commands[0]["leftSpeed"]) < float(edge.commands[0]["rightSpeed"])
+        assert float(edge.commands[0]["leftSpeed"]) <= 0.90
+        assert float(edge.commands[0]["rightSpeed"]) <= 0.90
+
+
+def test_mission_loads_perception_before_edge_arm() -> None:
+    perception = LoadTrackingPerceptionProvider()
+    edge = LoadAwareEdgeClient(perception)
+    client = TestClient(
+        create_app(
+            command_bridge=CommandBridge(edge),
+            perception_provider=perception,
+        )
+    )
+
+    response = client.post("/api/mission/start", json={"area": "모델 준비 순서 시험"})
+
+    assert response.status_code == 200
+    assert perception.loaded is True
+    assert edge.armed is True
+
+
+def test_autonomy_loop_replans_every_frame_and_gradually_recenters_when_path_opens() -> None:
+    edge = ApiFakeEdgeClient()
+    app = create_app(
+        command_bridge=CommandBridge(edge),
+        perception_provider=AvoidThenClearPerceptionProvider(),
+        snapshot_fetcher=lambda _url: b"jpeg-frame",
+        auto_drive_loop=True,
+        drive_loop_interval_s=0.01,
+    )
+
+    with TestClient(app) as client:
+        response = client.post("/api/mission/start", json={"area": "원래 방향 복귀 시험"})
+        assert response.status_code == 200
+
+        deadline = time.monotonic() + 1.0
+        while len(edge.commands) < 12 and time.monotonic() < deadline:
+            time.sleep(0.01)
+
+        assert len(edge.commands) >= 6
+        assert {str(command["action"]) for command in edge.commands} == {"AI_LOCAL_PLAN"}
+        first_delta = abs(float(edge.commands[0]["leftSpeed"]) - float(edge.commands[0]["rightSpeed"]))
+        final_delta = abs(float(edge.commands[-1]["leftSpeed"]) - float(edge.commands[-1]["rightSpeed"]))
+        assert float(edge.commands[0]["leftSpeed"]) < float(edge.commands[0]["rightSpeed"])
+        assert final_delta < first_delta
+
+
+def test_heartbeat_continues_while_slow_perception_is_running() -> None:
+    edge = ApiFakeEdgeClient()
+    app = create_app(
+        command_bridge=CommandBridge(edge),
+        perception_provider=SlowPerceptionProvider(),
+        snapshot_fetcher=lambda _url: b"jpeg-frame",
+        auto_drive_loop=True,
+        drive_loop_interval_s=0.01,
+    )
+
+    with TestClient(app) as client:
+        response = client.post("/api/mission/start", json={"area": "느린 추론 시험"})
+        assert response.status_code == 200
+        time.sleep(0.5)
+
+        assert edge.heartbeat_count >= 2
+
+
+def test_runtime_app_enables_real_bridge_only_when_edge_environment_is_configured(monkeypatch) -> None:
+    monkeypatch.setenv("PIPECHECKKK_EDGE_URL", "http://192.168.100.246:8765")
+    monkeypatch.setenv("PIPECHECKKK_EDGE_TOKEN", "secret")
+
+    runtime_app = create_runtime_app()
+
+    assert runtime_app.state.command_bridge is not None
+    assert TestClient(runtime_app).get("/health").json()["controlMode"] == "real-motor"
+
+
+def test_real_motor_bridge_arms_on_start_dispatches_bounded_command_and_stops_on_complete() -> None:
+    edge = ApiFakeEdgeClient()
+    bridge = CommandBridge(edge)
+    client = TestClient(create_app(command_bridge=bridge))
+
+    started = client.post("/api/mission/start", json={"area": "실제 모터 시험 관로"})
+    assert started.status_code == 200
+    assert started.json()["controlMode"] == "real-motor"
+    assert edge.armed is True
+
+    response = client.post(
+        "/api/drive/step",
+        json={
+            "centerError": 0.0,
+            "perceptionConfidence": 0.95,
+            "frameAgeS": 0.1,
+            "ultrasonicDistanceM": 1.0,
+            "perceptionModel": "opencv-pipe",
+        },
+    )
+    assert response.status_code == 200
+    assert response.json()["controlMode"] == "real-motor"
+    assert edge.commands[-1]["leftSpeed"] == 0.90
+    assert edge.commands[-1]["rightSpeed"] == 0.90
+
+    edge_status = client.get("/api/edge").json()
+    assert edge_status["armed"] is True
+    assert edge_status["latestSequence"] == 1
+
+    assert client.post("/api/mission/complete").status_code == 200
+    assert edge.armed is False
+    assert edge.stop_sequences
+
+
+def test_real_motor_start_fails_closed_when_edge_preflight_fails() -> None:
+    edge = ApiFakeEdgeClient()
+    edge.health = lambda: {"ok": False, "armed": False, "emergencyStop": False}
+    client = TestClient(create_app(command_bridge=CommandBridge(edge)))
+
+    response = client.post("/api/mission/start", json={"area": "오프라인 시험"})
+
+    assert response.status_code == 503
+    mission = client.get("/api/mission").json()
+    assert mission["state"] == "ERROR"
+    assert mission["agentAction"] == "STOP"
+    assert edge.armed is False
+
+
+def test_model_preloads_without_edge_and_reports_loaded() -> None:
+    perception = LoadTrackingPerceptionProvider()
+    app = create_app(
+        perception_provider=perception,
+        command_bridge=None,
+        preload_perception=True,
+    )
+
+    with TestClient(app) as client:
+        response = client.get("/api/models")
+
+    assert response.status_code == 200
+    assert perception.loaded is True
+    assert response.json()["perception"]["loaded"] is True
+
+
+def test_model_status_reports_downloaded_swappable_backends() -> None:
+    client = TestClient(create_app())
+
+    response = client.get("/api/models")
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["perception"]["name"] == "depth-anything-v2-small"
+    assert payload["perception"]["downloaded"] is True
+    assert payload["decision"]["name"] == "qwen2.5-vl-3b-instruct-awq"
+    assert payload["decision"]["downloaded"] is True
+    assert payload["decision"]["loaded"] is False
+
+
+def test_start_and_blocked_flow_is_exposed_as_truthful_api_state() -> None:
+    client = TestClient(create_app())
+
+    health = client.get("/health")
+    assert health.status_code == 200
+    assert health.json() == {
+        "ok": True,
+        "service": "pipecheckkk-ai",
+        "controlMode": "simulation-no-motor",
+    }
+
+    started = client.post("/api/mission/start", json={"area": "원통형 시험 관로"})
+    assert started.status_code == 200
+    assert started.json()["state"] == "RUNNING"
+    assert started.json()["distanceM"] is None
+    assert started.json()["batteryPercent"] is None
+    assert started.json()["controlMode"] == "simulation-no-motor"
+
+    failed = client.post(
+        "/api/mission/blocked",
+        json={
+            "reason": "좌우 회피 공간이 모두 안전 기준보다 작습니다.",
+            "retryCount": 3,
+        },
+    )
+    assert failed.status_code == 200
+    assert failed.json()["state"] == "FAILED_BLOCKED"
+    assert failed.json()["agentAction"] == "STOP"
+    assert failed.json()["reportAvailable"] is False
+
+    logs = client.get("/api/logs").json()
+    assert [item["category"] for item in logs[-4:]] == [
+        "SCENE",
+        "DECISION",
+        "SAFETY",
+        "MISSION",
+    ]
+
+
+def test_telemetry_endpoint_lets_agent_choose_avoidance_then_abort_blocked_path() -> None:
+    client = TestClient(create_app())
+    client.post("/api/mission/start", json={"area": "원통형 시험 관로"})
+
+    avoid = client.post(
+        "/api/mission/telemetry",
+        json={
+            "cameraConnected": True,
+            "frameAgeS": 0.1,
+            "ultrasonicDistanceM": 0.16,
+            "pathBlockedProbability": 0.91,
+            "leftFreeScore": 0.72,
+            "rightFreeScore": 0.18,
+            "recoveryAttempts": 0,
+        },
+    )
+    assert avoid.status_code == 200
+    assert avoid.json()["action"] == "AVOID_LEFT"
+    assert avoid.json()["missionState"] == "RUNNING"
+
+    blocked = client.post(
+        "/api/mission/telemetry",
+        json={
+            "cameraConnected": True,
+            "frameAgeS": 0.1,
+            "ultrasonicDistanceM": 0.14,
+            "pathBlockedProbability": 0.96,
+            "leftFreeScore": 0.12,
+            "rightFreeScore": 0.19,
+            "recoveryAttempts": 3,
+        },
+    )
+    assert blocked.status_code == 200
+    assert blocked.json()["action"] == "ABORT_MISSION"
+    assert blocked.json()["missionState"] == "FAILED_BLOCKED"
+    assert client.get("/api/mission").json()["state"] == "FAILED_BLOCKED"
+
+
+def test_drive_step_exposes_pid_command_without_executing_motors() -> None:
+    client = TestClient(create_app())
+    assert client.post("/api/mission/start", json={"area": "주행 시험 관로"}).status_code == 200
+
+    response = client.post(
+        "/api/drive/step",
+        json={
+            "centerError": 0.4,
+            "perceptionConfidence": 0.93,
+            "frameAgeS": 0.1,
+            "ultrasonicDistanceM": 1.0,
+            "perceptionModel": "segformer-b2",
+        },
+    )
+
+    assert response.status_code == 200
+    command = response.json()
+    assert command["action"] == "FOLLOW_PIPE"
+    assert command["leftSpeed"] > command["rightSpeed"]
+    assert command["ttlMs"] == 1000
+    assert command["controlMode"] == "simulation-no-motor"
+    assert command["perceptionModel"] == "segformer-b2"
+
+    drive = client.get("/api/drive")
+    assert drive.status_code == 200
+    assert drive.json()["latestCommand"]["commandId"] == command["commandId"]
+
+
+def test_websocket_sends_canonical_snapshot_before_live_events() -> None:
+    client = TestClient(create_app())
+
+    with client.websocket_connect("/ws/events") as websocket:
+        payload = websocket.receive_json()
+
+    assert payload["type"] == "mission.snapshot"
+    assert payload["mission"]["state"] == "IDLE"
+    assert payload["mission"]["distanceM"] is None
+
+
+def test_websocket_pushes_agent_events_and_terminal_state_without_reload() -> None:
+    client = TestClient(create_app())
+
+    with client.websocket_connect("/ws/events") as websocket:
+        assert websocket.receive_json()["mission"]["state"] == "IDLE"
+
+        assert client.post("/api/mission/start", json={"area": "시험 관로"}).status_code == 200
+        started_messages = [websocket.receive_json() for _ in range(4)]
+        assert any(
+            message.get("type") == "mission.snapshot"
+            and message["mission"]["state"] == "RUNNING"
+            for message in started_messages
+        )
+
+        assert client.post(
+            "/api/mission/blocked",
+            json={"reason": "좌우 공간 부족", "retryCount": 3},
+        ).status_code == 200
+        blocked_messages = [websocket.receive_json() for _ in range(5)]
+        assert any(
+            message.get("type") == "agent.event"
+            and message["event"]["category"] == "SAFETY"
+            for message in blocked_messages
+        )
+        assert any(
+            message.get("type") == "mission.snapshot"
+            and message["mission"]["state"] == "FAILED_BLOCKED"
+            for message in blocked_messages
+        )
+
+
+def test_complete_and_reset_endpoints_drive_completion_modal_state() -> None:
+    client = TestClient(create_app())
+    client.post("/api/mission/start", json={"area": "원통형 시험 관로"})
+
+    completed = client.post("/api/mission/complete")
+
+    assert completed.status_code == 200
+    assert completed.json()["state"] == "COMPLETED"
+    assert completed.json()["distanceM"] is None
+    assert completed.json()["batteryPercent"] is None
+    assert completed.json()["reportAvailable"] is False
+    assert client.post("/api/mission/start", json={"area": "다른 관로"}).status_code == 409
+
+    reset = client.post("/api/mission/reset")
+    assert reset.status_code == 200
+    assert reset.json()["state"] == "IDLE"

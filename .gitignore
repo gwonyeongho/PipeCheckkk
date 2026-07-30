@@ -34,5 +34,7 @@ camera-test.jpg
 
 # Models and generated captures
 ai/models/*/weights/
+ai/models/*/weights
+ai/models/*.pt
 models/*.pt
 frontend/find_images/manual_capture_*
