@@ -10,15 +10,14 @@ import type {
   ApiReport,
   ApiSession,
 } from '../types/api';
-import { getDefectSnapshotUrl } from './defects';
-import { resolveMediaUrl } from './media';
+import { PLACEHOLDER_IMAGE, resolveMediaUrl } from './media';
 
 export type UiSessionStatus =
   | '점검 전'
   | '점검 중'
-  | '점검 중지'
+  | '점검 중단'
   | '복귀 중'
-  | '복귀 완료';
+  | '점검 완료';
 
 export function getApiId(value: { id: number }): number {
   return value.id;
@@ -41,11 +40,12 @@ export function normalizeSessionStatus(status: string): UiSessionStatus {
     case 'running':
       return '점검 중';
     case 'paused':
-      return '점검 중지';
+    case 'aborted':
+      return '점검 중단';
     case 'returning':
       return '복귀 중';
     case 'completed':
-      return '복귀 완료';
+      return '점검 완료';
     default:
       return '점검 전';
   }
@@ -53,7 +53,7 @@ export function normalizeSessionStatus(status: string): UiSessionStatus {
 
 export function getDefectTypeLabel(
   defectType: string,
-): '균열' | '표면손상' | '막힘' {
+): string {
   switch (defectType.trim().toUpperCase()) {
     case 'CRACK':
     case '균열':
@@ -64,9 +64,50 @@ export function getDefectTypeLabel(
     case 'SURFACE_DAMAGE':
     case '표면손상':
       return '표면손상';
+    case 'DEBRIS':
+    case '퇴적물':
+      return '퇴적물';
+    case 'ROOT':
+    case '뿌리 침투':
+    case '수목 뿌리 침투':
+      return '뿌리 침투';
+    case 'OTHER':
+    case '기타':
     default:
-      console.warn(`알 수 없는 결함 유형 "${defectType}"을 표면손상으로 표시합니다.`);
-      return '표면손상';
+      return '기타';
+  }
+}
+
+export function defectStatusToUi(
+  reviewStatus: ApiDefect['review_status'],
+  repairStatus: ApiDefect['repair_status'],
+): string {
+  if (repairStatus === 'COMPLETED') return '보수 완료';
+  if (repairStatus === 'IN_PROGRESS') return '작업 예정';
+  if (repairStatus === 'NOT_NEEDED') return '보수 불필요';
+  return reviewStatus === 'REVIEWED' ? '검토 완료' : '검토 필요';
+}
+
+export function uiStatusToDefectUpdate(status: string): {
+  review_status: 'PENDING' | 'REVIEWED';
+  repair_status: 'BEFORE' | 'IN_PROGRESS' | 'COMPLETED' | 'NOT_NEEDED';
+} {
+  switch (status) {
+    case '작업 예정':
+    case '보수 중':
+    case '담당자 배정':
+      return { review_status: 'REVIEWED', repair_status: 'IN_PROGRESS' };
+    case '보수 완료':
+    case '보수완료':
+      return { review_status: 'REVIEWED', repair_status: 'COMPLETED' };
+    case '보수 불필요':
+      return { review_status: 'REVIEWED', repair_status: 'NOT_NEEDED' };
+    case '검토 완료':
+      return { review_status: 'REVIEWED', repair_status: 'BEFORE' };
+    case '검토 필요':
+    case '미처리':
+    default:
+      return { review_status: 'PENDING', repair_status: 'BEFORE' };
   }
 }
 
@@ -88,9 +129,9 @@ export function apiDefectToInspectionItem(
   reportId = String(defect.session_id),
 ): InspectionItem {
   const displayedAt = formatSeoulDateTime(defect.detected_at);
-  const snapshotUrl = defect.snapshot_path.trim()
+  const snapshotUrl = defect.snapshot_path?.trim()
     ? resolveMediaUrl(defect.snapshot_path)
-    : getDefectSnapshotUrl(defect.id);
+    : PLACEHOLDER_IMAGE;
 
   return {
     id: String(defect.id),
@@ -99,12 +140,16 @@ export function apiDefectToInspectionItem(
     severity: normalizeSeverity(defect.severity),
     date: displayedAt.date,
     time: displayedAt.time,
-    location: `출발점 기준 ${defect.approx_position_m}m`,
+    location: defect.approx_position_m == null
+      ? '위치 정보 없음'
+      : `출발점 기준 ${defect.approx_position_m}m`,
     imageUrl: snapshotUrl,
-    confidence: defect.confidence,
+    confidence: defect.confidence <= 1
+      ? defect.confidence * 100
+      : defect.confidence,
     recommendation: '추가 검토 필요',
     aiModel: 'Unknown',
-    status: defect.review_status ?? '검토 필요',
+    status: defectStatusToUi(defect.review_status, defect.repair_status),
     actionType: defect.action_type ?? '추가 정밀 관측',
     timeline: [],
   };
@@ -163,24 +208,34 @@ export function apiReportToReportMeta(
     Math.min(100, 100 - criticalCount * 8 - (defects.length - criticalCount) * 2),
   );
   const generatedAt = formatSeoulDateTime(report.generated_at);
+  const totalDefects = report.total_defect_count ?? defects.length;
+  const reportCriticalCount = report.critical_defect_count ?? criticalCount;
+  const reportHealthScore = Math.max(
+    0,
+    Math.min(100, 100 - reportCriticalCount * 8 - (totalDefects - reportCriticalCount) * 2),
+  );
 
   return {
     id: String(report.id),
-    region: session ? `점검 구역 ${session.district_id}` : `세션 ${report.session_id}`,
-    robotName: robotName ?? (
+    region: report.region || (session ? `점검 구역 ${session.district_id}` : `세션 ${report.session_id}`),
+    robotName: report.robot_name && report.robot_model
+      ? `${report.robot_name} (${report.robot_model})`
+      : robotName ?? (
       session ? `로봇 ${session.robot_id}` : '정보 없음'
     ),
-    operatorName: operatorName ?? (
+    operatorName: report.operator_name && report.operator_role
+      ? `${report.operator_name} (${report.operator_role})`
+      : operatorName ?? (
       session?.approved_by == null ? '정보 없음' : `운영자 ${session.approved_by}`
     ),
-    date: generatedAt.date,
-    duration: session
-      ? formatDuration(session.started_at, session.ended_at)
-      : '00:00:00',
-    totalInspected: defects.length,
-    criticalCount,
-    healthScore,
-    gradeZone: healthScore >= 90 ? 'A 구역' : healthScore >= 80 ? 'B 구역' : 'C 구역',
+    date: report.inspection_date || generatedAt.date,
+    duration: report.duration || (
+      session ? formatDuration(session.started_at, session.ended_at) : '00:00:00'
+    ),
+    totalInspected: totalDefects,
+    criticalCount: reportCriticalCount,
+    healthScore: reportHealthScore,
+    gradeZone: reportHealthScore >= 90 ? 'A 구역' : reportHealthScore >= 80 ? 'B 구역' : 'C 구역',
     inspectionLogs: logs.map(apiDriveLogToUiLog).reverse(),
   };
 }

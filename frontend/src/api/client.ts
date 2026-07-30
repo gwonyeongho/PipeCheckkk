@@ -1,11 +1,12 @@
 const configuredBaseUrl =
-  import.meta.env.VITE_API_BASE_URL ?? '/backend-api';
+  import.meta.env.VITE_API_BASE_URL ?? '/api';
 const configuredOrigin =
   import.meta.env.VITE_API_ORIGIN ?? 'https://i15c102.p.ssafy.io';
 
 export const API_BASE_URL = configuredBaseUrl.replace(/\/+$/, '');
 export const API_ORIGIN = configuredOrigin.replace(/\/+$/, '');
-export const USE_MOCK = String(import.meta.env.VITE_USE_MOCK ?? 'true') !== 'false';
+export const USE_MOCK =
+  String(import.meta.env.VITE_USE_MOCK ?? 'false').toLowerCase() === 'true';
 
 export class ApiError extends Error {
   readonly status: number;
