@@ -4,7 +4,7 @@ import type {
   DefectCaptureCreate,
   DefectReviewUpdate,
 } from '../types/api';
-import { API_BASE_URL, apiRequest } from './client';
+import { apiRequest } from './client';
 import { normalizeListResponse } from './sessions';
 
 export async function getDefectsBySession(
@@ -16,10 +16,6 @@ export async function getDefectsBySession(
     { signal },
   );
   return normalizeListResponse(response);
-}
-
-export function getDefectSnapshotUrl(defectId: number): string {
-  return `${API_BASE_URL}/defects/${String(defectId)}/snapshot`;
 }
 
 export function updateDefectReview(

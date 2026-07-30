@@ -41,6 +41,8 @@ services:
       - ../backend/cloud_api/.env
     ports:
       - "127.0.0.1:8001:8000"
+    volumes:
+      - media_data:/app/media
     depends_on:
       mongodb:
         condition: service_healthy
@@ -49,6 +51,7 @@ services:
 
 volumes:
   mongodb_data:
+  media_data:
 
 networks:
   sewer-cloud:

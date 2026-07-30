@@ -7,6 +7,7 @@ class Settings(BaseSettings):
     app_name: str = "Sewer Inspection Cloud API"
     mongodb_url: str
     mongodb_db_name: str = "sewer_inspection"
+    media_root: str = "/app/media"
 
     model_config = SettingsConfigDict(
         env_file=".env",

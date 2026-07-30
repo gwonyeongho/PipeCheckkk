@@ -4,12 +4,18 @@ import { SEWER_IMAGES } from '../data';
 import { AppTab, InspectionItem, InspectionLog, ReportMeta, STATUS_OPTIONS } from '../types';
 import { readCameraHealth } from '../services/camera.mjs';
 import { agentWebSocketUrl, driveCommandUiState, eventToInspectionLog, missionUiState, obstaclePerceptionUiState, postMissionAction, readAgentLogs, readDrive, readModels, readMission, readNavigation, readYoloStatus, setNavigationVersion, ultrasonicTelemetryUiState, yoloStatusUiState, yoloStreamUrl } from '../services/agent.mjs';
-import type { ApiOperator, ApiRobot } from '../types/api';
+import type { ApiOperator, ApiRobot, ApiSession } from '../types/api';
+import { USE_MOCK } from '../api/client';
+import { createCaptureDefect } from '../api/defects';
+import { createReport } from '../api/reports';
+import { createDriveLog, createSession, updateSession } from '../api/sessions';
+import { apiDefectToInspectionItem, apiReportToReportMeta } from '../api/adapters';
+import { resolveMediaUrl, uploadCapture } from '../api/media';
 
 const YOLO_STREAM_URL = yoloStreamUrl(import.meta.env);
 const AGENT_WEBSOCKET_URL = agentWebSocketUrl(import.meta.env);
 
-type DashboardStatus = '점검 중' | '점검 중지' | '복귀 중' | '복귀 완료' | '점검 전' | '준비 중' | '완료' | '막힘 종료' | '긴급 정지' | '오류 종료' | '연결 확인 중';
+type DashboardStatus = '점검 중' | '점검 중단' | '복귀 중' | '복귀 완료' | '점검 전' | '준비 중' | '완료' | '막힘 종료' | '긴급 정지' | '오류 종료' | '연결 확인 중';
 
 interface AgentMissionSnapshot {
   missionId?: string | null;
@@ -311,7 +317,7 @@ export default function RealTimeMonitor({
   robots,
 }: RealTimeMonitorProps) {
 
-  // Robot Status State: '점검 중' | '점검 중지' | '복귀 중' | '복귀 완료' | '점검 전'
+  // Robot Status State: '점검 중' | '점검 중단' | '복귀 중' | '복귀 완료' | '점검 전'
   const [status, setStatus] = useState<DashboardStatus>('점검 전');
   const [agentConnected, setAgentConnected] = useState<boolean>(false);
   const [agentMission, setAgentMission] = useState<AgentMissionSnapshot>({
@@ -362,6 +368,7 @@ export default function RealTimeMonitor({
   const [inspectionStartTime, setInspectionStartTime] = useState<string>('2026-07-20 13:30:15');
   const [selectedRobotId, setSelectedRobotId] = useState<number | null>(null);
   const [selectedOperatorId, setSelectedOperatorId] = useState<number | null>(null);
+  const [cloudSession, setCloudSession] = useState<ApiSession | null>(null);
 
   // Popup visibility states
   const [showSetupPopup, setShowSetupPopup] = useState<boolean>(false);
@@ -370,6 +377,7 @@ export default function RealTimeMonitor({
   // Manual Defect Form States
   const [manualDefectType, setManualDefectType] = useState<string>('균열');
   const [manualSeverity, setManualSeverity] = useState<string>('warning');
+  const [manualCaptureBlob, setManualCaptureBlob] = useState<Blob | null>(null);
   const [manualCaptureUrl, setManualCaptureUrl] = useState<string>('');
   const [isCapturing, setIsCapturing] = useState<boolean>(false);
   const imageRef = useRef<HTMLImageElement>(null);
@@ -664,7 +672,7 @@ export default function RealTimeMonitor({
   // References for interval
   const intervalRef = useRef<any>(null);
 
-  const captureCurrentFrame = async () => {
+  const captureCurrentFrame = async (): Promise<Blob> => {
     const image = imageRef.current;
     if (!image || !image.complete || image.naturalWidth === 0) throw new Error('캡처할 영상 화면이 아직 준비되지 않았습니다.');
 
@@ -675,23 +683,24 @@ export default function RealTimeMonitor({
     if (!context) throw new Error('화면 캡처 기능을 사용할 수 없습니다.');
     context.drawImage(image, 0, 0, canvas.width, canvas.height);
 
-    const capturedAt = new Date().toISOString();
-    const response = await fetch('/api/captures', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ image: canvas.toDataURL('image/png'), capturedAt })
+    const blob = await new Promise<Blob>((resolve, reject) => {
+      canvas.toBlob((result) => {
+        if (result) resolve(result);
+        else reject(new Error('이미지 변환에 실패했습니다.'));
+      }, 'image/png');
     });
-    const result = await response.json();
-    if (!response.ok) throw new Error(result.error || '캡처 저장에 실패했습니다.');
-    return result.url as string;
+
+    return blob;
   };
 
   const handleOpenManualDefect = async () => {
-    if (status !== '점검 중' && status !== '점검 중지') return;
+    if (status !== '점검 중' && status !== '점검 중단') return;
     setManualDefectDistance(distance);
     setIsCapturing(true);
     try {
-      const captureUrl = await captureCurrentFrame();
-      setManualCaptureUrl(captureUrl);
+      const capture = await captureCurrentFrame();
+      setManualCaptureBlob(capture);
+      setManualCaptureUrl(URL.createObjectURL(capture));
       setShowManualAddPopup(true);
     } catch (error) {
       alert(error instanceof Error ? error.message : '화면 캡처에 실패했습니다.');
@@ -722,7 +731,7 @@ export default function RealTimeMonitor({
   // Pause driving when navigating away to other tabs like 'report'
   useEffect(() => {
     if (activeTab && activeTab !== 'realtime' && status === '점검 중') {
-      setStatus('점검 중지');
+      setStatus('점검 중단');
       addLog('사용자가 대시보드/보고서 화면으로 이동하여 로봇 주행이 일시중지되었습니다.', 'warn');
       setSpeed(0);
     }
@@ -747,13 +756,13 @@ export default function RealTimeMonitor({
 
   // Motor actions remain disabled until the Raspberry Pi safety API is implemented.
   const handleToggleDrive = () => {
-    setStatus('점검 중지');
+    setStatus('점검 중단');
     setSpeed(0);
     addLog('주행 명령 차단: 모터 안전 제어 API가 아직 연결되지 않았습니다.', 'warn');
   };
 
   const handleReturn = () => {
-    setStatus('점검 중지');
+    setStatus('점검 중단');
     setSpeed(0);
     addLog(`복귀 명령 차단: ${startLocation} 방향 복귀 제어는 아직 활성화되지 않았습니다.`, 'warn');
   };
@@ -764,6 +773,38 @@ export default function RealTimeMonitor({
       const snapshot = await postMissionAction(fetch, 'complete', {}, import.meta.env);
       setCompletedInspectionLogs([...logs]);
       applyMissionSnapshot(snapshot as AgentMissionSnapshot);
+      if (!USE_MOCK && cloudSession) {
+        const endedAt = new Date().toISOString();
+        const logResults = await Promise.allSettled(
+          logs.slice(0, 50).map((log) =>
+            createDriveLog(cloudSession.id, {
+              ultrasonic_distance: ultrasonicObservation?.ultrasonicDistanceM ?? null,
+              imu_reading: ultrasonicObservation?.imuReading ?? ultrasonicObservation?.imu_reading ?? null,
+              command: driveStatus.latestCommand?.action ?? null,
+              command_source: 'AI_AGENT',
+              agent_state: String((snapshot as AgentMissionSnapshot).state || 'COMPLETED'),
+              note: log.text,
+              logged_at: endedAt,
+            }),
+          ),
+        );
+        const failedLogs = logResults.filter((result) => result.status === 'rejected').length;
+        await updateSession(cloudSession.id, {
+          status: 'COMPLETED',
+          ended_at: endedAt,
+        });
+        setCloudSession((previous) => previous ? {
+          ...previous,
+          status: 'COMPLETED',
+          ended_at: endedAt,
+        } : previous);
+        addLog(
+          failedLogs > 0
+            ? `Docker DB 세션 종료 완료 · 로그 ${failedLogs}건 저장 실패`
+            : `Docker DB 세션 ${cloudSession.id}과 주행 로그 저장 완료`,
+          failedLogs > 0 ? 'warn' : 'success',
+        );
+      }
     } catch (error) {
       addLog(`임무 종료 요청 실패: ${error instanceof Error ? error.message : '응답 없음'}`, 'alert');
     }
@@ -772,7 +813,21 @@ export default function RealTimeMonitor({
   const handleStartInspection = async () => {
     const now = new Date();
     const autoTime = `${now.toISOString().slice(0, 10)} ${now.toTimeString().split(' ')[0]}`;
+    let createdSession: ApiSession | null = null;
     try {
+      if (!USE_MOCK) {
+        if (selectedRobotId === null) {
+          throw new Error('Docker DB에 등록된 로봇을 선택해 주세요.');
+        }
+        createdSession = await createSession({
+          district_id: Number(import.meta.env.VITE_DEFAULT_DISTRICT_ID ?? 1),
+          priority_score_id: Number(import.meta.env.VITE_DEFAULT_PRIORITY_SCORE_ID ?? 1),
+          robot_id: selectedRobotId,
+          approved_by: selectedOperatorId,
+          mode: 'AUTO',
+        });
+        setCloudSession(createdSession);
+      }
       const snapshot = await postMissionAction(
         fetch,
         'start',
@@ -800,6 +855,14 @@ export default function RealTimeMonitor({
       ]);
       applyMissionSnapshot(snapshot as AgentMissionSnapshot);
     } catch (error) {
+      if (createdSession) {
+        void updateSession(createdSession.id, {
+          status: 'ABORTED',
+          ended_at: new Date().toISOString(),
+        }).catch((updateError) => {
+          console.error('[FastAPI] 실패한 세션 정리 오류', updateError);
+        });
+      }
       addLog(`AI Agent 임무 시작 실패: ${error instanceof Error ? error.message : '응답 없음'}`, 'alert');
     }
   };
@@ -809,6 +872,7 @@ export default function RealTimeMonitor({
       const snapshot = await postMissionAction(fetch, 'reset', {}, import.meta.env);
       setDefects([]);
       setCompletedInspectionLogs([]);
+      setCloudSession(null);
       setShowResultPopup(false);
       setLogs([
         {
@@ -833,7 +897,25 @@ export default function RealTimeMonitor({
   };
 
   // Generate Report using dynamic defects
-  const handleCreateReport = () => {
+  const handleCreateReport = async () => {
+    if (!USE_MOCK) {
+      if (!cloudSession) throw new Error('보고서를 생성할 Docker DB 세션이 없습니다.');
+      const apiReport = await createReport(cloudSession.id);
+      const newReport = apiReportToReportMeta(
+        apiReport,
+        cloudSession,
+        [],
+        [],
+      );
+      const updatedInsps = defects.map((defect) => ({
+        ...defect,
+        reportId: String(apiReport.id),
+      }));
+      onAddReport(newReport, updatedInsps);
+      addLog(`Docker DB 보고서 ${apiReport.id} 생성 완료`, 'success');
+      return;
+    }
+
     const nextRepId = `REP-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${String(reportsCount + 1).padStart(3, '0')}`;
 
     const newReport: ReportMeta = {
@@ -860,9 +942,110 @@ export default function RealTimeMonitor({
   };
 
   const handleCreateReportAndReset = async () => {
-    handleCreateReport();
-    await handleResetMission();
-    onNavigateToReport();
+    try {
+      await handleCreateReport();
+      await handleResetMission();
+      onNavigateToReport();
+    } catch (error) {
+      addLog(`보고서 생성 실패: ${error instanceof Error ? error.message : '응답 없음'}`, 'alert');
+    }
+  };
+
+  const getApiDefectType = (label: string) => {
+    if (label.includes('균열')) return 'CRACK';
+    if (label.includes('퇴적')) return 'DEBRIS';
+    if (label.includes('뿌리')) return 'ROOT';
+    if (label.includes('막힘') || label.includes('이물질')) return 'BLOCKAGE';
+    if (label.includes('표면') || label.includes('파손')) return 'SURFACE_DAMAGE';
+    return 'OTHER';
+  };
+
+  const handleAddManualDefect = async () => {
+    const now = new Date();
+    const nowTime = now.toTimeString().split(' ')[0];
+    try {
+      if (!manualCaptureBlob) throw new Error('저장할 캡처 이미지가 없습니다.');
+
+      let newId = `INSP-M${String(defects.length + 1).padStart(3, '0')}`;
+      let reportId = 'REP-LIVE-PENDING';
+      let savedItem: InspectionItem | null = null;
+      let snapshotPath = manualCaptureUrl;
+      let displayImageUrl = manualCaptureUrl;
+
+      if (!USE_MOCK) {
+        if (!cloudSession) throw new Error('진행 중인 Docker DB 세션이 없습니다.');
+        const uploadedCapture = await uploadCapture(manualCaptureBlob);
+        snapshotPath = uploadedCapture.snapshot_path;
+        displayImageUrl = resolveMediaUrl(snapshotPath);
+        const savedDefect = await createCaptureDefect(cloudSession.id, {
+          defect_type: getApiDefectType(manualDefectType),
+          severity: manualSeverity.toUpperCase(),
+          confidence: 1,
+          blockage_ratio: null,
+          approx_position_m: manualDefectDistance,
+          snapshot_path: snapshotPath,
+          detected_at: now.toISOString(),
+        });
+        savedItem = apiDefectToInspectionItem(savedDefect, reportId);
+        newId = String(savedDefect.id);
+      }
+
+      const manualItem: InspectionItem = {
+        ...(savedItem ?? {}),
+        id: newId,
+        defectType: manualDefectType,
+        severity: manualSeverity as 'critical' | 'warning',
+        date: now.toISOString().slice(0, 10),
+        time: nowTime,
+        location: `${startLocation} ~ (주행 ${manualDefectDistance.toFixed(1)}m 지점)`,
+        imageUrl: displayImageUrl,
+        reportId,
+        confidence: 100,
+        aiModel: '수동 검출 (현장 작업자 직접 기록)',
+        status: '검토 필요',
+        coordinates: '37.4624, 126.8268',
+        camId: 'SW-LIVE-01',
+        originalImageId: `#MANUAL_${Date.now().toString().slice(-5)}`,
+        recommendation: `작업자 현장 점검 소견: ${manualDefectType} 관찰됨. 즉각 정밀 내시 및 기계적 보강 판단 필요.`,
+        timeline: [
+          {
+            id: `${newId}-BEFORE`, time: nowTime, title: '이상 징후 접근',
+            desc: '작업자가 이상 징후를 확인하여 감속 후 화면을 관찰했습니다.',
+            distance: Math.max(0, manualDefectDistance - 0.4), iconType: 'normal',
+          },
+          {
+            id: `${newId}-CAPTURE`, time: nowTime, title: `${manualDefectType} 수동 포착`,
+            desc: '현재 화면을 결함 이미지로 기록했습니다.',
+            distance: manualDefectDistance, iconType: 'capture',
+          },
+          {
+            id: `${newId}-AFTER`, time: nowTime, title: '결함 구간 통과',
+            desc: '결함 기록을 마치고 안전 경로로 탐사 주행을 이어갔습니다.',
+            distance: manualDefectDistance + 0.4, iconType: 'normal',
+          },
+        ],
+      };
+
+      setDefects((previous) => [manualItem, ...previous]);
+      addLog(`[수동결함 추가] ${manualDefectType} 검측 (${manualDefectDistance.toFixed(2)}m) - 작업자 직접 입력`, 'alert');
+      if (!USE_MOCK && manualCaptureUrl.startsWith('blob:')) {
+        URL.revokeObjectURL(manualCaptureUrl);
+      }
+      setManualCaptureBlob(null);
+      setManualCaptureUrl('');
+      setShowManualAddPopup(false);
+    } catch (error) {
+      addLog(`결함 저장 실패: ${error instanceof Error ? error.message : '응답 없음'}`, 'alert');
+    }
+  };
+
+  const handleCloseManualDefect = () => {
+    if (manualCaptureUrl.startsWith('blob:')) {
+      URL.revokeObjectURL(manualCaptureUrl);
+    }
+    setManualCaptureBlob(null);
+    setManualCaptureUrl('');
+    setShowManualAddPopup(false);
   };
 
   const currentDefects = status === '점검 전' ? [] : defects;
@@ -1105,10 +1288,10 @@ export default function RealTimeMonitor({
                   점검 중
                 </span>
               )}
-              {status === '점검 중지' && (
+              {status === '점검 중단' && (
                 <span className="inline-flex items-center gap-1 px-3 py-1 bg-amber-50 text-amber-700 font-bold text-xs rounded-md border border-amber-200">
                   <span className="w-2 h-2 rounded-full bg-amber-500" />
-                  점검 중지
+                  점검 중단
                 </span>
               )}
               {status === '복귀 중' && (
@@ -1773,7 +1956,7 @@ export default function RealTimeMonitor({
                 <span>수동 결함 직접 추가</span>
               </h3>
               <button
-                onClick={() => setShowManualAddPopup(false)}
+                onClick={handleCloseManualDefect}
                 className="p-1 text-[#737782] hover:text-[#1a1b20]"
               >
                 <X className="w-5 h-5" />
@@ -1822,56 +2005,13 @@ export default function RealTimeMonitor({
 
             <div className="flex gap-2.5 pt-3 border-t border-slate-100">
               <button
-                onClick={() => setShowManualAddPopup(false)}
+                onClick={handleCloseManualDefect}
                 className="flex-1 py-3 bg-white hover:bg-slate-50 border border-[#c3c6d3] text-xs font-bold text-[#434751] rounded-lg transition-all"
               >
                 취소
               </button>
               <button
-                onClick={() => {
-                  const now = new Date();
-                  const nowTime = now.toTimeString().split(' ')[0];
-                  const newId = `INSP-M${String(defects.length + 1).padStart(3, '0')}`;
-
-                  const manualItem: InspectionItem = {
-                    id: newId,
-                    defectType: manualDefectType,
-                    severity: manualSeverity as 'critical' | 'warning',
-                    date: now.toISOString().slice(0, 10),
-                    time: nowTime,
-                    location: `${startLocation} ~ (주행 ${manualDefectDistance.toFixed(1)}m 지점)`,
-                    imageUrl: manualCaptureUrl,
-                    reportId: 'REP-LIVE-PENDING',
-                    confidence: 100,
-                    aiModel: '수동 검출 (현장 작업자 직접 기록)',
-                    status: '검토 필요',
-                    coordinates: '37.4624, 126.8268',
-                    camId: 'SW-LIVE-01',
-                    originalImageId: `#MANUAL_${Date.now().toString().slice(-5)}`,
-                    recommendation: `작업자 현장 점검 소견: ${manualDefectType} 관찰됨. 즉각 정밀 내시 및 기계적 보강 판단 필요.`,
-                    timeline: [
-                      {
-                        id: `${newId}-BEFORE`, time: nowTime, title: '이상 징후 접근',
-                        desc: '작업자가 이상 징후를 확인하여 감속 후 화면을 관찰했습니다.',
-                        distance: Math.max(0, manualDefectDistance - 0.4), iconType: 'normal'
-                      },
-                      {
-                        id: `${newId}-CAPTURE`, time: nowTime, title: `${manualDefectType} 수동 포착`,
-                        desc: '현재 화면을 결함 이미지로 기록했습니다.',
-                        distance: manualDefectDistance, iconType: 'capture'
-                      },
-                      {
-                        id: `${newId}-AFTER`, time: nowTime, title: '결함 구간 통과',
-                        desc: '결함 기록을 마치고 안전 경로로 탐사 주행을 이어갔습니다.',
-                        distance: manualDefectDistance + 0.4, iconType: 'normal'
-                      }
-                    ]
-                  };
-
-                  setDefects(prev => [manualItem, ...prev]);
-                  addLog(`[수동결함 추가] ${manualDefectType} 검측 (${manualDefectDistance.toFixed(2)}m) - 작업자 직접 입력`, 'alert');
-                  setShowManualAddPopup(false);
-                }}
+                onClick={() => void handleAddManualDefect()}
                 className="flex-1 py-3 bg-[#0f458f] hover:bg-[#0a336c] text-xs font-black text-white rounded-lg transition-all shadow-md"
               >
                 결함 추가 완료
