@@ -60,6 +60,62 @@ export async function readAgentLogs(fetchImpl = fetch, env = {}) {
   return payload
 }
 
+export async function readProgressSummary(fetchImpl = fetch, env = {}) {
+  const response = await fetchImpl(`${agentApiBaseUrl(env)}/api/progress-summary`, {
+    cache: 'no-store',
+  })
+  const payload = await response.json()
+  if (!response.ok) throw new Error(payload.detail || 'Qwen 진행 상황 요약 조회에 실패했습니다.')
+  return payload
+}
+
+export function shouldApplyProgressRestSnapshot(webSocketHasProgress) {
+  return webSocketHasProgress !== true
+}
+
+export function shouldApplyProgressAnnouncement(currentRevision, announcement) {
+  const incomingRevision = announcement?.revision
+  if (!Number.isInteger(incomingRevision) || incomingRevision < 0) {
+    return currentRevision < 0
+  }
+  return incomingRevision >= currentRevision
+}
+
+export async function reportProgressDefect(fetchImpl = fetch, defect, env = {}) {
+  const response = await fetchImpl(`${agentApiBaseUrl(env)}/api/progress-summary/defect`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(defect),
+  })
+  const payload = await response.json()
+  if (!response.ok) throw new Error(payload.detail || 'Qwen 결함 안내 요청에 실패했습니다.')
+  return payload
+}
+
+export function progressAnnouncementUiState(announcement = null) {
+  const allowedEvents = new Set([
+    'DEFECT_DETECTED',
+    'OBSTACLE_DETECTED',
+    'OBSTACLE_AVOIDANCE_COMPLETED',
+    'EXPLORATION_UNAVAILABLE',
+  ])
+  if (announcement?.status === 'pending') {
+    return { message: 'Qwen 안내 멘트를 생성하고 있습니다.', tone: 'pending' }
+  }
+  if (
+    announcement?.status === 'ready'
+    && allowedEvents.has(announcement.eventType)
+    && typeof announcement.message === 'string'
+    && announcement.message.trim()
+  ) {
+    return { message: announcement.message.trim(), tone: 'ready' }
+  }
+  if (announcement?.status === 'error' || announcement?.status === 'unavailable') {
+    return { message: 'Qwen 안내 멘트 생성에 실패했습니다.', tone: 'error' }
+  }
+  return { message: '안내 이벤트 대기 중', tone: 'idle' }
+}
+
 export async function readDrive(fetchImpl = fetch, env = {}) {
   const response = await fetchImpl(`${agentApiBaseUrl(env)}/api/drive`, {
     cache: 'no-store',

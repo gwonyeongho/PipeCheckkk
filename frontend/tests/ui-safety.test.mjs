@@ -54,6 +54,19 @@ test('realtime dashboard is driven by the integrated agent canonical state', asy
   assert.match(monitor, /const \[defects, setDefects\] = useState<InspectionItem\[\]>\(\[\]\)/)
 })
 
+test('dashboard exposes a Qwen-only progress announcement channel separate from AI logs', async () => {
+  const monitor = await source('src/components/RealTimeMonitor.tsx')
+
+  assert.match(monitor, /readProgressSummary/)
+  assert.match(monitor, /progressAnnouncementUiState/)
+  assert.match(monitor, /payload\.type === 'progress\.summary'/)
+  assert.match(monitor, /Qwen2\.5-VL/)
+  assert.doesNotMatch(monitor, /\['SUMMARY', 'PROGRESS', 'MISSION'\]\.includes\(category\)/)
+  assert.doesNotMatch(monitor, /setProgressSummary\(mission\.message\.trim\(\)\)/)
+  assert.match(monitor, /AI 판단 로그/)
+})
+
+
 test('dashboard exposes a server-backed V1/V2 navigation selector', async () => {
   const monitor = await source('src/components/RealTimeMonitor.tsx')
 
