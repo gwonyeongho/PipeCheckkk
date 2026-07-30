@@ -21,10 +21,10 @@ export interface ApiSession {
 
 export interface CreateSessionRequest {
   district_id: number;
-  priority_score_id: number;
+  priority_score_id: number | null;
   robot_id: number;
-  approved_by: number;
-  mode: string;
+  approved_by: number | null;
+  mode: 'AUTO' | 'MANUAL';
 }
 
 export interface UpdateSessionRequest {
@@ -40,24 +40,26 @@ export interface ApiDefect {
   severity: string;
   confidence: number;
   blockage_ratio: number | null;
-  approx_position_m: number;
+  approx_position_m: number | null;
   snapshot_path: string;
+  repair_status: 'BEFORE' | 'IN_PROGRESS' | 'COMPLETED' | 'NOT_NEEDED';
+  action_type: string | null;
+  review_status: 'PENDING' | 'REVIEWED';
   detected_at: string;
-  review_status?: string | null;
-  action_type?: string | null;
 }
 
 export interface DefectReviewUpdate {
-  review_status: string;
-  action_type: string;
+  review_status?: 'PENDING' | 'REVIEWED';
+  repair_status?: 'BEFORE' | 'IN_PROGRESS' | 'COMPLETED' | 'NOT_NEEDED';
+  action_type?: string | null;
 }
 
 export interface DefectCaptureCreate {
   defect_type: string;
   severity: string;
   confidence: number;
-  blockage_ratio: number;
-  approx_position_m: number;
+  blockage_ratio: number | null;
+  approx_position_m: number | null;
   snapshot_path: string;
   detected_at?: string | null;
 }
@@ -92,11 +94,11 @@ export interface ApiDriveLog {
 }
 
 export interface DriveLogCreate {
-  ultrasonic_distance: number;
-  imu_reading: Record<string, number>;
-  command: string;
-  command_source: string;
-  agent_state: string;
+  ultrasonic_distance?: number | null;
+  imu_reading?: Record<string, unknown> | null;
+  command?: string | null;
+  command_source?: string | null;
+  agent_state?: string | null;
   note?: string | null;
   logged_at?: string | null;
 }
@@ -131,6 +133,15 @@ export interface ApiOperator {
 export interface ApiReport {
   id: number;
   session_id: number;
+  region: string;
+  robot_name: string;
+  robot_model: string;
+  operator_name: string;
+  operator_role: string;
+  inspection_date: string;
+  duration: string;
+  total_defect_count: number;
+  critical_defect_count: number;
   summary: string;
   generated_at: string;
 }

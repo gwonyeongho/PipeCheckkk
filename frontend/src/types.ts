@@ -3,7 +3,7 @@ export type AppTab = 'realtime' | 'report';
 export type DefectSeverity = 'critical' | 'warning' | 'normal';
 
 export const ACTION_TYPES = ['비굴착 CIPP 보수', '고압 세정/준설', '추가 정밀 관측', '기타 (일반 관찰)'] as const;
-export const STATUS_OPTIONS = ['검토 필요', '작업 예정', '보수 완료'] as const;
+export const STATUS_OPTIONS = ['검토 필요', '검토 완료', '작업 예정', '보수 완료'] as const;
 
 export interface TimelineEvent {
   id: string;

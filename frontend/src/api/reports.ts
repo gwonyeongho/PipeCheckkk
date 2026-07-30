@@ -12,12 +12,10 @@ export async function getReports(signal?: AbortSignal): Promise<ApiReport[]> {
 
 export function createReport(
   sessionId: number,
-  summary: string,
   signal?: AbortSignal,
 ): Promise<ApiReport> {
   return apiRequest(`/sessions/${String(sessionId)}/reports`, {
     method: 'POST',
-    body: JSON.stringify({ summary }),
     signal,
   });
 }

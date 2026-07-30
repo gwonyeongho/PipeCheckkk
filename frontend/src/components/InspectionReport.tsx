@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react';
 import { Search, Plus, Download, AlertTriangle, FileText, LayoutGrid, Calendar, LogOut, Eye, CheckCircle2, Power, ChevronLeft, ChevronRight } from 'lucide-react';
 import { InspectionItem, ReportMeta } from '../types';
 import { jsPDF } from 'jspdf';
+import { PLACEHOLDER_IMAGE } from '../api/media';
 
 const REPAIR_STATUSES = ['보수 이전', '보수 중', '보수완료'] as const;
 const WEEKDAYS = ['일', '월', '화', '수', '목', '금', '토'];
@@ -820,6 +821,10 @@ export default function InspectionReport({
                           src={item.imageUrl}
                           alt={item.defectType}
                           referrerPolicy="no-referrer"
+                          onError={(event) => {
+                            event.currentTarget.onerror = null;
+                            event.currentTarget.src = PLACEHOLDER_IMAGE;
+                          }}
                           className="w-full h-full object-cover"
                         />
                         {/* Severity Badge overlay */}

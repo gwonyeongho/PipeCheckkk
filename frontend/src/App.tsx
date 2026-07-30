@@ -15,6 +15,7 @@ import {
   apiDefectToInspectionItem,
   apiReportToReportMeta,
   apiSessionToReportMeta,
+  uiStatusToDefectUpdate,
 } from './api/adapters';
 import type { ApiOperator, ApiRobot } from './types/api';
 
@@ -52,21 +53,53 @@ export default function App() {
     const loadFastApiData = async () => {
       console.info('[FastAPI] 연결 확인 중...');
       try {
-        const [apiSessions, apiReports, apiOperators, apiRobots] =
-          await Promise.all([
+        const [sessionsResult, reportsResult, operatorsResult, robotsResult] =
+          await Promise.allSettled([
             getSessions(controller.signal),
             getReports(controller.signal),
             getOperators(controller.signal),
             getRobots(controller.signal),
           ]);
 
+        if (sessionsResult.status === 'rejected') {
+          throw sessionsResult.reason;
+        }
+
+        const apiSessions = sessionsResult.value;
+        const apiReports =
+          reportsResult.status === 'fulfilled' ? reportsResult.value : [];
+        const apiOperators =
+          operatorsResult.status === 'fulfilled' ? operatorsResult.value : [];
+        const apiRobots =
+          robotsResult.status === 'fulfilled' ? robotsResult.value : [];
+
+        if (reportsResult.status === 'rejected') {
+          console.warn('[FastAPI] 보고서 조회 실패: 세션 기반 목록을 표시합니다.', reportsResult.reason);
+        }
+        if (operatorsResult.status === 'rejected') {
+          console.warn('[FastAPI] 운영자 조회 실패: 운영자 ID로 표시합니다.', operatorsResult.reason);
+        }
+        if (robotsResult.status === 'rejected') {
+          console.warn('[FastAPI] 로봇 조회 실패: 로봇 ID로 표시합니다.', robotsResult.reason);
+        }
+
         const sessionData = await Promise.all(
           apiSessions.map(async (session) => {
-            const [defects, logs] = await Promise.all([
+            const [defectsResult, logsResult] = await Promise.allSettled([
               getDefectsBySession(session.id, controller.signal),
               getSessionLogs(session.id, controller.signal),
             ]);
-            return { session, defects, logs };
+            if (defectsResult.status === 'rejected') {
+              console.warn(`[FastAPI] 세션 ${session.id} 결함 조회 실패`, defectsResult.reason);
+            }
+            if (logsResult.status === 'rejected') {
+              console.warn(`[FastAPI] 세션 ${session.id} 로그 조회 실패`, logsResult.reason);
+            }
+            return {
+              session,
+              defects: defectsResult.status === 'fulfilled' ? defectsResult.value : [],
+              logs: logsResult.status === 'fulfilled' ? logsResult.value : [],
+            };
           }),
         );
 
@@ -160,8 +193,9 @@ export default function App() {
     setSelectedItem((prev) => prev?.id === id ? { ...prev, ...changes } : prev);
 
     if (!USE_MOCK && /^\d+$/.test(id)) {
+      const statusUpdate = uiStatusToDefectUpdate(nextStatus);
       void updateDefectReview(Number(id), {
-        review_status: nextStatus,
+        ...statusUpdate,
         action_type: nextActionType,
       }).catch((caught) => {
         console.error(

@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { ACTION_TYPES, InspectionItem, STATUS_OPTIONS } from '../types';
 import { X, CheckCircle, AlertTriangle, ShieldCheck, Printer, FileText, Info, Compass, MapPin } from 'lucide-react';
 import { motion } from 'motion/react';
+import { PLACEHOLDER_IMAGE } from '../api/media';
 
 interface DetailModalProps {
   key?: string | number;
@@ -90,6 +91,10 @@ export default function DetailModal({ item, onClose, onActionSubmit }: DetailMod
                 src={item.imageUrl}
                 alt={item.defectType}
                 referrerPolicy="no-referrer"
+                onError={(event) => {
+                  event.currentTarget.onerror = null;
+                  event.currentTarget.src = PLACEHOLDER_IMAGE;
+                }}
                 className="w-full h-full object-cover select-none"
               />
 
