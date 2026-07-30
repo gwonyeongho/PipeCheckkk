@@ -135,12 +135,19 @@ class EventHub:
 
     @asynccontextmanager
     async def subscribe(self) -> AsyncIterator[asyncio.Queue[dict[str, object]]]:
-        queue: asyncio.Queue[dict[str, object]] = asyncio.Queue(maxsize=100)
-        self._subscribers.add(queue)
+        queue = self.subscribe_now()
         try:
             yield queue
         finally:
-            self._subscribers.discard(queue)
+            self.unsubscribe(queue)
+
+    def subscribe_now(self) -> asyncio.Queue[dict[str, object]]:
+        queue: asyncio.Queue[dict[str, object]] = asyncio.Queue(maxsize=100)
+        self._subscribers.add(queue)
+        return queue
+
+    def unsubscribe(self, queue: asyncio.Queue[dict[str, object]]) -> None:
+        self._subscribers.discard(queue)
 
     def publish(self, payload: dict[str, object]) -> None:
         for queue in tuple(self._subscribers):
@@ -164,34 +171,42 @@ async def stream_events(
     progress_service: ProgressAnnouncementService | None = None,
 ) -> None:
     await websocket.accept()
+    mission_snapshot = agent.snapshot.model_copy(deep=True)
+    progress_snapshot = (
+        progress_service.current.model_copy(deep=True)
+        if progress_service is not None
+        else None
+    )
+    queue = hub.subscribe_now()
     try:
-        async with hub.subscribe() as queue:
+        await websocket.send_json(
+            {"type": "mission.snapshot", "mission": _dump(mission_snapshot)}
+        )
+        if progress_snapshot is not None:
             await websocket.send_json(
-                {"type": "mission.snapshot", "mission": _dump(agent.snapshot)}
+                {"type": "progress.summary", "summary": _dump(progress_snapshot)}
             )
-            if progress_service is not None:
-                await websocket.send_json(
-                    {"type": "progress.summary", "summary": _dump(progress_service.current)}
-                )
-            while True:
-                event_task = asyncio.create_task(queue.get())
-                receive_task = asyncio.create_task(websocket.receive())
-                done, pending = await asyncio.wait(
-                    {event_task, receive_task},
-                    return_when=asyncio.FIRST_COMPLETED,
-                )
-                for task in pending:
-                    task.cancel()
-                await asyncio.gather(*pending, return_exceptions=True)
+        while True:
+            event_task = asyncio.create_task(queue.get())
+            receive_task = asyncio.create_task(websocket.receive())
+            done, pending = await asyncio.wait(
+                {event_task, receive_task},
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            for task in pending:
+                task.cancel()
+            await asyncio.gather(*pending, return_exceptions=True)
 
-                if receive_task in done:
-                    message = receive_task.result()
-                    if message["type"] == "websocket.disconnect":
-                        return
-                if event_task in done:
-                    await websocket.send_json(event_task.result())
+            if receive_task in done:
+                message = receive_task.result()
+                if message["type"] == "websocket.disconnect":
+                    return
+            if event_task in done:
+                await websocket.send_json(event_task.result())
     except (WebSocketDisconnect, asyncio.CancelledError):
         return
+    finally:
+        hub.unsubscribe(queue)
 
 
 def create_app(
@@ -272,7 +287,7 @@ def create_app(
     app.state.perception_loaded = False
     app.state.progress_service = progress_service
     app.state.progress_detector = progress_detector
-    app.state.progress_tasks = set()
+    app.state.progress_tasks = {}
     app.state.progress_defect_ids = set()
     app.state.progress_defect_last_accepted = 0.0
     app.state.progress_trusted_hosts = {
@@ -299,9 +314,14 @@ def create_app(
         hub.publish({"type": "mission.snapshot", "mission": _dump(snapshot)})
 
     def schedule_progress_event(event, snapshot: MissionSnapshot) -> bool:
-        if len(app.state.progress_tasks) >= 4:
-            return False
         generation_token = progress_service.generation_token
+        current_epoch_tasks = sum(
+            1
+            for task, token in app.state.progress_tasks.items()
+            if token == generation_token and not task.done()
+        )
+        if current_epoch_tasks >= 4:
+            return False
         task = asyncio.create_task(
             progress_service.generate(
                 event,
@@ -310,8 +330,8 @@ def create_app(
                 generation_token=generation_token,
             )
         )
-        app.state.progress_tasks.add(task)
-        task.add_done_callback(app.state.progress_tasks.discard)
+        app.state.progress_tasks[task] = generation_token
+        task.add_done_callback(app.state.progress_tasks.pop)
         return True
 
     def observe_progress_drive(perception, plan) -> None:
