@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from enum import StrEnum
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 from pydantic.alias_generators import to_camel
@@ -22,6 +22,13 @@ class MissionState(StrEnum):
     FAILED_BLOCKED = "FAILED_BLOCKED"
     EMERGENCY_STOP = "EMERGENCY_STOP"
     ERROR = "ERROR"
+
+
+class ProgressEventType(StrEnum):
+    DEFECT_DETECTED = "DEFECT_DETECTED"
+    OBSTACLE_DETECTED = "OBSTACLE_DETECTED"
+    OBSTACLE_AVOIDANCE_COMPLETED = "OBSTACLE_AVOIDANCE_COMPLETED"
+    EXPLORATION_UNAVAILABLE = "EXPLORATION_UNAVAILABLE"
 
 
 class AutonomyAction(StrEnum):
@@ -66,6 +73,18 @@ class DecisionProposal(ApiModel):
     fallback: AutonomyAction = AutonomyAction.STOP
     model_name: str
     latency_ms: float = Field(ge=0)
+
+
+class ProgressAnnouncement(ApiModel):
+    revision: int = Field(default=0, ge=0)
+    mission_id: str | None = None
+    mission_state: MissionState = MissionState.IDLE
+    event_type: ProgressEventType | None = None
+    message: str = Field(default="", max_length=100)
+    source_model: str = "qwen2.5-vl-3b-instruct-awq"
+    generated_at: datetime | None = None
+    latency_ms: float | None = Field(default=None, ge=0)
+    status: Literal["idle", "pending", "ready", "unavailable", "error"] = "idle"
 
 
 class ModelRuntimeStatus(ApiModel):

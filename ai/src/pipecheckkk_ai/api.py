@@ -5,17 +5,22 @@ import os
 import warnings
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import AsyncIterator, Callable
+from time import monotonic
+from typing import AsyncIterator, Callable, Literal
 from urllib.request import urlopen
 
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
+from pydantic import Field
 
 from pipecheckkk_ai.agent import IntegratedAgent
 from pipecheckkk_ai.command.bridge import CommandBridge
 from pipecheckkk_ai.command.edge_client import HttpEdgeClient
 from pipecheckkk_ai.control import DriveController
+from pipecheckkk_ai.decision.qwen2_5_vl_3b_instruct_awq.adapter import (
+    Qwen25Vl3BAwqProvider,
+)
 from pipecheckkk_ai.local_planner import LocalFreeSpacePlanner
 from pipecheckkk_ai.model_registry import get_model_spec, model_files_present
 from pipecheckkk_ai.models import (
@@ -28,12 +33,19 @@ from pipecheckkk_ai.models import (
     DriveCommand,
     DriveObservation,
     DriveStatus,
+    MissionState,
     MissionSnapshot,
     ModelRuntimeStatus,
+    ProgressAnnouncement,
     TelemetryObservation,
 )
 from pipecheckkk_ai.perception.base import PerceptionProvider
 from pipecheckkk_ai.perception.registry import create_perception_provider
+from pipecheckkk_ai.progress_summary import (
+    ProgressAnnouncementProvider,
+    ProgressAnnouncementService,
+    ProgressEventDetector,
+)
 from pipecheckkk_ai.perception.yolo import (
     UltralyticsYoloDetector,
     YoloDetector,
@@ -73,6 +85,28 @@ class NavigationStatusResponse(ApiModel):
     v2_available: bool
     v1_label: str
     v2_label: str
+
+
+class DefectProgressRequest(ApiModel):
+    event_id: str = Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9._:-]+$")
+    mission_id: str = Field(min_length=1, max_length=64, pattern=r"^mission-[A-Za-z0-9]+$")
+    defect_type: Literal[
+        "CRACK",
+        "DEBRIS",
+        "ROOT",
+        "BLOCKAGE",
+        "SURFACE_DAMAGE",
+        "OTHER",
+    ]
+    confidence: float = Field(ge=0, le=1)
+    location_m: float = Field(ge=0, le=10000)
+
+
+class UnavailableProgressProvider:
+    loaded = False
+
+    def generate_progress_announcement(self, **_kwargs):
+        raise RuntimeError("Qwen progress provider is not configured")
 
 
 def navigation_status_response(status: NavigationStatus) -> NavigationStatusResponse:
@@ -125,15 +159,20 @@ def _dump(model: ApiModel) -> dict[str, object]:
 
 async def stream_events(
     websocket: WebSocket,
-    mission_agent: IntegratedAgent,
+    agent: IntegratedAgent,
     hub: EventHub,
+    progress_service: ProgressAnnouncementService | None = None,
 ) -> None:
     await websocket.accept()
-    await websocket.send_json(
-        {"type": "mission.snapshot", "mission": _dump(mission_agent.snapshot)}
-    )
     try:
         async with hub.subscribe() as queue:
+            await websocket.send_json(
+                {"type": "mission.snapshot", "mission": _dump(agent.snapshot)}
+            )
+            if progress_service is not None:
+                await websocket.send_json(
+                    {"type": "progress.summary", "summary": _dump(progress_service.current)}
+                )
             while True:
                 event_task = asyncio.create_task(queue.get())
                 receive_task = asyncio.create_task(websocket.receive())
@@ -166,6 +205,7 @@ def create_app(
     auto_drive_loop: bool = False,
     preload_perception: bool = False,
     navigation_router: NavigationRouter | None = None,
+    progress_provider: ProgressAnnouncementProvider | None = None,
     drive_loop_interval_s: float = 0.10,
     drive_snapshot_url: str = "http://192.168.100.246:8081/snapshot.jpg",
     yolo_stream_fps: float = 20.0,
@@ -196,6 +236,16 @@ def create_app(
         decision_model=active_navigation.decision_model,
     )
     hub = EventHub()
+    active_progress_provider = progress_provider or UnavailableProgressProvider()
+
+    async def publish_progress(announcement: ProgressAnnouncement) -> None:
+        hub.publish({"type": "progress.summary", "summary": _dump(announcement)})
+
+    progress_service = ProgressAnnouncementService(
+        provider=active_progress_provider,
+        publisher=publish_progress,
+    )
+    progress_detector = ProgressEventDetector()
     app = FastAPI(title="PipeCheckkk Integrated Agent", version="0.1.0")
     app.add_middleware(
         CORSMiddleware,
@@ -220,6 +270,19 @@ def create_app(
     app.state.autonomy_task = None
     app.state.heartbeat_task = None
     app.state.perception_loaded = False
+    app.state.progress_service = progress_service
+    app.state.progress_detector = progress_detector
+    app.state.progress_tasks = set()
+    app.state.progress_defect_ids = set()
+    app.state.progress_defect_last_accepted = 0.0
+    app.state.progress_trusted_hosts = {
+        host.strip()
+        for host in os.environ.get(
+            "PIPECHECKKK_PROGRESS_TRUSTED_HOSTS",
+            "127.0.0.1,::1,testclient",
+        ).split(",")
+        if host.strip()
+    }
 
     @app.on_event("startup")
     async def preload_active_perception() -> None:
@@ -234,6 +297,32 @@ def create_app(
         for event in mission_agent.events[start_index:]:
             hub.publish({"type": "agent.event", "event": _dump(event)})
         hub.publish({"type": "mission.snapshot", "mission": _dump(snapshot)})
+
+    def schedule_progress_event(event, snapshot: MissionSnapshot) -> bool:
+        if len(app.state.progress_tasks) >= 4:
+            return False
+        generation_token = progress_service.generation_token
+        task = asyncio.create_task(
+            progress_service.generate(
+                event,
+                mission_id=snapshot.mission_id,
+                mission_state=snapshot.state,
+                generation_token=generation_token,
+            )
+        )
+        app.state.progress_tasks.add(task)
+        task.add_done_callback(app.state.progress_tasks.discard)
+        return True
+
+    def observe_progress_drive(perception, plan) -> None:
+        event = progress_detector.observe_drive(
+            path_blocked_probability=perception.path_blocked_probability,
+            safe_for_control=perception.safe_for_control,
+            plan_action=plan.action,
+            steering=plan.steering,
+        )
+        if event is not None:
+            schedule_progress_event(event, mission_agent.snapshot)
 
     async def analyze_frame(image_bytes: bytes):
         """Depth is authoritative; optional YOLO failures never fail control."""
@@ -261,6 +350,10 @@ def create_app(
                 if mission_agent.snapshot.state.value == "RUNNING":
                     event_index = len(mission_agent.events)
                     failed = mission_agent.fail_system(f"Edge heartbeat 실패: {error}")
+                    await progress_service.invalidate(
+                        mission_id=failed.mission_id,
+                        mission_state=failed.state,
+                    )
                     publish_new_events(event_index, failed)
                 break
             await asyncio.sleep(0.20)
@@ -308,6 +401,7 @@ def create_app(
                 drive_status.latest_perception = perception.model_copy(deep=True)
                 drive_status.latest_plan = plan.model_copy(deep=True)
                 drive_status.latest_command = command.model_copy(deep=True)
+                observe_progress_drive(perception, plan)
                 hub.publish(
                     {
                         "type": "perception.result",
@@ -331,6 +425,10 @@ def create_app(
                 if mission_agent.snapshot.state.value == "RUNNING":
                     event_index = len(mission_agent.events)
                     failed = mission_agent.fail_system(f"자동주행 루프 실패: {error}")
+                    await progress_service.invalidate(
+                        mission_id=failed.mission_id,
+                        mission_state=failed.state,
+                    )
                     publish_new_events(event_index, failed)
                 break
             await asyncio.sleep(drive_loop_interval_s)
@@ -375,6 +473,42 @@ def create_app(
     async def logs() -> list[AgentEvent]:
         return [event.model_copy(deep=True) for event in mission_agent.events]
 
+    @app.get("/api/progress-summary", response_model=ProgressAnnouncement)
+    async def progress_summary() -> ProgressAnnouncement:
+        return progress_service.current.model_copy(deep=True)
+
+    @app.post("/api/progress-summary/defect", response_model=None)
+    async def report_progress_defect(
+        http_request: Request,
+        request: DefectProgressRequest,
+    ) -> JSONResponse:
+        client_host = http_request.client.host if http_request.client is not None else ""
+        if client_host not in app.state.progress_trusted_hosts:
+            raise HTTPException(status_code=403, detail="신뢰된 local Dashboard 요청만 허용됩니다.")
+        snapshot = mission_agent.snapshot
+        if snapshot.state is not MissionState.RUNNING or snapshot.mission_id is None:
+            raise HTTPException(
+                status_code=409,
+                detail="진행 중인 임무에서 확정된 결함만 보고할 수 있습니다.",
+            )
+        if request.mission_id != snapshot.mission_id:
+            raise HTTPException(status_code=409, detail="현재 임무와 결함 event의 임무가 다릅니다.")
+        if request.event_id in app.state.progress_defect_ids:
+            return JSONResponse(status_code=200, content={"accepted": False})
+        now = monotonic()
+        if now - app.state.progress_defect_last_accepted < 1.0:
+            raise HTTPException(status_code=429, detail="결함 안내 요청이 너무 빠릅니다.")
+        event = progress_detector.report_defect(
+            defect_type=request.defect_type,
+            confidence=request.confidence,
+            location_m=request.location_m,
+        )
+        if not schedule_progress_event(event, snapshot):
+            raise HTTPException(status_code=429, detail="Qwen 안내 작업 대기열이 가득 찼습니다.")
+        app.state.progress_defect_ids.add(request.event_id)
+        app.state.progress_defect_last_accepted = now
+        return JSONResponse(status_code=202, content={"accepted": True})
+
     @app.get("/api/models", response_model=ActiveModelStatus)
     async def models() -> ActiveModelStatus:
         perception = get_model_spec("depth-anything-v2-small")
@@ -395,6 +529,7 @@ def create_app(
                 repo_id=decision.repo_id,
                 runtime=decision.runtime,
                 downloaded=model_files_present(decision.name),
+                loaded=bool(getattr(active_progress_provider, "loaded", False)),
                 note="모호한 장애물 이벤트에서만 lazy-load하는 4-bit AWQ 모델입니다.",
             ),
         )
@@ -527,6 +662,7 @@ def create_app(
         drive_status.latest_perception = perception.model_copy(deep=True)
         drive_status.latest_plan = plan.model_copy(deep=True)
         drive_status.latest_command = command.model_copy(deep=True)
+        observe_progress_drive(perception, plan)
         hub.publish(
             {
                 "type": "perception.result",
@@ -546,6 +682,9 @@ def create_app(
                 detail="새 임무를 시작하려면 현재 임무를 먼저 초기화해야 합니다.",
             )
         active_navigation.reset()
+        progress_detector.reset()
+        app.state.progress_defect_ids.clear()
+        app.state.progress_defect_last_accepted = 0.0
         event_index = len(mission_agent.events)
         snapshot = mission_agent.start_mission(request.area)
         if command_bridge is not None:
@@ -562,6 +701,10 @@ def create_app(
                 except RuntimeError:
                     pass
                 failed = mission_agent.fail_system(str(error))
+                await progress_service.invalidate(
+                    mission_id=failed.mission_id,
+                    mission_state=failed.state,
+                )
                 publish_new_events(0, failed)
                 raise HTTPException(
                     status_code=503,
@@ -584,6 +727,18 @@ def create_app(
         except ValueError as error:
             raise HTTPException(status_code=409, detail=str(error)) from error
         publish_new_events(event_index, mission_agent.snapshot)
+        if decision.mission_state is MissionState.FAILED_BLOCKED:
+            snapshot = mission_agent.snapshot
+            await progress_service.invalidate(
+                mission_id=snapshot.mission_id,
+                mission_state=snapshot.state,
+            )
+            progress_event = progress_detector.observe_mission(
+                mission_state=snapshot.state,
+                reason=decision.reason,
+            )
+            if progress_event is not None:
+                schedule_progress_event(progress_event, snapshot)
         return decision
 
     @app.post("/api/mission/blocked", response_model=MissionSnapshot)
@@ -596,7 +751,17 @@ def create_app(
         await stop_autonomy_loop()
         if command_bridge is not None:
             command_bridge.stop_and_disarm("MISSION_BLOCKED")
+        await progress_service.invalidate(
+            mission_id=snapshot.mission_id,
+            mission_state=snapshot.state,
+        )
         publish_new_events(event_index, snapshot)
+        progress_event = progress_detector.observe_mission(
+            mission_state=snapshot.state,
+            reason=request.reason,
+        )
+        if progress_event is not None:
+            schedule_progress_event(progress_event, snapshot)
         return snapshot
 
     @app.post("/api/mission/complete", response_model=MissionSnapshot)
@@ -609,6 +774,10 @@ def create_app(
         await stop_autonomy_loop()
         if command_bridge is not None:
             command_bridge.stop_and_disarm("MISSION_COMPLETED")
+        await progress_service.invalidate(
+            mission_id=snapshot.mission_id,
+            mission_state=snapshot.state,
+        )
         publish_new_events(event_index, snapshot)
         return snapshot
 
@@ -619,12 +788,16 @@ def create_app(
             snapshot = mission_agent.reset()
         except ValueError as error:
             raise HTTPException(status_code=409, detail=str(error)) from error
+        progress_detector.reset()
+        app.state.progress_defect_ids.clear()
+        app.state.progress_defect_last_accepted = 0.0
+        await progress_service.reset()
         hub.publish({"type": "mission.snapshot", "mission": _dump(snapshot)})
         return snapshot
 
     @app.websocket("/ws/events")
     async def events(websocket: WebSocket) -> None:
-        await stream_events(websocket, mission_agent, hub)
+        await stream_events(websocket, mission_agent, hub, progress_service)
 
     return app
 
@@ -681,6 +854,7 @@ def create_runtime_app() -> FastAPI:
     return create_app(
         command_bridge=bridge,
         navigation_router=navigation_router,
+        progress_provider=Qwen25Vl3BAwqProvider(),
         auto_drive_loop=bridge is not None,
         preload_perception=True,
         drive_snapshot_url=os.environ.get(

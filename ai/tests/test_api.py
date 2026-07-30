@@ -1,12 +1,17 @@
+import asyncio
 import time
 
 import pytest
 from fastapi.testclient import TestClient
 
-from pipecheckkk_ai.api import create_app, create_runtime_app
+from pipecheckkk_ai.api import EventHub, create_app, create_runtime_app, stream_events
 from pipecheckkk_ai.command.bridge import CommandBridge
 from pipecheckkk_ai.local_planner import LocalFreeSpacePlanner
-from pipecheckkk_ai.models import PerceptionResult
+from pipecheckkk_ai.models import (
+    PerceptionResult,
+    ProgressAnnouncement,
+    utc_now,
+)
 from pipecheckkk_ai_v2.policy import NavigationPolicyV2, PolicyPrediction
 from pipecheckkk_ai_v2.router import NavigationRouter
 
@@ -40,6 +45,161 @@ def navigation_router_with_v2() -> NavigationRouter:
             )
         ),
     )
+
+
+class FakeProgressProvider:
+    def generate_progress_announcement(self, **kwargs) -> ProgressAnnouncement:
+        messages = {
+            "OBSTACLE_DETECTED": "전방 장애물을 인식해 우측 회피를 시작합니다.",
+            "OBSTACLE_AVOIDANCE_COMPLETED": "장애물 회피 완료 후 탐사를 계속합니다.",
+            "EXPLORATION_UNAVAILABLE": "경로가 차단되어 현재 구간은 탐사 불가 상태입니다.",
+            "DEFECT_DETECTED": "관로에서 결함을 발견했습니다.",
+        }
+        event_type = kwargs["event_type"]
+        return ProgressAnnouncement(
+            mission_id=kwargs["mission_id"],
+            mission_state=kwargs["mission_state"],
+            event_type=event_type,
+            message=messages[event_type.value],
+            generated_at=utc_now(),
+            latency_ms=5,
+            status="ready",
+        )
+
+
+def test_progress_summary_api_and_websocket_start_with_idle_snapshot() -> None:
+    with TestClient(create_app(progress_provider=FakeProgressProvider())) as client:
+        response = client.get("/api/progress-summary")
+        with client.websocket_connect("/ws/events") as websocket:
+            mission_message = websocket.receive_json()
+            progress_message = websocket.receive_json()
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "idle"
+    assert mission_message["type"] == "mission.snapshot"
+    assert progress_message["type"] == "progress.summary"
+    assert progress_message["summary"]["status"] == "idle"
+
+
+def test_websocket_subscribes_before_sending_initial_snapshots() -> None:
+    app = create_app(progress_provider=FakeProgressProvider())
+    hub = EventHub()
+
+    class FakeWebSocket:
+        def __init__(self) -> None:
+            self.subscriber_counts: list[int] = []
+
+        async def accept(self) -> None:
+            return None
+
+        async def send_json(self, _payload) -> None:
+            self.subscriber_counts.append(hub.subscriber_count)
+
+        async def receive(self):
+            return {"type": "websocket.disconnect"}
+
+    socket = FakeWebSocket()
+    asyncio.run(
+        stream_events(
+            socket,
+            app.state.agent,
+            hub,
+            app.state.progress_service,
+        )
+    )
+
+    assert socket.subscriber_counts
+    assert socket.subscriber_counts[0] == 1
+
+
+def test_confirmed_defect_generates_qwen_progress_summary() -> None:
+    with TestClient(create_app(progress_provider=FakeProgressProvider())) as client:
+        started = client.post("/api/mission/start", json={"area": "결함 알림 시험"})
+        mission_id = started.json()["missionId"]
+        response = client.post(
+            "/api/progress-summary/defect",
+            json={
+                "eventId": "defect-1",
+                "missionId": mission_id,
+                "defectType": "CRACK",
+                "confidence": 0.91,
+                "locationM": 2.4,
+            },
+        )
+        deadline = time.monotonic() + 2.0
+        summary = client.get("/api/progress-summary").json()
+        while summary["status"] == "pending" and time.monotonic() < deadline:
+            time.sleep(0.01)
+            summary = client.get("/api/progress-summary").json()
+
+    assert started.status_code == 200
+    assert response.status_code == 202
+    assert summary["eventType"] == "DEFECT_DETECTED"
+    assert summary["status"] == "ready"
+
+
+def test_defect_progress_endpoint_rejects_remote_lan_clients() -> None:
+    app = create_app(progress_provider=FakeProgressProvider())
+    # TestClient exposes the configured address as request.client.host.
+    with TestClient(app, client=("192.168.100.77", 50000)) as client:
+        started = client.post("/api/mission/start", json={"area": "원격 차단 시험"})
+        response = client.post(
+            "/api/progress-summary/defect",
+            json={
+                "eventId": "defect-remote",
+                "missionId": started.json()["missionId"],
+                "defectType": "CRACK",
+                "confidence": 0.91,
+                "locationM": 2.4,
+            },
+        )
+
+    assert response.status_code == 403
+
+
+def test_defect_progress_endpoint_is_idempotent_and_rate_limited() -> None:
+    with TestClient(create_app(progress_provider=FakeProgressProvider())) as client:
+        started = client.post("/api/mission/start", json={"area": "중복 방지 시험"})
+        mission_id = started.json()["missionId"]
+        payload = {
+            "eventId": "defect-idempotent",
+            "missionId": mission_id,
+            "defectType": "CRACK",
+            "confidence": 0.91,
+            "locationM": 2.4,
+        }
+        first = client.post("/api/progress-summary/defect", json=payload)
+        duplicate = client.post("/api/progress-summary/defect", json=payload)
+        second = client.post(
+            "/api/progress-summary/defect",
+            json={**payload, "eventId": "defect-too-fast"},
+        )
+
+    assert first.status_code == 202
+    assert duplicate.status_code == 200
+    assert duplicate.json() == {"accepted": False}
+    assert second.status_code == 429
+
+
+def test_blocked_mission_generates_exploration_unavailable_summary() -> None:
+    with TestClient(create_app(progress_provider=FakeProgressProvider())) as client:
+        assert client.post(
+            "/api/mission/start", json={"area": "Qwen 진행 요약 시험"}
+        ).status_code == 200
+        blocked = client.post(
+            "/api/mission/blocked",
+            json={"reason": "좌우 경로 차단", "retryCount": 3},
+        )
+        deadline = time.monotonic() + 2.0
+        summary = client.get("/api/progress-summary").json()
+        while summary["status"] == "pending" and time.monotonic() < deadline:
+            time.sleep(0.01)
+            summary = client.get("/api/progress-summary").json()
+
+    assert blocked.status_code == 200
+    assert summary["status"] == "ready"
+    assert summary["eventType"] == "EXPLORATION_UNAVAILABLE"
+    assert "탐사 불가" in summary["message"]
 
 
 def test_navigation_api_switches_between_v1_and_v2() -> None:
@@ -215,6 +375,46 @@ class AvoidThenClearPerceptionProvider(FakePerceptionProvider):
                 "free_space_profile": [0.62, 0.72, 0.82, 0.92, 0.98, 0.92, 0.82, 0.72, 0.62],
             }
         )
+
+
+def test_camera_step_generates_obstacle_detected_then_avoidance_completed_summary() -> None:
+    with TestClient(
+        create_app(
+            perception_provider=AvoidThenClearPerceptionProvider(),
+            snapshot_fetcher=lambda _url: b"jpeg-frame",
+            progress_provider=FakeProgressProvider(),
+        )
+    ) as client:
+        client.post("/api/mission/start", json={"area": "장애물 안내 시험"})
+
+        client.post(
+            "/api/drive/camera-step",
+            json={"snapshotUrl": "http://camera/snapshot.jpg", "ultrasonicDistanceM": 1.0},
+        )
+        deadline = time.monotonic() + 2.0
+        detected = client.get("/api/progress-summary").json()
+        while detected["status"] == "pending" and time.monotonic() < deadline:
+            time.sleep(0.01)
+            detected = client.get("/api/progress-summary").json()
+
+        for _ in range(4):
+            client.post(
+                "/api/drive/camera-step",
+                json={
+                    "snapshotUrl": "http://camera/snapshot.jpg",
+                    "ultrasonicDistanceM": 1.0,
+                },
+            )
+        deadline = time.monotonic() + 2.0
+        completed = client.get("/api/progress-summary").json()
+        while completed["status"] == "pending" and time.monotonic() < deadline:
+            time.sleep(0.01)
+            completed = client.get("/api/progress-summary").json()
+
+    assert detected["eventType"] == "OBSTACLE_DETECTED"
+    assert "장애물" in detected["message"]
+    assert completed["eventType"] == "OBSTACLE_AVOIDANCE_COMPLETED"
+    assert "회피 완료" in completed["message"]
 
 
 def test_camera_step_connects_depth_perception_local_planner_and_command() -> None:
@@ -637,6 +837,9 @@ def test_websocket_pushes_agent_events_and_terminal_state_without_reload() -> No
 
     with client.websocket_connect("/ws/events") as websocket:
         assert websocket.receive_json()["mission"]["state"] == "IDLE"
+        initial_progress = websocket.receive_json()
+        assert initial_progress["type"] == "progress.summary"
+        assert initial_progress["summary"]["status"] == "idle"
 
         assert client.post("/api/mission/start", json={"area": "시험 관로"}).status_code == 200
         started_messages = [websocket.receive_json() for _ in range(4)]
@@ -650,7 +853,7 @@ def test_websocket_pushes_agent_events_and_terminal_state_without_reload() -> No
             "/api/mission/blocked",
             json={"reason": "좌우 공간 부족", "retryCount": 3},
         ).status_code == 200
-        blocked_messages = [websocket.receive_json() for _ in range(5)]
+        blocked_messages = [websocket.receive_json() for _ in range(6)]
         assert any(
             message.get("type") == "agent.event"
             and message["event"]["category"] == "SAFETY"
