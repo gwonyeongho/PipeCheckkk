@@ -1,0 +1,51 @@
+pipeline {
+  agent any
+
+  options {
+    disableConcurrentBuilds()
+    buildDiscarder(logRotator(daysToKeepStr: '14', numToKeepStr: '30'))
+    timestamps()
+  }
+
+  stages {
+    stage('Checkout') {
+      steps {
+        checkout scm
+      }
+    }
+
+    stage('Setup Python') {
+      steps {
+        dir('backend/cloud_api') {
+          sh '''
+            set -e
+            python3 --version
+            python3 -m venv .venv
+            . .venv/bin/activate
+            pip install --upgrade pip
+            pip install -r requirements.txt
+          '''
+        }
+      }
+    }
+
+    stage('Backend Sanity Check') {
+      steps {
+        dir('backend/cloud_api') {
+          sh '''
+            set -e
+            . .venv/bin/activate
+            python -m compileall app
+            python -c "import app.main; print('backend import ok')"
+          '''
+        }
+      }
+    }
+  }
+
+  post {
+    always {
+      cleanWs()
+    }
+  }
+}
