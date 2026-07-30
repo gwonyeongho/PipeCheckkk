@@ -1,130 +1,40 @@
 # AI
 
-노트북에서 실행하는 PipeCheckkk 통합 AI Agent와 자율주행 서버 영역입니다.
+탐사 로봇 프로젝트의 AI 모듈 모음입니다. 결함 탐지 → 3D 재구성 → 보고서 생성으로 이어지는 파이프라인을 구성합니다.
 
-## 현재 구현된 첫 마일스톤
+| 모듈 | 사용 모델/기법 | 입력 | 출력 | 상태 |
+|---|---|---|---|---|
+| [yolo_detection](./yolo_detection/) | YOLO11n / YOLO11n-seg (+ SAM 2.1 pseudo-labeling) | 관로 내부 CCTV 이미지 | 결함(균열) bbox·세그멘테이션 마스크, 학습 가중치 | ✅ 학습 완료 |
+| [3d_gsplat](./3d_gsplat/) | 3D Gaussian Splatting (gsplat) | 다시점 촬영 이미지 (COLMAP) | 3D splat(PLY), 렌더링 이미지·플라이스루 영상 | ✅ 학습 검증 완료 |
+| [llm_report](./llm_report/) | LLM 요약 + PDF 렌더링 | 탐사 세션 결함 데이터 | PDF 탐사 보고서 | 🚧 설계 단계 |
 
-```text
-ai/
-├── src/pipecheckkk_ai/
-│   ├── models.py   # Mission snapshot·Agent event 계약
-│   ├── agent.py    # Mission 상태와 telemetry 기반 회피·막힘 판단
-│   └── api.py      # FastAPI REST·WebSocket
-├── tests/
-├── contracts/
-└── pyproject.toml
+## 1. yolo_detection — 결함 탐지
+
+하수관로 내부 이미지 2,000장(COCO 포맷, 클래스: `EX`, `CL` 종방향 균열)으로 **YOLO11n**을 파인튜닝했습니다. 세그멘테이션은 **SAM 2.1**로 bbox에서 pseudo-label을 생성해 **YOLO11n-seg**를 학습했습니다.
+
+- Detection 성능: mAP50 **0.321**, mAP50-95 0.182, Precision 0.826 / Recall 0.313
+- Segmentation(Mask) 성능: mAP50 **0.261**, mAP50-95 0.122
+- Precision은 높고 Recall이 낮은 상태 — 클래스 불균형(CL 2,827 vs EX 41)이 주 원인
+- 산출물: `models/detect|segment/*_best.pt` 배포 가중치, `runs/`의 지표·시각화
+
+## 2. 3d_gsplat — 탐사 현장 3D 재구성
+
+[nerfstudio gsplat](https://github.com/nerfstudio-project/gsplat) 기반 **3D Gaussian Splatting**으로 다시점 이미지에서 현장을 3D 재구성합니다.
+
+- 입력: COLMAP 워크스페이스(이미지 + 카메라 포즈)
+- 출력: splat PLY(웹 뷰어 연동용), 렌더링 이미지, 카메라 궤적 영상(mp4)
+- 검증 결과(garden 씬, 30k steps): PSNR **24.16** / SSIM 0.906 / LPIPS 0.326, 86만 가우시안, ~0.006 s/frame 실시간 렌더링
+- 3DGS 기법 리서치 노트: [3d_gsplat/RESEARCH.md](./3d_gsplat/RESEARCH.md)
+
+## 3. llm_report — 탐사 보고서 자동 생성 (예정)
+
+탐사 완료 후 세션의 결함 데이터(유형·심각도·이미지)를 LLM으로 요약해 **PDF 형식의 점검 보고서**를 생성하는 모듈입니다. 현재 백엔드의 단순 문자열 요약을 서술형 상태 평가·조치 권고로 고도화하는 것이 목표입니다. 상세 설계는 [llm_report/README.md](./llm_report/README.md) 참고.
+
+## 전체 파이프라인
+
 ```
-
-지원 상태:
-
-```text
-IDLE → PREPARING → RUNNING
-RUNNING → STOPPING → COMPLETED
-RUNNING → BLOCKED → STOPPING → FAILED_BLOCKED
-COMPLETED/FAILED_BLOCKED → IDLE
+로봇 탐사 (이미지 수집)
+   ├──▶ yolo_detection : 결함 탐지 → 결함 이미지·메타데이터 업로드 (Cloud API)
+   ├──▶ 3d_gsplat      : 다시점 이미지 → 3D 재구성 (웹 뷰어 시각화)
+   └──▶ llm_report     : 탐사 종료 후 결함 데이터 요약 → PDF 보고서
 ```
-
-현재는 `simulation-no-motor` 모드입니다. 합성 telemetry로 `CONTINUE`, `SLOW_DOWN`, `AVOID_LEFT`, `AVOID_RIGHT`, `ABORT_MISSION` 판단을 검증할 수 있지만 실제 모터·초음파·배터리·영상 perception은 아직 연결하지 않았습니다. 웹은 없는 값을 생성하지 않고 `미연동`으로 표시합니다. 결함 탐지는 현재 범위에서 제외합니다.
-
-## Python 가상환경
-
-```bash
-cd /home/ssafy/PipeCheckkk/ai
-source .venv/bin/activate
-python --version
-```
-
-## 설치
-
-```bash
-cd /home/ssafy/PipeCheckkk/ai
-.venv/bin/python -m pip install -e '.[dev]'
-```
-
-## 서버 실행
-
-Raspberry Pi에 연결하지 않는 로컬 개발 모드:
-
-```bash
-cd /home/ssafy/S15P11C102/ai
-./scripts/run_local_no_pi.sh
-```
-
-이 모드는 Edge URL과 Token을 제거하고 카메라 snapshot URL을 localhost의 닫힌
-포트로 설정하므로 모터 명령이나 Pi 카메라 요청을 전송하지 않습니다. 실제 Edge
-연결은 `.env.example`을 참고해 두 환경변수를 명시적으로 함께 설정한 별도 실행
-환경에서만 활성화합니다.
-
-직접 실행하려면:
-
-```bash
-cd /home/ssafy/S15P11C102/ai
-.venv/bin/python -m uvicorn pipecheckkk_ai.api:app --host 0.0.0.0 --port 8000
-```
-
-주요 endpoint:
-
-```text
-GET  /health
-GET  /api/mission
-GET  /api/navigation
-PUT  /api/navigation
-GET  /api/logs
-POST /api/mission/start
-POST /api/mission/telemetry
-POST /api/mission/complete
-POST /api/mission/blocked
-POST /api/mission/reset
-WS   /ws/events
-```
-
-## V1/V2 주행 전환
-
-Dashboard의 `주행 버전 선택`에서 임무 시작 전에 전환할 수 있습니다.
-
-```text
-V1 = LocalFreeSpacePlanner 규칙 기반
-V2 = pipecheckkk_ai_v2 PyTorch Neural Policy
-```
-
-V2는 9방향 free-space, 막힘 확률, 인식 신뢰도, 이전 steering을 입력받아
-steering, throttle과 좌·우 회피 점수를 예측합니다. 장애물 위험이 0.60 이상이면
-`FOLLOW`는 사용하지 않고 반드시 `AVOID_LEFT` 또는 `AVOID_RIGHT`를 선택합니다.
-장애물 통과 action은 V2 학습 label과 runtime action space에 없습니다.
-초음파가 로봇 전면 접촉 기준인 6cm 이하를 측정하면 vision 위험도와 무관하게
-전진 출력을 0으로 만들어 통과를 막으며, `safeForControl=false` 또는 신뢰도 낮은
-neural prediction에도 주행하지 않습니다. 접촉 전 vision 장애물은 좌·우로 회피합니다.
-
-V2 weight 재학습:
-
-```bash
-cd /home/ssafy/S15P11C102/ai
-.venv/bin/python scripts/train_navigation_v2.py
-```
-
-생성되는 `models/navigation-v2/navigation_policy.pt`는 로컬 파일이며 Git에 포함하지 않습니다.
-
-합성 telemetry 예시:
-
-```json
-{
-  "cameraConnected": true,
-  "frameAgeS": 0.1,
-  "ultrasonicDistanceM": 0.14,
-  "pathBlockedProbability": 0.96,
-  "leftFreeScore": 0.12,
-  "rightFreeScore": 0.19,
-  "recoveryAttempts": 3
-}
-```
-
-전방 장애물이 가깝고 좌우 free-space score가 모두 안전 기준보다 작으면 Agent가 `ABORT_MISSION`을 반환하고 Mission State를 `FAILED_BLOCKED`로 종료합니다. Edge 연결이 없는 로컬 모드에서는 계산 결과만 제공하며 실제 모터 명령을 전송하지 않습니다.
-
-## 테스트
-
-```bash
-cd /home/ssafy/S15P11C102/ai
-.venv/bin/python -m pytest
-```
-
-VLM은 매 프레임 모터 PWM을 직접 생성하지 않습니다. 결정론적 perception·LocalFreeSpacePlanner·DriveController 계층이 steering/throttle과 좌우 출력을 계산하고, Agent는 임무 상태·장애물·막힘·종료·웹 이벤트·로그를 통합 관리합니다.
