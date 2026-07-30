@@ -1,4 +1,8 @@
-import { API_ORIGIN } from './client';
+import { apiRequest, API_ORIGIN } from './client';
+
+export interface CaptureUploadResponse {
+  snapshot_path: string;
+}
 
 export const PLACEHOLDER_IMAGE =
   'data:image/svg+xml;charset=UTF-8,' +
@@ -11,10 +15,22 @@ export const PLACEHOLDER_IMAGE =
     '</svg>',
   );
 
+export function uploadCapture(
+  image: Blob,
+  signal?: AbortSignal,
+): Promise<CaptureUploadResponse> {
+  const formData = new FormData();
+  formData.append('file', image, 'capture.png');
+
+  return apiRequest('/media/captures', {
+    method: 'POST',
+    body: formData,
+    signal,
+  });
+}
+
 export function resolveMediaUrl(path: string): string {
   if (/^(https?:|data:)/i.test(path)) return path;
   const normalizedPath = path.startsWith('/') ? path : `/${path}`;
   return `${API_ORIGIN}${normalizedPath}`;
 }
-
-// TODO: FastAPI에 reconstruction 조회 API가 확정되면 별도 API 모듈을 구현한다.

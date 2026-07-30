@@ -10,6 +10,7 @@ import { createCaptureDefect } from '../api/defects';
 import { createReport } from '../api/reports';
 import { createDriveLog, createSession, updateSession } from '../api/sessions';
 import { apiDefectToInspectionItem, apiReportToReportMeta } from '../api/adapters';
+import { resolveMediaUrl, uploadCapture } from '../api/media';
 
 const YOLO_STREAM_URL = yoloStreamUrl(import.meta.env);
 const AGENT_WEBSOCKET_URL = agentWebSocketUrl(import.meta.env);
@@ -360,6 +361,7 @@ export default function RealTimeMonitor({
   // Manual Defect Form States
   const [manualDefectType, setManualDefectType] = useState<string>('균열');
   const [manualSeverity, setManualSeverity] = useState<string>('warning');
+  const [manualCaptureBlob, setManualCaptureBlob] = useState<Blob | null>(null);
   const [manualCaptureUrl, setManualCaptureUrl] = useState<string>('');
   const [isCapturing, setIsCapturing] = useState<boolean>(false);
   const imageRef = useRef<HTMLImageElement>(null);
@@ -621,7 +623,7 @@ export default function RealTimeMonitor({
   // References for interval
   const intervalRef = useRef<any>(null);
 
-  const captureCurrentFrame = async () => {
+  const captureCurrentFrame = async (): Promise<Blob> => {
     const image = imageRef.current;
     if (!image || !image.complete || image.naturalWidth === 0) throw new Error('캡처할 영상 화면이 아직 준비되지 않았습니다.');
 
@@ -632,14 +634,14 @@ export default function RealTimeMonitor({
     if (!context) throw new Error('화면 캡처 기능을 사용할 수 없습니다.');
     context.drawImage(image, 0, 0, canvas.width, canvas.height);
 
-    const capturedAt = new Date().toISOString();
-    const response = await fetch('/api/captures', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ image: canvas.toDataURL('image/png'), capturedAt })
+    const blob = await new Promise<Blob>((resolve, reject) => {
+      canvas.toBlob((result) => {
+        if (result) resolve(result);
+        else reject(new Error('이미지 변환에 실패했습니다.'));
+      }, 'image/png');
     });
-    const result = await response.json();
-    if (!response.ok) throw new Error(result.error || '캡처 저장에 실패했습니다.');
-    return result.url as string;
+
+    return blob;
   };
 
   const handleOpenManualDefect = async () => {
@@ -647,8 +649,9 @@ export default function RealTimeMonitor({
     setManualDefectDistance(distance);
     setIsCapturing(true);
     try {
-      const captureUrl = await captureCurrentFrame();
-      setManualCaptureUrl(captureUrl);
+      const capture = await captureCurrentFrame();
+      setManualCaptureBlob(capture);
+      setManualCaptureUrl(URL.createObjectURL(capture));
       setShowManualAddPopup(true);
     } catch (error) {
       alert(error instanceof Error ? error.message : '화면 캡처에 실패했습니다.');
@@ -912,19 +915,26 @@ export default function RealTimeMonitor({
     const now = new Date();
     const nowTime = now.toTimeString().split(' ')[0];
     try {
+      if (!manualCaptureBlob) throw new Error('저장할 캡처 이미지가 없습니다.');
+
       let newId = `INSP-M${String(defects.length + 1).padStart(3, '0')}`;
       let reportId = 'REP-LIVE-PENDING';
       let savedItem: InspectionItem | null = null;
+      let snapshotPath = manualCaptureUrl;
+      let displayImageUrl = manualCaptureUrl;
 
       if (!USE_MOCK) {
         if (!cloudSession) throw new Error('진행 중인 Docker DB 세션이 없습니다.');
+        const uploadedCapture = await uploadCapture(manualCaptureBlob);
+        snapshotPath = uploadedCapture.snapshot_path;
+        displayImageUrl = resolveMediaUrl(snapshotPath);
         const savedDefect = await createCaptureDefect(cloudSession.id, {
           defect_type: getApiDefectType(manualDefectType),
           severity: manualSeverity.toUpperCase(),
           confidence: 1,
           blockage_ratio: null,
           approx_position_m: manualDefectDistance,
-          snapshot_path: manualCaptureUrl,
+          snapshot_path: snapshotPath,
           detected_at: now.toISOString(),
         });
         savedItem = apiDefectToInspectionItem(savedDefect, reportId);
@@ -939,7 +949,7 @@ export default function RealTimeMonitor({
         date: now.toISOString().slice(0, 10),
         time: nowTime,
         location: `${startLocation} ~ (주행 ${manualDefectDistance.toFixed(1)}m 지점)`,
-        imageUrl: manualCaptureUrl,
+        imageUrl: displayImageUrl,
         reportId,
         confidence: 100,
         aiModel: '수동 검출 (현장 작업자 직접 기록)',
@@ -969,10 +979,24 @@ export default function RealTimeMonitor({
 
       setDefects((previous) => [manualItem, ...previous]);
       addLog(`[수동결함 추가] ${manualDefectType} 검측 (${manualDefectDistance.toFixed(2)}m) - 작업자 직접 입력`, 'alert');
+      if (!USE_MOCK && manualCaptureUrl.startsWith('blob:')) {
+        URL.revokeObjectURL(manualCaptureUrl);
+      }
+      setManualCaptureBlob(null);
+      setManualCaptureUrl('');
       setShowManualAddPopup(false);
     } catch (error) {
       addLog(`결함 저장 실패: ${error instanceof Error ? error.message : '응답 없음'}`, 'alert');
     }
+  };
+
+  const handleCloseManualDefect = () => {
+    if (manualCaptureUrl.startsWith('blob:')) {
+      URL.revokeObjectURL(manualCaptureUrl);
+    }
+    setManualCaptureBlob(null);
+    setManualCaptureUrl('');
+    setShowManualAddPopup(false);
   };
 
   const currentDefects = status === '점검 전' ? [] : defects;
@@ -1863,7 +1887,7 @@ export default function RealTimeMonitor({
                 <span>수동 결함 직접 추가</span>
               </h3>
               <button
-                onClick={() => setShowManualAddPopup(false)}
+                onClick={handleCloseManualDefect}
                 className="p-1 text-[#737782] hover:text-[#1a1b20]"
               >
                 <X className="w-5 h-5" />
@@ -1912,7 +1936,7 @@ export default function RealTimeMonitor({
 
             <div className="flex gap-2.5 pt-3 border-t border-slate-100">
               <button
-                onClick={() => setShowManualAddPopup(false)}
+                onClick={handleCloseManualDefect}
                 className="flex-1 py-3 bg-white hover:bg-slate-50 border border-[#c3c6d3] text-xs font-bold text-[#434751] rounded-lg transition-all"
               >
                 취소
