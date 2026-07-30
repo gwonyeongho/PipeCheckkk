@@ -1,0 +1,4 @@
+[submodule "ai/3d_gsplat"]
+	path = ai/3d_gsplat
+	url = https://github.com/nerfstudio-project/gsplat.git
+	shallow = true
