@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react';
 import { Search, Plus, Download, AlertTriangle, FileText, LayoutGrid, Calendar, LogOut, Eye, CheckCircle2, Power, ChevronLeft, ChevronRight } from 'lucide-react';
 import { InspectionItem, ReportMeta } from '../types';
-import { jsPDF } from 'jspdf';
+import { API_BASE_URL } from '../api/client';
 import { PLACEHOLDER_IMAGE } from '../api/media';
 
 const REPAIR_STATUSES = ['보수 이전', '보수 중', '보수완료'] as const;
@@ -14,6 +14,31 @@ function getDateKey(year: number, month: number, day: number) {
 function getCalendarMonth(date: string) {
   const parsed = date ? new Date(`${date}T00:00:00`) : new Date();
   return new Date(parsed.getFullYear(), parsed.getMonth(), 1);
+}
+
+/** 서버가 정한 파일명(보고서 번호)을 그대로 쓴다. 없으면 호출부에서 대체한다. */
+function readPdfFilename(response: Response): string | null {
+  const disposition = response.headers.get('Content-Disposition');
+  const matched = disposition?.match(/filename="([^"]+)"/);
+  return matched ? matched[1] : null;
+}
+
+/** 실패 응답은 FastAPI의 {detail: "..."} 이거나 그냥 텍스트다. */
+async function readPdfErrorMessage(response: Response): Promise<string> {
+  const fallback = `서버 응답 ${response.status}`;
+  try {
+    const text = await response.text();
+    if (!text) return fallback;
+    try {
+      const parsed = JSON.parse(text) as { detail?: unknown };
+      if (typeof parsed.detail === 'string') return parsed.detail;
+    } catch {
+      // JSON이 아니면 본문을 그대로 보여준다.
+    }
+    return text.slice(0, 300);
+  } catch {
+    return fallback;
+  }
 }
 
 function getRepairStatus(status?: string): typeof REPAIR_STATUSES[number] {
@@ -64,6 +89,7 @@ export default function InspectionReport({
   const [currentPage, setCurrentPage] = useState<number>(1);
   const [isCalendarOpen, setIsCalendarOpen] = useState<boolean>(false);
   const [calendarMonth, setCalendarMonth] = useState<Date>(() => getCalendarMonth(selectedDate));
+  const [isDownloadingPdf, setIsDownloadingPdf] = useState<boolean>(false);
   const threeDAnalysisUrl = import.meta.env.VITE_3D_ANALYSIS_URL?.trim() ?? '';
 
   const openThreeDAnalysis = (item: InspectionItem) => {
@@ -136,378 +162,42 @@ export default function InspectionReport({
   const endIndex = Math.min(totalItems, currentPage * ITEMS_PER_PAGE);
   const currentItems = filteredInspections.slice((currentPage - 1) * ITEMS_PER_PAGE, currentPage * ITEMS_PER_PAGE);
 
-  const handleExportPDF = async () => {
-    if (!activeReport) {
-      alert('출력할 보고서를 좌측 필터에서 먼저 선택해 주세요.');
+  // 보고서 PDF는 백엔드가 만든다(GET /api/reports/{id}/document.pdf).
+  // Content-Disposition: attachment 라서 링크를 클릭하면 바로 내려받아진다.
+  const downloadReportPdf = async () => {
+    if (!activeReport || isDownloadingPdf) {
+      if (!activeReport) alert('출력할 보고서를 좌측 필터에서 먼저 선택해 주세요.');
+      return;
+    }
+    // Mock 모드의 보고서 번호(REP-...)는 서버에 없는 값이라 받을 수 없다.
+    if (!/^\d+$/.test(activeReport.id)) {
+      alert('서버에 저장된 보고서만 내려받을 수 있습니다.');
       return;
     }
 
+    // 링크를 그냥 클릭시키면 서버가 오류를 내는 순간 브라우저가 화면을 떠나
+    // 원시 JSON을 띄운다(점검 화면 상태가 날아감). blob으로 받아서 실패를
+    // 이 화면 안에서 처리한다.
+    setIsDownloadingPdf(true);
     try {
-      // Create a hidden canvas for rendering A4 at high density
-      const canvas = document.createElement('canvas');
-      canvas.width = 1240;
-      canvas.height = 1754;
-      const ctx = canvas.getContext('2d');
-      if (!ctx) throw new Error('Could not get 2D context');
-
-      const pdf = new jsPDF('p', 'mm', 'a4');
-
-      // Helper function to draw clean header on any page
-      const drawHeader = (pageNum: number, totalPagesCount: number) => {
-        // White background
-        ctx.fillStyle = '#ffffff';
-        ctx.fillRect(0, 0, 1240, 1754);
-
-        // Header Background Banner
-        ctx.fillStyle = '#0f458f';
-        ctx.fillRect(60, 60, 1120, 120);
-
-        // Header Title
-        ctx.fillStyle = '#ffffff';
-        ctx.font = 'bold 30px Arial, sans-serif';
-        ctx.fillText('스마트 하수관로 정밀 진단 보고서', 90, 115);
-
-        ctx.font = 'bold 12px Arial, sans-serif';
-        ctx.fillStyle = '#a7c5ff';
-        ctx.fillText('SWS SMART INFRASTRUCTURE INSPECTION SYSTEM', 90, 145);
-
-        // Footer block
-        ctx.strokeStyle = '#c3c6d3';
-        ctx.lineWidth = 1;
-        ctx.beginPath();
-        ctx.moveTo(60, 1660);
-        ctx.lineTo(1180, 1660);
-        ctx.stroke();
-
-        ctx.fillStyle = '#737782';
-        ctx.font = 'normal 12px Arial, sans-serif';
-        ctx.fillText('SWS 하수관로 관리 시스템 | 기밀 문서 (Confidential)', 60, 1695);
-        ctx.fillText(`Page ${pageNum} of ${totalPagesCount}`, 1080, 1695);
-      };
-
-      // Wrap Korean text helper
-      const wrapKoreanText = (text: string, x: number, y: number, maxWidth: number, lineHeight: number) => {
-        let line = '';
-        let currentY = y;
-        for (let i = 0; i < text.length; i++) {
-          let char = text[i];
-          let testLine = line + char;
-          let metrics = ctx.measureText(testLine);
-          if (metrics.width > maxWidth) {
-            ctx.fillText(line, x, currentY);
-            line = char;
-            currentY += lineHeight;
-          } else {
-            line = testLine;
-          }
-        }
-        ctx.fillText(line, x, currentY);
-        return currentY;
-      };
-
-      // Image loader helper
-      const loadImage = (src: string): Promise<HTMLImageElement | null> => {
-        return new Promise((resolve) => {
-          const img = new Image();
-          img.crossOrigin = 'anonymous';
-          img.onload = () => resolve(img);
-          img.onerror = () => resolve(null);
-          img.src = src;
-        });
-      };
-
-      // Calculate pages
-      const itemsPerPage = 3;
-      const defectItems = filteredInspections;
-      const totalPagesCount = 1 + Math.ceil(defectItems.length / itemsPerPage);
-
-      // --- PAGE 1: COVER & OVERVIEW ---
-      drawHeader(1, totalPagesCount);
-
-      // 1. Title section for overview
-      ctx.fillStyle = '#1a1b20';
-      ctx.font = 'bold 22px Arial, sans-serif';
-      ctx.fillText('1. 보고서 기본 정보 (Report Information)', 60, 240);
-
-      // Draw table background and lines
-      ctx.strokeStyle = '#e2e2e9';
-      ctx.lineWidth = 1.5;
-
-      // Draw standard metadata grid table
-      const gridY = 270;
-      const rowHeight = 55;
-      
-      // Background rows
-      ctx.fillStyle = '#f3f3fa';
-      ctx.fillRect(60, gridY, 1120, rowHeight); // Header
-      ctx.fillRect(60, gridY + rowHeight * 2, 1120, rowHeight);
-
-      // Draw grid outline and dividers
-      ctx.strokeRect(60, gridY, 1120, rowHeight * 4);
-      
-      // Horizontal dividers
-      for (let i = 1; i < 4; i++) {
-        ctx.beginPath();
-        ctx.moveTo(60, gridY + rowHeight * i);
-        ctx.lineTo(1180, gridY + rowHeight * i);
-        ctx.stroke();
+      const response = await fetch(`${API_BASE_URL}/reports/${activeReport.id}/document.pdf`);
+      if (!response.ok) {
+        throw new Error(await readPdfErrorMessage(response));
       }
 
-      // Vertical dividers
-      // Col 1 label width: 180, Col 1 val width: 380, Col 2 label width: 180, Col 2 val width: 380
-      ctx.beginPath();
-      ctx.moveTo(60 + 180, gridY);
-      ctx.lineTo(60 + 180, gridY + rowHeight * 4);
-      ctx.moveTo(60 + 180 + 380, gridY);
-      ctx.lineTo(60 + 180 + 380, gridY + rowHeight * 4);
-      ctx.moveTo(60 + 180 + 380 + 180, gridY);
-      ctx.lineTo(60 + 180 + 380 + 180, gridY + rowHeight * 4);
-      ctx.stroke();
-
-      // Render text into table
-      ctx.fillStyle = '#434751';
-      ctx.font = 'bold 13px Arial, sans-serif';
-      
-      // Labels
-      ctx.fillText('보고서 고유번호', 80, gridY + 34);
-      ctx.fillText('점검 대상 지역', 60 + 180 + 380 + 20, gridY + 34);
-      
-      ctx.fillText('점검 실시 일자', 80, gridY + rowHeight + 34);
-      ctx.fillText('주행/측정 시간', 60 + 180 + 380 + 20, gridY + rowHeight + 34);
-      
-      ctx.fillText('총 발견 결함수', 80, gridY + rowHeight * 2 + 34);
-      ctx.fillText('심각 결함수(1등급)', 60 + 180 + 380 + 20, gridY + rowHeight * 2 + 34);
-
-      ctx.fillText('관로 건강도 점수', 80, gridY + rowHeight * 3 + 34);
-      ctx.fillText('진단 구역 등급', 60 + 180 + 380 + 20, gridY + rowHeight * 3 + 34);
-
-      // Values
-      ctx.fillStyle = '#0f458f';
-      ctx.font = 'bold 14px Arial, sans-serif';
-      ctx.fillText(activeReport.id, 60 + 180 + 20, gridY + 34);
-
-      ctx.fillStyle = '#1a1b20';
-      ctx.font = 'bold 13px Arial, sans-serif';
-      ctx.fillText(activeReport.region, 60 + 180 + 380 + 180 + 20, gridY + 34);
-      ctx.fillText(activeReport.date, 60 + 180 + 20, gridY + rowHeight + 34);
-      ctx.fillText(activeReport.duration, 60 + 180 + 380 + 180 + 20, gridY + rowHeight + 34);
-
-      ctx.fillText(`${totalInspectedVal} 건`, 60 + 180 + 20, gridY + rowHeight * 2 + 34);
-      ctx.fillStyle = '#ba1a1a';
-      ctx.fillText(`${criticalCountVal} 건`, 60 + 180 + 380 + 180 + 20, gridY + rowHeight * 2 + 34);
-
-      ctx.fillStyle = '#00875a';
-      ctx.fillText(`${activeReport.healthScore || 85} / 100 점`, 60 + 180 + 20, gridY + rowHeight * 3 + 34);
-      ctx.fillStyle = '#1a1b20';
-      ctx.fillText(activeReport.gradeZone || 'A 구역', 60 + 180 + 380 + 180 + 20, gridY + rowHeight * 3 + 34);
-
-      // 2. Executive Summary Callout Box
-      ctx.fillStyle = '#1a1b20';
-      ctx.font = 'bold 22px Arial, sans-serif';
-      ctx.fillText('2. 종합 진단 의견 및 관리자 제안 (Diagnosis Summary)', 60, 550);
-
-      // Box design
-      ctx.fillStyle = '#f3f3fa';
-      ctx.fillRect(60, 580, 1120, 260);
-      ctx.strokeStyle = '#c3c6d3';
-      ctx.strokeRect(60, 580, 1120, 260);
-
-      // Bullet items inside summary box
-      ctx.fillStyle = '#1a1b20';
-      ctx.font = 'normal 13px Arial, sans-serif';
-      let summaryY = 620;
-      
-      const bullets = [
-        `• 본 보고서는 AI 로봇 영상 인식 시스템(SewerNet)을 기반으로 분석 완료된 공식 정밀 분석 진단보고서입니다.`,
-        `• 점검 결과, 총 ${totalInspectedVal}건의 하수관로 내 결함 이상 징후가 성공적으로 탐지 및 분류되었습니다.`,
-        `• 특히 즉각적인 조치 및 비굴착 보수 보강이 필요한 '심각(1등급)' 결함 사항이 ${criticalCountVal}건 발견되었습니다.`,
-        `• 심각 등급의 이상 징후는 지반 침하 또는 하수관로 붕괴의 2차 피해를 유발할 수 있으므로 3개월 내 정비를 제안합니다.`,
-        `• 세부 이상 부위 및 추천 공법 등 정밀 진단 상세 이력은 다음 페이지의 상세 진단 내역을 참고해 주시기 바랍니다.`
-      ];
-
-      bullets.forEach(bullet => {
-        wrapKoreanText(bullet, 80, summaryY, 1080, 24);
-        summaryY += 42;
-      });
-
-      // Draw high-quality official approval signet/stamp at bottom right of page 1
-      const stampX = 940;
-      const stampY = 1420;
-      ctx.strokeStyle = '#ba1a1a';
-      ctx.lineWidth = 3;
-      ctx.strokeRect(stampX, stampY, 180, 80);
-      
-      ctx.fillStyle = '#ba1a1a';
-      ctx.font = 'bold 15px Arial, sans-serif';
-      ctx.fillText('SWS 주식회사', stampX + 22, stampY + 34);
-      ctx.fillText('정밀검증필', stampX + 38, stampY + 60);
-
-      // Circle around verified text for authenticity
-      ctx.beginPath();
-      ctx.arc(stampX + 145, stampY + 40, 22, 0, 2 * Math.PI);
-      ctx.stroke();
-
-      // Convert canvas of page 1 to pdf
-      const page1Img = canvas.toDataURL('image/jpeg', 0.95);
-      pdf.addImage(page1Img, 'JPEG', 0, 0, 210, 297);
-
-      // --- PAGE 2+: DETAILED DEFECT ITEMS (Up to 3 per page) ---
-      for (let pageIdx = 1; pageIdx < totalPagesCount; pageIdx++) {
-        pdf.addPage();
-        
-        // Clear and redraw header on page 2+
-        drawHeader(pageIdx + 1, totalPagesCount);
-
-        ctx.fillStyle = '#1a1b20';
-        ctx.font = 'bold 22px Arial, sans-serif';
-        ctx.fillText(`3. 세부 결함 분석 내역 [계속] (Detailed Anomalies Continued)`, 60, 240);
-
-        // Slice defect items for this page
-        const startItemIdx = (pageIdx - 1) * itemsPerPage;
-        const pageItems = defectItems.slice(startItemIdx, startItemIdx + itemsPerPage);
-
-        let cardY = 270;
-        const cardHeight = 360;
-
-        for (let i = 0; i < pageItems.length; i++) {
-          const item = pageItems[i];
-          const isCritical = item.severity === 'critical';
-
-          // Draw Card background
-          ctx.fillStyle = '#ffffff';
-          ctx.strokeStyle = '#c3c6d3';
-          ctx.lineWidth = 1.5;
-          ctx.strokeRect(60, cardY, 1120, cardHeight);
-
-          // Card accent color block
-          ctx.fillStyle = isCritical ? '#ba1a1a' : '#0f458f';
-          ctx.fillRect(60, cardY, 15, cardHeight);
-
-          // Render snapshot image area (Left side)
-          const imgX = 90;
-          const imgY = cardY + 30;
-          const imgW = 440;
-          const imgH = 260;
-
-          // Draw thin frame for CCTV image
-          ctx.strokeStyle = '#c3c6d3';
-          ctx.strokeRect(imgX, imgY, imgW, imgH);
-
-          // Try loading actual snapshot image
-          const snapImg = await loadImage(item.imageUrl);
-          if (snapImg) {
-            try {
-              ctx.drawImage(snapImg, imgX, imgY, imgW, imgH);
-            } catch (err) {
-              // Draw custom vector tech grid placeholder on error (e.g. tainted canvas)
-              ctx.fillStyle = '#111827';
-              ctx.fillRect(imgX, imgY, imgW, imgH);
-              
-              ctx.strokeStyle = '#1f2937';
-              ctx.lineWidth = 1;
-              for (let lineX = imgX; lineX < imgX + imgW; lineX += 40) {
-                ctx.beginPath();
-                ctx.moveTo(lineX, imgY);
-                ctx.lineTo(lineX, imgY + imgH);
-                ctx.stroke();
-              }
-              for (let lineY = imgY; lineY < imgY + imgH; lineY += 40) {
-                ctx.beginPath();
-                ctx.moveTo(imgX, lineY);
-                ctx.lineTo(imgX + imgW, lineY);
-                ctx.stroke();
-              }
-
-              ctx.fillStyle = '#9ca3af';
-              ctx.font = 'bold 14px Arial, sans-serif';
-              ctx.fillText('CCTV SNAPSHOT DATA', imgX + 130, imgY + 120);
-              ctx.fillText(`ID: ${item.id}`, imgX + 160, imgY + 150);
-            }
-          } else {
-            // Draw custom vector placeholder if image not found
-            ctx.fillStyle = '#111827';
-            ctx.fillRect(imgX, imgY, imgW, imgH);
-            
-            ctx.strokeStyle = '#1f2937';
-            ctx.lineWidth = 1;
-            for (let lineX = imgX; lineX < imgX + imgW; lineX += 40) {
-              ctx.beginPath();
-              ctx.moveTo(lineX, imgY);
-              ctx.lineTo(lineX, imgY + imgH);
-              ctx.stroke();
-            }
-            for (let lineY = imgY; lineY < imgY + imgH; lineY += 40) {
-              ctx.beginPath();
-              ctx.moveTo(imgX, lineY);
-              ctx.lineTo(imgX + imgW, lineY);
-              ctx.stroke();
-            }
-
-            ctx.fillStyle = '#9ca3af';
-            ctx.font = 'bold 14px Arial, sans-serif';
-            ctx.fillText('CCTV SNAPSHOT DATA', imgX + 130, imgY + 120);
-            ctx.fillText(`ID: ${item.id}`, imgX + 160, imgY + 150);
-          }
-
-          // CCTV caption text
-          ctx.fillStyle = '#737782';
-          ctx.font = 'bold 11px Arial, sans-serif';
-          ctx.fillText(`[ 현장 취득 스냅샷: ${item.originalImageId || '#IMG_DATA'} ]`, imgX + 110, imgY + imgH + 28);
-
-          // Render details metadata (Right side)
-          const textX = 560;
-          ctx.fillStyle = isCritical ? '#ba1a1a' : '#0f458f';
-          ctx.font = 'bold 20px Arial, sans-serif';
-          ctx.fillText(item.defectType, textX, cardY + 45);
-
-          // Severity Badge
-          ctx.fillStyle = isCritical ? '#fef2f2' : '#eff6ff';
-          ctx.fillRect(textX + 180, cardY + 23, 140, 30);
-          ctx.strokeStyle = isCritical ? '#fca5a5' : '#bfdbfe';
-          ctx.strokeRect(textX + 180, cardY + 23, 140, 30);
-
-          ctx.fillStyle = isCritical ? '#ba1a1a' : '#0f458f';
-          ctx.font = 'bold 12px Arial, sans-serif';
-          ctx.fillText(isCritical ? '심각 (1등급)' : '주의 (2등급)', textX + 215, cardY + 43);
-
-          // Info table right inside card
-          ctx.fillStyle = '#434751';
-          ctx.font = 'bold 12px Arial, sans-serif';
-          ctx.fillText('• 결함 ID:', textX, cardY + 95);
-          ctx.fillText('• 계측 위치:', textX, cardY + 125);
-          ctx.fillText('• 분석 신뢰도:', textX, cardY + 155);
-          ctx.fillText('• 조치 권고사항:', textX, cardY + 185);
-
-          ctx.fillStyle = '#1a1b20';
-          ctx.font = 'bold 12px Arial, sans-serif';
-          ctx.fillText(item.id, textX + 110, cardY + 95);
-
-          const distanceEvent = item.timeline.find(t => t.iconType === 'capture');
-          const distVal = distanceEvent ? `${distanceEvent.distance.toFixed(2)} m` : '계측 중';
-          ctx.fillText(`${item.location} (${distVal})`, textX + 110, cardY + 125);
-
-          ctx.fillStyle = '#0f458f';
-          ctx.fillText(`${item.confidence.toFixed(1)}% (AI 분석 모델: ${item.aiModel})`, textX + 110, cardY + 155);
-
-          // Wrap recommendation description to prevent layout bleeding
-          ctx.fillStyle = '#434751';
-          ctx.font = 'normal 12px Arial, sans-serif';
-          wrapKoreanText(item.recommendation, textX + 10, cardY + 215, 500, 20);
-
-          cardY += cardHeight + 40;
-        }
-
-        // Add page image
-        const pageImg = canvas.toDataURL('image/jpeg', 0.95);
-        pdf.addImage(pageImg, 'JPEG', 0, 0, 210, 297);
-      }
-
-      // Download the PDF
-      const fileName = `SWS_SEWER_REPORT_${activeReport.id}_${activeReport.date}.pdf`;
-      pdf.save(fileName);
+      const blob = await response.blob();
+      const objectUrl = URL.createObjectURL(blob);
+      const link = window.document.createElement('a');
+      link.href = objectUrl;
+      link.download = readPdfFilename(response) ?? `report-${activeReport.id}.pdf`;
+      window.document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(objectUrl);
     } catch (error) {
-      console.error('PDF export failed:', error);
-      alert('PDF 내보내기 중 오류가 발생했습니다. 다시 시도해 주세요.');
+      alert(`보고서 PDF를 내려받지 못했습니다.\n${error instanceof Error ? error.message : error}`);
+    } finally {
+      setIsDownloadingPdf(false);
     }
   };
 
@@ -738,14 +428,16 @@ export default function InspectionReport({
             </h2>
           </div>
 
-          {/* PDF and "새로운 점검" buttons */}
+          {/* 보고서 출력 and "새로운 점검" buttons */}
           <div className="flex space-x-2 shrink-0">
             <button
-              onClick={handleExportPDF}
-              className="flex items-center space-x-1.5 px-4 h-10 bg-white hover:bg-[#f3f3fa] border border-[#c3c6d3] text-xs font-bold text-[#434751] rounded-lg transition-colors cursor-pointer"
+              onClick={downloadReportPdf}
+              disabled={isDownloadingPdf}
+              title="선택한 보고서를 조사 보고서 양식 PDF로 내려받습니다."
+              className="flex items-center space-x-1.5 px-4 h-10 bg-white hover:bg-[#f3f3fa] border border-[#c3c6d3] text-xs font-bold text-[#434751] rounded-lg transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-wait"
             >
               <Download className="w-4 h-4 text-[#737782]" />
-              <span>PDF 내보내기</span>
+              <span>{isDownloadingPdf ? 'PDF 생성 중…' : 'PDF 내려받기'}</span>
             </button>
             
             {/* 3. "새로운 점검" button: triggers navigation to real-time monitor page & starts new prep */}
