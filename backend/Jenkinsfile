@@ -36,7 +36,7 @@ pipeline {
             set -e
             . .venv/bin/activate
             python -m compileall app
-            python -c "import app.main; print('backend import ok')"
+            MONGODB_URL='mongodb://localhost:27017' python -c "import app.main; print('backend import ok')"
           '''
         }
       }
