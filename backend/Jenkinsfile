@@ -41,6 +41,25 @@ pipeline {
         }
       }
     }
+
+    stage('Deploy Cloud API') {
+      when {
+        branch 'develop'
+      }
+      steps {
+        sh '''
+          set -e
+
+          if ! command -v docker-compose >/dev/null 2>&1; then
+            echo "docker-compose is not available"
+            exit 1
+          fi
+
+          docker-compose -f docker/docker-compose.cloud.yml up -d --build cloud-api
+          docker-compose -f docker/docker-compose.cloud.yml ps
+        '''
+      }
+    }
   }
 
   post {
