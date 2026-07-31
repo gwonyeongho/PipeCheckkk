@@ -18,6 +18,7 @@
 |---|---|---|---:|---|
 | 자유공간/깊이 | `depth-anything/Depth-Anything-V2-Small-hf` | `ai/models/depth-anything-v2-small/weights/` | 0.09 GiB | 다운로드 script |
 | Qwen 진행 안내 | `Qwen/Qwen2.5-VL-3B-Instruct-AWQ` | `ai/models/qwen2.5-vl-3b-instruct-awq/weights/` | 3.18 GiB | 다운로드 script |
+| 보고서 사진 판독 (선택) | `Qwen/Qwen2.5-VL-7B-Instruct-AWQ` | `ai/models/qwen2.5-vl-7b-instruct-awq/weights/` | 약 6 GiB | `--model qwen-report` |
 | 객체 탐지 | Ultralytics `yolo11n.pt` | `ai/models/yolo11n.pt` | 5.4 MiB | 다운로드 script |
 | V2 주행 정책 | PipeCheckkk `12-64-64-6` MLP | `ai/models/navigation-v2/navigation_policy.pt` | 수십 KiB | 로컬 학습 script |
 
@@ -70,10 +71,20 @@ Depth + Qwen + YOLO 전체 다운로드:
 .venv/bin/python scripts/download_models.py --model yolo
 ```
 
+보고서 사진 판독용 7B는 `--model all`에 포함되지 않습니다. 필요할 때만 받습니다.
+
+```bash
+.venv/bin/python scripts/download_models.py --model qwen-report
+```
+
+받지 않아도 `ai/llm_report`는 3B로 자동 대체하며, 어느 모델이 소견을 썼는지는 보고서의
+`summary_model` 필드에 기록됩니다.
+
 다운로드 script는 재현 가능한 Hugging Face revision을 사용합니다.
 
 - Depth: `5426e4f0f36572d16453bbda7a8389317b1bef99`
-- Qwen: `e7b623934290c5a4da0ee3c6e1e57bfb6b5abbf2`
+- Qwen (3B): `e7b623934290c5a4da0ee3c6e1e57bfb6b5abbf2`
+- Qwen (7B): **미고정** — 최초 다운로드 후 커밋 해시를 `scripts/download_models.py`에 기록하십시오.
 
 V2 주행 weight 생성:
 
