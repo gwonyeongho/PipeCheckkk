@@ -22,12 +22,38 @@ class DefectSummary(BaseModel):
     normal: int = Field(default=0, ge=0)
 
 
+class PipeSpec(BaseModel):
+    """조사 대상 관로의 제원.
+
+    관로 대장에서 옮겨 적는 참조 정보이므로 앱이 관리하는 상태값(mode, status)과
+    달리 자유 문자열로 둔다. 관로 대장을 별도 컬렉션(pipes)으로 분리하게 되면
+    이 필드들이 그대로 옮겨가도록 이름을 맞춰 두었다.
+    """
+
+    pipe_no: str | None = Field(default=None, max_length=64)  # 관로번호
+    pipe_category: str | None = Field(default=None, max_length=32)  # 구분 (관로/암거 등)
+    pipe_type: str | None = Field(default=None, max_length=64)  # 관종 (PVC관, 흄관(HP) 등)
+    diameter_mm: int | None = Field(default=None, ge=1, le=10000)  # 규격
+    drainage_type: str | None = Field(default=None, max_length=32)  # 배수방식 (오수/우수/합류)
+    pipe_length_m: float | None = Field(default=None, ge=0, le=100000)  # 연장
+
+
+class SurveyRun(BaseModel):
+    """주행 결과. 미주행거리는 연장 − 총주행거리로 계산해 저장한다."""
+
+    survey_location: str | None = Field(default=None, max_length=256)  # 조사위치
+    total_distance_m: float | None = Field(default=None, ge=0, le=100000)  # 총주행거리
+    undriven_distance_m: float | None = Field(default=None, ge=0, le=100000)  # 미주행거리
+
+
 class SessionCreateRequest(BaseModel):
     district_id: int
     priority_score_id: int | None = None
     robot_id: int
     approved_by: int | None = None
     mode: SessionMode
+    pipe: PipeSpec | None = None
+    survey: SurveyRun | None = None
 
     @field_validator("mode", mode="before")
     @classmethod
@@ -41,6 +67,8 @@ class SessionUpdateRequest(BaseModel):
     status: SessionStatus | None = None
     ended_at: datetime | None = None
     defect_summary: DefectSummary | None = None
+    pipe: PipeSpec | None = None
+    survey: SurveyRun | None = None
 
     @field_validator("status", mode="before")
     @classmethod
@@ -61,3 +89,5 @@ class SessionResponse(BaseModel):
     started_at: datetime
     ended_at: datetime | None
     defect_summary: DefectSummary
+    pipe: PipeSpec = Field(default_factory=PipeSpec)
+    survey: SurveyRun = Field(default_factory=SurveyRun)

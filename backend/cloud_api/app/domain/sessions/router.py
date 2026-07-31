@@ -6,10 +6,12 @@ from pymongo import DESCENDING, ReturnDocument
 from app.db.sequence import get_next_sequence
 from app.domain.sessions.schema import (
     DefectSummary,
+    PipeSpec,
     SessionCreateRequest,
     SessionResponse,
     SessionStatus,
     SessionUpdateRequest,
+    SurveyRun,
 )
 
 router = APIRouter(
@@ -23,6 +25,23 @@ def convert_session(document: dict) -> SessionResponse:
 
     document.pop("_id", None)
     return SessionResponse.model_validate(document)
+
+
+def derive_undriven_distance(pipe: dict, survey: dict) -> dict:
+    """미주행거리 = 연장 − 총주행거리.
+
+    호출자가 직접 넣어 준 값은 건드리지 않고, 연장과 총주행거리가 모두 있을 때만
+    비어 있는 미주행거리를 채웁니다.
+    """
+    if survey.get("undriven_distance_m") is not None:
+        return survey
+
+    length = pipe.get("pipe_length_m")
+    driven = survey.get("total_distance_m")
+    if length is None or driven is None:
+        return survey
+
+    return {**survey, "undriven_distance_m": round(max(0.0, length - driven), 3)}
 
 
 @router.post(
@@ -41,6 +60,9 @@ async def create_session(
         sequence_name="sessions",
     )
 
+    pipe = payload.pipe or PipeSpec()
+    survey = payload.survey or SurveyRun()
+
     document = {
         "id": session_id,
         "district_id": payload.district_id,
@@ -52,6 +74,8 @@ async def create_session(
         "started_at": datetime.now(timezone.utc),
         "ended_at": None,
         "defect_summary": DefectSummary().model_dump(),
+        "pipe": pipe.model_dump(),
+        "survey": derive_undriven_distance(pipe.model_dump(), survey.model_dump()),
     }
 
     await database.sessions.insert_one(document)
@@ -130,6 +154,14 @@ async def update_session(
             payload.defect_summary.model_dump()
         )
 
+    # pipe/survey는 점 표기로 펼쳐 부분 수정이 나머지 필드를 지우지 않게 한다.
+    for group in ("pipe", "survey"):
+        nested = update_data.pop(group, None)
+        if not nested:
+            continue
+        for key, value in nested.items():
+            update_data[f"{group}.{key}"] = value
+
     if (
         update_data.get("status")
         in {
@@ -157,5 +189,16 @@ async def update_session(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="점검 세션을 찾을 수 없습니다.",
         )
+
+    # 연장과 총주행거리가 서로 다른 요청으로 채워질 수 있어 병합 뒤에 계산한다.
+    survey = derive_undriven_distance(
+        document.get("pipe") or {}, document.get("survey") or {}
+    )
+    if survey != (document.get("survey") or {}):
+        await database.sessions.update_one(
+            {"id": session_id},
+            {"$set": {"survey.undriven_distance_m": survey["undriven_distance_m"]}},
+        )
+        document["survey"] = survey
 
     return convert_session(document)
