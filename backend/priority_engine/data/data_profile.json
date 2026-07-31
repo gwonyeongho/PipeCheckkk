@@ -1,0 +1,757 @@
+{
+ "sources": {
+  "master": 229,
+  "sewer": 229,
+  "pipe_age": 229,
+  "facilities": 229,
+  "subsidence": 0
+ },
+ "profile": {
+  "district_count": 229,
+  "indicators": [
+   "aged_ratio_25y",
+   "concrete_ratio",
+   "sewer_subsidence_per_km",
+   "combined_sewer_ratio",
+   "unconnected_ratio",
+   "large_diameter_ratio"
+  ],
+  "available_indicators": [
+   "aged_ratio_25y",
+   "concrete_ratio",
+   "combined_sewer_ratio",
+   "unconnected_ratio",
+   "large_diameter_ratio"
+  ],
+  "stats": [
+   {
+    "name": "aged_ratio_25y",
+    "label": "실측 노후율 (25년 이상 경과)",
+    "total": 229,
+    "count": 155,
+    "missing": 74,
+    "coverage": 0.6769,
+    "mean": 0.491882,
+    "median": 0.496843,
+    "stdev": 0.214757,
+    "min": 0.008632,
+    "q1": 0.378763,
+    "q3": 0.645301,
+    "max": 0.972918,
+    "zero_share": 0.0,
+    "skew": -0.268088
+   },
+   {
+    "name": "concrete_ratio",
+    "label": "콘크리트관 비율",
+    "total": 229,
+    "count": 229,
+    "missing": 0,
+    "coverage": 1.0,
+    "mean": 0.396385,
+    "median": 0.330748,
+    "stdev": 0.304681,
+    "min": 0.0,
+    "q1": 0.152763,
+    "q3": 0.637029,
+    "max": 0.973947,
+    "zero_share": 0.030568,
+    "skew": 0.545464
+   },
+   {
+    "name": "sewer_subsidence_per_km",
+    "label": "km당 하수관 원인 침하",
+    "total": 229,
+    "count": 0,
+    "missing": 229,
+    "coverage": 0.0,
+    "mean": null,
+    "median": null,
+    "stdev": null,
+    "min": null,
+    "q1": null,
+    "q3": null,
+    "max": null,
+    "zero_share": null,
+    "skew": null
+   },
+   {
+    "name": "combined_sewer_ratio",
+    "label": "합류식 비율",
+    "total": 229,
+    "count": 228,
+    "missing": 1,
+    "coverage": 0.9956,
+    "mean": 0.282692,
+    "median": 0.1471,
+    "stdev": 0.330294,
+    "min": 0.0,
+    "q1": 0.0,
+    "q3": 0.461499,
+    "max": 1.0,
+    "zero_share": 0.276316,
+    "skew": 0.934774
+   },
+   {
+    "name": "unconnected_ratio",
+    "label": "배수설비 미연결률",
+    "total": 229,
+    "count": 195,
+    "missing": 34,
+    "coverage": 0.8515,
+    "mean": 0.029482,
+    "median": 0.0,
+    "stdev": 0.108568,
+    "min": 0.0,
+    "q1": 0.0,
+    "q3": 0.008168,
+    "max": 1.0,
+    "zero_share": 0.707692,
+    "skew": 6.046544
+   },
+   {
+    "name": "large_diameter_ratio",
+    "label": "대구경 비율 (500mm 이상)",
+    "total": 229,
+    "count": 229,
+    "missing": 0,
+    "coverage": 1.0,
+    "mean": 0.217892,
+    "median": 0.181127,
+    "stdev": 0.151813,
+    "min": 0.0,
+    "q1": 0.110237,
+    "q3": 0.325262,
+    "max": 0.599708,
+    "zero_share": 0.043668,
+    "skew": 0.55175
+   }
+  ],
+  "missing": {
+   "total": 229,
+   "per_indicator": {
+    "aged_ratio_25y": 74,
+    "concrete_ratio": 0,
+    "sewer_subsidence_per_km": 229,
+    "combined_sewer_ratio": 1,
+    "unconnected_ratio": 34,
+    "large_diameter_ratio": 0
+   },
+   "fully_missing": [
+    "sewer_subsidence_per_km"
+   ],
+   "partially_missing": [
+    "aged_ratio_25y",
+    "combined_sewer_ratio",
+    "unconnected_ratio"
+   ],
+   "complete_rows": 0,
+   "co_missing": {
+    "aged_ratio_25y": {
+     "combined_sewer_ratio": 1,
+     "unconnected_ratio": 0
+    },
+    "combined_sewer_ratio": {
+     "aged_ratio_25y": 1,
+     "unconnected_ratio": 0
+    },
+    "unconnected_ratio": {
+     "aged_ratio_25y": 0,
+     "combined_sewer_ratio": 0
+    }
+   },
+   "mnar": {
+    "aged_ratio_25y": [
+     {
+      "target": "aged_ratio_25y",
+      "other": "concrete_ratio",
+      "missing_group_mean": 0.218857,
+      "observed_group_mean": 0.481141,
+      "effect_size": -0.9388,
+      "missing_count": 74,
+      "observed_count": 155,
+      "concerning": true
+     },
+     {
+      "target": "aged_ratio_25y",
+      "other": "large_diameter_ratio",
+      "missing_group_mean": 0.133484,
+      "observed_group_mean": 0.258189,
+      "effect_size": -0.8881,
+      "missing_count": 74,
+      "observed_count": 155,
+      "concerning": true
+     },
+     {
+      "target": "aged_ratio_25y",
+      "other": "combined_sewer_ratio",
+      "missing_group_mean": 0.155288,
+      "observed_group_mean": 0.342696,
+      "effect_size": -0.5872,
+      "missing_count": 73,
+      "observed_count": 155,
+      "concerning": true
+     },
+     {
+      "target": "aged_ratio_25y",
+      "other": "unconnected_ratio",
+      "missing_group_mean": 0.032043,
+      "observed_group_mean": 0.027916,
+      "effect_size": 0.0379,
+      "missing_count": 74,
+      "observed_count": 121,
+      "concerning": false
+     }
+    ],
+    "combined_sewer_ratio": [],
+    "unconnected_ratio": [
+     {
+      "target": "unconnected_ratio",
+      "other": "combined_sewer_ratio",
+      "missing_group_mean": 0.802113,
+      "observed_group_mean": 0.19166,
+      "effect_size": 2.4541,
+      "missing_count": 34,
+      "observed_count": 194,
+      "concerning": true
+     },
+     {
+      "target": "unconnected_ratio",
+      "other": "concrete_ratio",
+      "missing_group_mean": 0.874315,
+      "observed_group_mean": 0.313054,
+      "effect_size": 2.4365,
+      "missing_count": 34,
+      "observed_count": 195,
+      "concerning": true
+     },
+     {
+      "target": "unconnected_ratio",
+      "other": "large_diameter_ratio",
+      "missing_group_mean": 0.423771,
+      "observed_group_mean": 0.181995,
+      "effect_size": 1.93,
+      "missing_count": 34,
+      "observed_count": 195,
+      "concerning": true
+     },
+     {
+      "target": "unconnected_ratio",
+      "other": "aged_ratio_25y",
+      "missing_group_mean": 0.607687,
+      "observed_group_mean": 0.459342,
+      "effect_size": 0.7187,
+      "missing_count": 34,
+      "observed_count": 121,
+      "concerning": true
+     }
+    ]
+   }
+  },
+  "correlation": {
+   "aged_ratio_25y": {
+    "aged_ratio_25y": 1.0,
+    "concrete_ratio": 0.5899112058936943,
+    "combined_sewer_ratio": 0.518538362325125,
+    "unconnected_ratio": -0.024439653648001342,
+    "large_diameter_ratio": 0.4600551960538883
+   },
+   "concrete_ratio": {
+    "aged_ratio_25y": 0.5899112058936943,
+    "concrete_ratio": 1.0,
+    "combined_sewer_ratio": 0.6153235743644825,
+    "unconnected_ratio": -0.04173516457595031,
+    "large_diameter_ratio": 0.827785376369447
+   },
+   "combined_sewer_ratio": {
+    "aged_ratio_25y": 0.518538362325125,
+    "concrete_ratio": 0.6153235743644825,
+    "combined_sewer_ratio": 1.0,
+    "unconnected_ratio": -0.030425951900224412,
+    "large_diameter_ratio": 0.492269099563147
+   },
+   "unconnected_ratio": {
+    "aged_ratio_25y": -0.024439653648001342,
+    "concrete_ratio": -0.04173516457595031,
+    "combined_sewer_ratio": -0.030425951900224412,
+    "unconnected_ratio": 1.0,
+    "large_diameter_ratio": -0.070937052642528
+   },
+   "large_diameter_ratio": {
+    "aged_ratio_25y": 0.4600551960538883,
+    "concrete_ratio": 0.827785376369447,
+    "combined_sewer_ratio": 0.492269099563147,
+    "unconnected_ratio": -0.070937052642528,
+    "large_diameter_ratio": 1.0
+   }
+  },
+  "correlation_n": {
+   "aged_ratio_25y": {
+    "aged_ratio_25y": 155,
+    "concrete_ratio": 155,
+    "combined_sewer_ratio": 155,
+    "unconnected_ratio": 121,
+    "large_diameter_ratio": 155
+   },
+   "concrete_ratio": {
+    "aged_ratio_25y": 155,
+    "concrete_ratio": 229,
+    "combined_sewer_ratio": 228,
+    "unconnected_ratio": 195,
+    "large_diameter_ratio": 229
+   },
+   "combined_sewer_ratio": {
+    "aged_ratio_25y": 155,
+    "concrete_ratio": 228,
+    "combined_sewer_ratio": 228,
+    "unconnected_ratio": 194,
+    "large_diameter_ratio": 228
+   },
+   "unconnected_ratio": {
+    "aged_ratio_25y": 121,
+    "concrete_ratio": 195,
+    "combined_sewer_ratio": 194,
+    "unconnected_ratio": 195,
+    "large_diameter_ratio": 195
+   },
+   "large_diameter_ratio": {
+    "aged_ratio_25y": 155,
+    "concrete_ratio": 229,
+    "combined_sewer_ratio": 228,
+    "unconnected_ratio": 195,
+    "large_diameter_ratio": 229
+   }
+  },
+  "high_pairs": [
+   {
+    "left": "concrete_ratio",
+    "right": "large_diameter_ratio",
+    "r": 0.827785,
+    "n": 229
+   }
+  ]
+ },
+ "pca": {
+  "names": [
+   "aged_ratio_25y",
+   "concrete_ratio",
+   "combined_sewer_ratio",
+   "unconnected_ratio",
+   "large_diameter_ratio"
+  ],
+  "sample_size": 121,
+  "dropped_all_missing": [
+   "sewer_subsidence_per_km"
+  ],
+  "eigenvalues": [
+   2.277886,
+   1.088482,
+   0.932144,
+   0.467188,
+   0.234299
+  ],
+  "explained": [
+   0.455577,
+   0.217696,
+   0.186429,
+   0.093438,
+   0.04686
+  ],
+  "cumulative": [
+   0.455577,
+   0.673274,
+   0.859703,
+   0.95314,
+   1.0
+  ],
+  "kaiser_count": 2,
+  "effective_dimension": 4,
+  "loadings": {
+   "aged_ratio_25y": [
+    0.792555,
+    0.217691,
+    0.227736,
+    0.503057,
+    0.139777
+   ],
+   "concrete_ratio": [
+    0.884734,
+    -0.222925,
+    -0.180756,
+    1e-05,
+    -0.367256
+   ],
+   "combined_sewer_ratio": [
+    0.527935,
+    0.593567,
+    0.469992,
+    -0.384767,
+    -0.004887
+   ],
+   "unconnected_ratio": [
+    -0.036173,
+    -0.686748,
+    0.725652,
+    -0.020415,
+    -0.009005
+   ],
+   "large_diameter_ratio": [
+    0.766136,
+    -0.409209,
+    -0.316457,
+    -0.256241,
+    0.282453
+   ]
+  },
+  "summary": "지표 5개 (완전관측 121개 구역) → 누적 설명분산 90%에 필요한 성분 4개, 카이저 기준 2개. 제1성분이 45.6%를 설명합니다."
+ },
+ "cluster": {
+  "k": 3,
+  "names": [
+   "aged_ratio_25y",
+   "concrete_ratio",
+   "combined_sewer_ratio",
+   "unconnected_ratio",
+   "large_diameter_ratio"
+  ],
+  "dropped_all_missing": [
+   "sewer_subsidence_per_km"
+  ],
+  "silhouette": 0.4467,
+  "inertia": 521.3276,
+  "tried": {
+   "2": 0.4165,
+   "3": 0.4467,
+   "4": 0.3288,
+   "5": 0.3267,
+   "6": 0.3543
+  },
+  "profiles": [
+   {
+    "label": 0,
+    "size": 67,
+    "means": {
+     "aged_ratio_25y": 0.658119,
+     "concrete_ratio": 0.792453,
+     "combined_sewer_ratio": 0.617608,
+     "unconnected_ratio": 0.001822,
+     "large_diameter_ratio": 0.391106
+    },
+    "imputed_share": 0.1164,
+    "representatives": [
+     "서울특별시 노원구",
+     "광주광역시 남구",
+     "광주광역시 서구"
+    ],
+    "distinctive": [
+     [
+      "concrete_ratio",
+      0.396
+     ],
+     [
+      "combined_sewer_ratio",
+      0.335
+     ],
+     [
+      "large_diameter_ratio",
+      0.173
+     ]
+    ]
+   },
+   {
+    "label": 1,
+    "size": 9,
+    "means": {
+     "aged_ratio_25y": 0.545225,
+     "concrete_ratio": 0.343715,
+     "combined_sewer_ratio": 0.179411,
+     "unconnected_ratio": 0.448628,
+     "large_diameter_ratio": 0.179279
+    },
+    "imputed_share": 0.0667,
+    "representatives": [
+     "전북특별자치도 군산시",
+     "전라남도 영암군",
+     "경상남도 밀양시"
+    ],
+    "distinctive": [
+     [
+      "unconnected_ratio",
+      0.419
+     ],
+     [
+      "combined_sewer_ratio",
+      -0.103
+     ],
+     [
+      "aged_ratio_25y",
+      0.053
+     ]
+    ]
+   },
+   {
+    "label": 2,
+    "size": 153,
+    "means": {
+     "aged_ratio_25y": 0.376216,
+     "concrete_ratio": 0.226042,
+     "combined_sewer_ratio": 0.141181,
+     "unconnected_ratio": 0.010911,
+     "large_diameter_ratio": 0.144311
+    },
+    "imputed_share": 0.0876,
+    "representatives": [
+     "경상북도 김천시",
+     "전라남도 순천시",
+     "경상북도 성주군"
+    ],
+    "distinctive": [
+     [
+      "concrete_ratio",
+      -0.17
+     ],
+     [
+      "combined_sewer_ratio",
+      -0.142
+     ],
+     [
+      "aged_ratio_25y",
+      -0.116
+     ]
+    ]
+   }
+  ],
+  "summary": "유형 3개로 나눴습니다 (크기 67, 9, 153). 실루엣 계수 0.447. 지표 5개 기준.",
+  "assignments": {
+   "11110": 0,
+   "11140": 0,
+   "11170": 0,
+   "11200": 0,
+   "11215": 0,
+   "11230": 0,
+   "11260": 0,
+   "11290": 0,
+   "11305": 0,
+   "11320": 0,
+   "11350": 0,
+   "11380": 0,
+   "11410": 0,
+   "11440": 0,
+   "11470": 0,
+   "11500": 0,
+   "11530": 0,
+   "11545": 0,
+   "11560": 0,
+   "11590": 0,
+   "11620": 0,
+   "11650": 0,
+   "11680": 0,
+   "11710": 0,
+   "11740": 0,
+   "26110": 2,
+   "26140": 2,
+   "26170": 2,
+   "26200": 2,
+   "26230": 2,
+   "26260": 2,
+   "26290": 2,
+   "26320": 2,
+   "26350": 2,
+   "26380": 2,
+   "26410": 0,
+   "26440": 2,
+   "26470": 2,
+   "26500": 2,
+   "26530": 2,
+   "26710": 2,
+   "27110": 0,
+   "27140": 0,
+   "27170": 0,
+   "27200": 0,
+   "27230": 0,
+   "27260": 0,
+   "27290": 0,
+   "27710": 2,
+   "27720": 2,
+   "28110": 0,
+   "28140": 0,
+   "28177": 0,
+   "28185": 2,
+   "28200": 0,
+   "28237": 0,
+   "28245": 0,
+   "28260": 0,
+   "28710": 2,
+   "28720": 2,
+   "29110": 0,
+   "29140": 0,
+   "29155": 0,
+   "29170": 0,
+   "29200": 2,
+   "30110": 0,
+   "30140": 0,
+   "30170": 0,
+   "30200": 0,
+   "30230": 0,
+   "31110": 2,
+   "31140": 2,
+   "31170": 2,
+   "31200": 2,
+   "31710": 2,
+   "36110": 2,
+   "41110": 0,
+   "41130": 0,
+   "41150": 0,
+   "41170": 0,
+   "41190": 0,
+   "41210": 0,
+   "41220": 2,
+   "41250": 1,
+   "41270": 0,
+   "41280": 0,
+   "41290": 0,
+   "41310": 0,
+   "41360": 2,
+   "41370": 0,
+   "41390": 0,
+   "41410": 0,
+   "41430": 0,
+   "41450": 2,
+   "41460": 1,
+   "41480": 2,
+   "41500": 2,
+   "41550": 1,
+   "41570": 2,
+   "41590": 2,
+   "41610": 2,
+   "41630": 2,
+   "41650": 2,
+   "41670": 2,
+   "41800": 2,
+   "41820": 2,
+   "41830": 2,
+   "43110": 2,
+   "43130": 2,
+   "43150": 2,
+   "43720": 2,
+   "43730": 2,
+   "43740": 2,
+   "43745": 2,
+   "43750": 2,
+   "43760": 2,
+   "43770": 2,
+   "43800": 2,
+   "44130": 2,
+   "44150": 2,
+   "44180": 2,
+   "44200": 2,
+   "44210": 2,
+   "44230": 2,
+   "44250": 0,
+   "44270": 2,
+   "44710": 2,
+   "44760": 2,
+   "44770": 2,
+   "44790": 2,
+   "44800": 2,
+   "44810": 2,
+   "44825": 2,
+   "46110": 2,
+   "46130": 0,
+   "46150": 2,
+   "46170": 2,
+   "46230": 2,
+   "46710": 2,
+   "46720": 2,
+   "46730": 2,
+   "46770": 2,
+   "46780": 2,
+   "46790": 2,
+   "46800": 2,
+   "46810": 2,
+   "46820": 2,
+   "46830": 1,
+   "46840": 2,
+   "46860": 2,
+   "46870": 2,
+   "46880": 2,
+   "46890": 2,
+   "46900": 2,
+   "46910": 2,
+   "47110": 2,
+   "47130": 2,
+   "47150": 2,
+   "47170": 2,
+   "47190": 2,
+   "47210": 2,
+   "47230": 2,
+   "47250": 2,
+   "47280": 2,
+   "47290": 2,
+   "47730": 2,
+   "47750": 2,
+   "47760": 2,
+   "47770": 2,
+   "47820": 2,
+   "47830": 2,
+   "47840": 2,
+   "47850": 2,
+   "47900": 2,
+   "47920": 2,
+   "47930": 2,
+   "47940": 2,
+   "48120": 2,
+   "48170": 2,
+   "48220": 2,
+   "48240": 2,
+   "48250": 2,
+   "48270": 1,
+   "48310": 2,
+   "48330": 2,
+   "48720": 2,
+   "48730": 2,
+   "48740": 2,
+   "48820": 2,
+   "48840": 2,
+   "48850": 2,
+   "48860": 2,
+   "48870": 2,
+   "48880": 2,
+   "48890": 2,
+   "50110": 2,
+   "50130": 2,
+   "51110": 2,
+   "51130": 2,
+   "51150": 0,
+   "51170": 2,
+   "51190": 0,
+   "51210": 2,
+   "51230": 2,
+   "51720": 1,
+   "51730": 2,
+   "51750": 2,
+   "51760": 2,
+   "51770": 2,
+   "51780": 2,
+   "51790": 2,
+   "51800": 2,
+   "51810": 2,
+   "51820": 2,
+   "51830": 2,
+   "52110": 2,
+   "52130": 1,
+   "52140": 1,
+   "52180": 2,
+   "52190": 2,
+   "52210": 2,
+   "52710": 2,
+   "52720": 2,
+   "52730": 2,
+   "52740": 2,
+   "52750": 2,
+   "52770": 2,
+   "52790": 1,
+   "52800": 2
+  }
+ }
+}
