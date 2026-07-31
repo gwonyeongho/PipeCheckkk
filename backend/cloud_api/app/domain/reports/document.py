@@ -11,10 +11,9 @@ A4 그대로 나오도록 인쇄 우선 CSS를 쓴다. PDF에 한글이 빈 사�
 from __future__ import annotations
 
 import math
-import mimetypes
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 from markupsafe import Markup
@@ -147,8 +146,47 @@ def build_rows(
     return rows
 
 
-def render_report_document(report: dict[str, Any], defects: list[dict[str, Any]]) -> str:
+def resolve_media_file(web_path: object) -> Path | None:
+    """`/media/...` 웹 경로를 실제 디스크 경로로 바꾼다. 못 찾으면 None.
+
+    media_root 밖을 가리키는 경로(`..`, 퍼센트 인코딩된 `%2e%2e` 포함)는 거부한다.
+    """
+    if not isinstance(web_path, str) or not web_path:
+        return None
+
+    # 절대 URL로 올 수도 있으니 스킴을 떼고 경로만 본다.
+    path = unquote(urlsplit(web_path).path if "://" in web_path else web_path)
+    if not path.startswith("/media/"):
+        return None
+
+    media_root = Path(get_settings().media_root).resolve()
+    candidate = (media_root / path[len("/media/") :]).resolve()
+    if not candidate.is_relative_to(media_root) or not candidate.is_file():
+        return None
+    return candidate
+
+
+def render_report_document(
+    report: dict[str, Any],
+    defects: list[dict[str, Any]],
+    *,
+    local_media: bool = False,
+) -> str:
+    """양식 HTML을 만든다.
+
+    `local_media=True`(PDF 렌더용)면 사진 경로를 실제 파일의 `file://` URL로 바꾼다.
+    WeasyPrint는 `file:` URL을 만나면 url_fetcher가 준 데이터를 버리고 URL에서 딴
+    경로로 나중에 다시 읽는다(`urls.py`의 `Response.path` → `LazyLocalImage`).
+    그래서 fetcher로 가로채는 방식은 통하지 않고, URL 자체가 실제 경로여야 한다.
+    """
     rows = build_rows(report.get("observations") or [], defects)
+    if local_media:
+        for row in rows:
+            resolved = resolve_media_file(row["image_path"])
+            # 못 찾으면 None으로 둬야 템플릿이 「결함 사진 없음」을 낸다.
+            # 웹 경로를 그대로 남기면 빈 사각형에 alt 텍스트만 찍혀 오해를 부른다.
+            row["image_path"] = resolved.as_uri() if resolved else None
+
     photo_pages = max(1, math.ceil(len(rows) / DEFECTS_PER_PAGE))
 
     # 총주행거리가 연장에 못 미친 구간이 있을 때만 미주행 표를 낸다.
@@ -167,31 +205,18 @@ def render_report_document(report: dict[str, Any], defects: list[dict[str, Any]]
     )
 
 
-def _media_url_fetcher(url: str) -> dict[str, Any]:
-    """결함 사진을 디스크에서 직접 읽는다.
+def _offline_url_fetcher(url: str) -> dict[str, Any]:
+    """네트워크 접근을 막는다. 로컬 파일만 허용한다.
 
-    HTTP로 가져오면 안 된다. uvicorn 워커가 1개라 요청 처리 중에 자기 서버로 동기
-    요청을 보내면 그 요청을 받아줄 워커가 없어 교착에 빠진다. `/media/...`는
-    같은 컨테이너의 media 볼륨이므로 파일로 읽는다.
+    HTTP로 무언가를 가져오면 안 된다. uvicorn 워커가 1개라 요청 처리 중에 자기
+    서버로 동기 요청을 보내면 그 요청을 받아줄 워커가 없어 교착에 빠진다. 사진은
+    `render_report_document(local_media=True)`가 이미 실제 파일 경로로 바꿔 놓으므로
+    여기서 원격 자원을 받아올 일은 없다.
     """
     from weasyprint.urls import default_url_fetcher
 
-    path = url
-    if path.startswith(("http://", "https://")):
-        path = urlsplit(path).path
-
-    if path.startswith("/media/"):
-        media_root = Path(get_settings().media_root)
-        candidate = (media_root / path[len("/media/") :]).resolve()
-        # media_root 밖을 가리키는 경로는 거부한다.
-        if candidate.is_relative_to(media_root.resolve()) and candidate.is_file():
-            return {
-                "file_obj": candidate.open("rb"),
-                "mime_type": mimetypes.guess_type(candidate.name)[0] or "image/jpeg",
-            }
-        raise FileNotFoundError(f"snapshot not found on disk: {url}")
-
-    # 폰트나 다른 자원은 기본 처리(현재 템플릿은 외부 자원을 쓰지 않는다).
+    if urlsplit(url).scheme in ("http", "https"):
+        raise ValueError(f"보고서 렌더 중 원격 자원 요청은 허용되지 않습니다: {url}")
     return default_url_fetcher(url)
 
 
@@ -202,9 +227,9 @@ def render_report_pdf(report: dict[str, Any], defects: list[dict[str, Any]]) -> 
     """
     from weasyprint import HTML
 
-    html = render_report_document(report, defects)
+    html = render_report_document(report, defects, local_media=True)
     return HTML(
         string=html,
-        base_url="/",
-        url_fetcher=_media_url_fetcher,
+        base_url=Path(get_settings().media_root).resolve().as_uri() + "/",
+        url_fetcher=_offline_url_fetcher,
     ).write_pdf()
