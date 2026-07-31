@@ -1,0 +1,75 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+
+RAW = ROOT / "raw"
+DATA = ROOT / "data"
+
+# 시각화 산출물. analysis/ 를 돌리면 여기에 PNG 가 쌓입니다.
+# PNG 는 git 델타가 안 먹어 재생성마다 전체 사본이 히스토리에 남습니다(1회 약
+# 700 KB). 그래도 커밋합니다 — 분석 결과를 저장소에서 바로 볼 수 있어야 하고,
+# 자주 바뀌는 파일이 아닙니다. 재생성이 잦아지면 .gitignore 로 옮기세요.
+CHARTS = ROOT / "charts"
+
+# ---- 원본 (raw/). 포털 파일명을 그대로 유지해야 출처를 추적할 수 있습니다.
+# `_20241231` 같은 데이터 기준일이 파일명에만 들어 있습니다.
+SEWER_CSV = RAW / "한국환경공단_하수관로시설별설치현황_20241231.csv"
+FACILITIES_CSV = RAW / "한국환경공단_공공하수처리시설 현황_20241231.csv"
+SEWER_STATS_XLSX = RAW / "2024 하수도통계(최종).xlsx"
+API_GUIDE_PDF = RAW / "지하안전정보_OPEN_API_활용가이드_v1.4.pdf"
+
+# ---- 산출물 파일명.
+# 전체 경로가 아니라 파일명을 상수로 둡니다. 파이프라인·분석이 `--data` 로
+# 디렉터리를 바꿀 수 있어야 하는데 전체 경로 상수로는 그것을 표현할 수 없어,
+# 각 모듈이 같은 파일명을 다시 적고 있었습니다(한 이름이 최대 3곳에 중복).
+# 이름을 바꿀 때 한 곳만 고치면 되도록 여기로 모았습니다.
+
+# 마스터 — boundary/build_boundaries.py 가 생성 (빌드 타임, 1회)
+DISTRICTS_MASTER_FILE = "districts_master.json"              # 기초자치단체 229
+DISTRICTS_MASTER_SGG_FILE = "districts_master_sgg.json"      # 시군구 252 (일반구 분리)
+ADMIN_DONGS_MASTER_FILE = "admin_dongs_master.json"          # 광주 읍면동 96
+
+# 경계 — 같은 빌드에서 생성. 프론트가 직접 읽습니다.
+MUNICIPALITY_BOUNDARIES_FILE = "municipality_boundaries.geojson"
+SGG_BOUNDARIES_FILE = "sgg_boundaries.geojson"
+GWANGJU_DONGS_FILE = "gwangju_dongs.geojson"
+
+# 수집 결과 — collectors/ 가 생성
+SEWER_BY_SGG_FILE = "sewer_by_sgg.json"
+PIPE_AGE_BY_SGG_FILE = "pipe_age_by_sgg.json"
+FACILITY_AGE_BY_SGG_FILE = "facility_age_by_sgg.json"
+SUBSIDENCE_BY_SGG_FILE = "subsidence_by_sgg.json"
+SUBSIDENCE_CACHE_FILE = "subsidence_detail_cache.json"       # N+1 상세 조회 캐시
+
+# 산정·분석 결과
+PRIORITY_SCORES_FILE = "priority_scores.json"
+PRIORITY_BY_SIDO_FILE = "priority_by_sido.json"
+DATA_PROFILE_FILE = "data_profile.json"                      # explore.py
+
+# 기준값 — 사람이 정해 커밋한 값. 파이프라인이 대조에만 씁니다.
+WEIGHTS_PREREGISTERED_FILE = "weights_preregistered.json"
+RAW_CHECKSUMS_FILE = "raw_checksums.json"
+
+# ---- 기본 디렉터리 기준 전체 경로. `--data` 를 받지 않는 곳에서 씁니다.
+DISTRICTS_MASTER = DATA / DISTRICTS_MASTER_FILE
+DISTRICTS_MASTER_SGG = DATA / DISTRICTS_MASTER_SGG_FILE
+ADMIN_DONGS_MASTER = DATA / ADMIN_DONGS_MASTER_FILE
+
+MUNICIPALITY_BOUNDARIES = DATA / MUNICIPALITY_BOUNDARIES_FILE
+SGG_BOUNDARIES = DATA / SGG_BOUNDARIES_FILE
+GWANGJU_DONGS = DATA / GWANGJU_DONGS_FILE
+
+SEWER_BY_SGG = DATA / SEWER_BY_SGG_FILE
+PIPE_AGE_BY_SGG = DATA / PIPE_AGE_BY_SGG_FILE
+FACILITY_AGE_BY_SGG = DATA / FACILITY_AGE_BY_SGG_FILE
+SUBSIDENCE_BY_SGG = DATA / SUBSIDENCE_BY_SGG_FILE
+SUBSIDENCE_CACHE = DATA / SUBSIDENCE_CACHE_FILE
+
+PRIORITY_SCORES = DATA / PRIORITY_SCORES_FILE
+PRIORITY_BY_SIDO = DATA / PRIORITY_BY_SIDO_FILE
+DATA_PROFILE = DATA / DATA_PROFILE_FILE
+
+WEIGHTS_PREREGISTERED = DATA / WEIGHTS_PREREGISTERED_FILE
+RAW_CHECKSUMS = DATA / RAW_CHECKSUMS_FILE

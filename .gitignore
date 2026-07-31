@@ -33,6 +33,9 @@ htmlcov/
 *.log
 camera-test.jpg
 
+# 하수관로 공공데이터
+backend/priority_engine/raw/
+
 # Claude Code (AI 어시스턴트 로컬 설정 — 프로젝트와 무관)
 .claude/
 CLAUDE.local.md
