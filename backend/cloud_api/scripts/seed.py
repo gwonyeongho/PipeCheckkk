@@ -1,6 +1,5 @@
 import asyncio
-import os
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from pymongo import AsyncMongoClient
 
@@ -34,11 +33,22 @@ async def seed() -> None:
     await database.robots.insert_many(robots)
     await database.operators.insert_many(operators)
 
+    # 시연 관로 실측값: PVC관 375mm, 길이 2m. 결함 위치도 이 구간 안에 있어야 한다.
+    started_at = datetime.now(timezone.utc)
+    ended_at = started_at + timedelta(minutes=3, seconds=20)
+
     session_id = await get_next_sequence(database=database, sequence_name="sessions")
     defect_id = await get_next_sequence(database=database, sequence_name="defects")
     drive_log_id = await get_next_sequence(database=database, sequence_name="drive_logs")
     report_id = await get_next_sequence(database=database, sequence_name="reports")
     reconstruction_id = await get_next_sequence(database=database, sequence_name="reconstructions")
+
+    # 표시용 발번도 실제 카운터를 소비해야 API가 만드는 다음 보고서와 번호가 겹치지 않는다.
+    report_day = started_at.strftime("%Y%m%d")
+    report_seq = await get_next_sequence(
+        database=database, sequence_name=f"reports:{report_day}"
+    )
+    report_no = f"R-{report_day}-{report_seq:03d}"
 
     session_document = {
         "id": session_id,
@@ -47,10 +57,23 @@ async def seed() -> None:
         "robot_id": 1,
         "approved_by": 1,
         "mode": "AUTO",
-        "status": "RUNNING",
-        "started_at": datetime.now(timezone.utc),
-        "ended_at": None,
+        "status": "COMPLETED",
+        "started_at": started_at,
+        "ended_at": ended_at,
         "defect_summary": {"total": 1, "critical": 1, "warning": 0, "normal": 0},
+        "pipe": {
+            "pipe_no": "3021547",
+            "pipe_category": "관로",
+            "pipe_type": "PVC관(VG1)",
+            "diameter_mm": 375,
+            "drainage_type": "오수",
+            "pipe_length_m": 2.0,
+        },
+        "survey": {
+            "survey_location": "OO시 OO구 OO동 시연 구간",
+            "total_distance_m": 2.0,
+            "undriven_distance_m": 0.0,
+        },
     }
     await database.sessions.insert_one(session_document)
 
@@ -62,12 +85,12 @@ async def seed() -> None:
             "severity": "CRITICAL",
             "confidence": 0.94,
             "blockage_ratio": 0.72,
-            "approx_position_m": 25.8,
+            "approx_position_m": 1.2,
             "snapshot_path": "/media/defects/blockage-01.jpg",
             "repair_status": "BEFORE",
             "action_type": "HIGH_PRESSURE_CLEANING",
             "review_status": "PENDING",
-            "detected_at": datetime.now(timezone.utc),
+            "detected_at": started_at,
         }
     )
 
@@ -88,14 +111,25 @@ async def seed() -> None:
     await database.reports.insert_one(
         {
             "id": report_id,
+            "report_no": report_no,
             "session_id": session_id,
             "region": "점검 구역 101",
+            "survey_location": "OO시 OO구 OO동 시연 구간",
+            "survey_purpose": "노후 하수관로 점검",
             "robot_name": "ROBO-01",
             "robot_model": "Explorer-V2",
             "operator_name": "김철수",
             "operator_role": "OPERATOR",
-            "inspection_date": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
-            "duration": "00:45:00",
+            "inspection_date": started_at.strftime("%Y-%m-%d"),
+            "duration": "00:03:20",
+            "pipe_no": "3021547",
+            "pipe_category": "관로",
+            "pipe_type": "PVC관(VG1)",
+            "diameter_mm": 375,
+            "drainage_type": "오수",
+            "pipe_length_m": 2.0,
+            "total_distance_m": 2.0,
+            "undriven_distance_m": 0.0,
             "total_defect_count": 1,
             "critical_defect_count": 1,
             "summary": "막힘 1건",

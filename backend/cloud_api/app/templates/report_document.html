@@ -1,0 +1,470 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>하수관로 현황 조사 보고서 {{ report.report_no }}</title>
+<style>
+  /* 인쇄 우선. 브라우저 인쇄(Ctrl+P)로 A4 그대로 나온다. */
+  @page { size: A4 portrait; margin: 20mm; }
+
+  :root {
+    --ink: #1a1a1c;
+    --ink-soft: #55585f;
+    --rule: #9aa0a8;
+    --label: #eef0f3;
+    --accent: #0f458f;
+
+    /* 심각도 색. 노란색 계열은 흰 바탕과 인쇄에서 읽히도록 어두운 앰버를 쓴다
+       (순수 노랑은 대비가 3:1 미만이라 본문 글씨로 못 쓴다). 경미는 본문색 유지. */
+    --sev-critical: #ba1a1a;
+    --sev-warning: #8f6200;
+    --sev-normal: var(--ink);
+
+    --sans: "Malgun Gothic", "Apple SD Gothic Neo", "Noto Sans KR", "Nanum Gothic",
+      "NanumGothic", sans-serif;
+  }
+
+  * { box-sizing: border-box; }
+
+  body {
+    background: #f4f5f7;
+    color: var(--ink);
+    font-family: var(--sans);
+    font-size: 10.5pt;
+    line-height: 1.55;
+    margin: 0;
+    padding: 16px;
+  }
+
+  /* 화면에서도 A4 전체(210mm)를 그리고 안쪽 20mm를 여백으로 둔다.
+     그래야 본문 폭이 인쇄영역 170mm와 정확히 같아진다. */
+  .page {
+    background: #fff;
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.12);
+    display: flex;
+    flex-direction: column;
+    margin: 0 auto 16px;
+    max-width: 100%;
+    min-height: 297mm;
+    padding: 20mm;
+    width: 210mm;
+  }
+
+  .page-main { flex: 1 1 auto; }
+
+  .page-foot {
+    color: var(--ink-soft);
+    font-size: 9pt;
+    padding-top: 6mm;
+    text-align: center;
+  }
+
+  h1 {
+    font-size: 17pt;
+    font-weight: 800;
+    letter-spacing: 0.08em;
+    margin: 0 0 6mm;
+    text-align: center;
+  }
+
+  .doc-no { font-size: 9pt; margin: 0 0 2mm; text-align: right; }
+
+  h2 {
+    border-bottom: 1.5px solid var(--ink);
+    font-size: 11pt;
+    font-weight: 700;
+    margin: 7mm 0 3mm;
+    padding-bottom: 1.5mm;
+  }
+
+  table {
+    border-collapse: collapse;
+    table-layout: fixed;
+    width: 100%;
+  }
+
+  th, td {
+    border: 0.7px solid var(--rule);
+    padding: 1.6mm 2mm;
+    text-align: center;
+    vertical-align: middle;
+    word-break: keep-all;
+  }
+
+  th { background: var(--label); font-size: 9.5pt; font-weight: 600; }
+  td { font-size: 10pt; }
+  td.num { font-variant-numeric: tabular-nums; }
+  td.text { text-align: left; }
+  td.empty { color: #9aa0a8; }
+  td.grade { font-size: 11pt; font-weight: 700; }
+
+  .spacer { height: 2.5mm; }
+
+  p.assessment {
+    margin: 0 0 3mm;
+    text-align: justify;
+  }
+
+  ol.recs { margin: 0; padding-left: 6mm; }
+  ol.recs li { margin-bottom: 1mm; }
+
+  .stat-row {
+    display: flex;
+    gap: 6mm;
+    margin-bottom: 3mm;
+  }
+
+  .stat {
+    border: 0.7px solid var(--rule);
+    flex: 1;
+    padding: 2mm 3mm;
+  }
+
+  .stat .k { color: var(--ink-soft); display: block; font-size: 8.5pt; }
+
+  .stat .v {
+    display: block;
+    font-size: 13pt;
+    font-variant-numeric: tabular-nums;
+    font-weight: 700;
+  }
+
+  /* 결함 사진 4행 2열 — 사진 67.3 × 50.5mm */
+  .defect-rows { display: flex; flex-direction: column; gap: 5mm; }
+
+  .defect-row {
+    break-inside: avoid;
+    display: grid;
+    gap: 4mm;
+    grid-template-columns: 67.3mm 1fr;
+    page-break-inside: avoid;
+  }
+
+  .shot { display: flex; flex-direction: column; gap: 1.2mm; margin: 0; }
+
+  .shot img {
+    background: #111;
+    border: 0.7px solid var(--rule);
+    display: block;
+    height: 50.5mm;
+    object-fit: cover;
+    width: 67.3mm;
+  }
+
+  .shot .no-image {
+    align-items: center;
+    background: #f0f1f3;
+    border: 0.7px dashed var(--rule);
+    color: var(--ink-soft);
+    display: flex;
+    font-size: 9pt;
+    height: 50.5mm;
+    justify-content: center;
+    width: 67.3mm;
+  }
+
+  .shot figcaption { font-size: 8.5pt; text-align: center; }
+
+  /* 심각도 색은 캡션·소견 어디서든 같게 적용된다. */
+  .sev-critical { color: var(--sev-critical); font-weight: 700; }
+  .sev-warning { color: var(--sev-warning); font-weight: 700; }
+  .sev-normal { color: var(--sev-normal); }
+
+  .reading {
+    border: 0.7px solid var(--rule);
+    display: flex;
+    flex-direction: column;
+    gap: 1.8mm;
+    min-width: 0;
+    padding: 2.5mm 3mm;
+  }
+
+  .reading-head {
+    align-items: baseline;
+    border-bottom: 0.7px solid var(--rule);
+    display: flex;
+    gap: 3mm;
+    padding-bottom: 1.2mm;
+  }
+
+  .reading-head .pos {
+    font-size: 12pt;
+    font-variant-numeric: tabular-nums;
+    font-weight: 800;
+  }
+
+  .reading-head .kind { font-size: 10pt; font-weight: 700; }
+
+  .reading-head .src {
+    font-size: 7.5pt;
+    font-weight: 700;
+    margin-left: auto;
+    padding: 0.3mm 1.5mm;
+  }
+
+  .src-vision { background: #e6edf7; color: var(--accent); }
+  .src-metadata { background: #f7eee9; color: #9a3412; }
+
+  .reading-facts {
+    display: flex;
+    flex-wrap: wrap;
+    font-size: 8.5pt;
+    gap: 0.5mm 5mm;
+  }
+
+  .reading-facts b { font-size: 9.5pt; font-variant-numeric: tabular-nums; }
+  .reading-body { font-size: 9.5pt; line-height: 1.6; margin: 0; }
+
+  .fail {
+    border-top: 0.7px dashed var(--rule);
+    color: #9a3412;
+    font-size: 8pt;
+    margin: 0;
+    padding-top: 1.2mm;
+  }
+
+  .note {
+    border: 0.7px dashed var(--rule);
+    color: var(--ink-soft);
+    font-size: 9pt;
+    margin: 3mm 0 0;
+    padding: 2.5mm 3mm;
+  }
+
+  /* 좁은 화면에서는 210mm가 넘치므로 1열로 접는다. 인쇄에는 영향이 없다. */
+  @media screen and (max-width: 860px) {
+    .page { padding: 8mm; width: 100%; }
+    .defect-row { grid-template-columns: 1fr; }
+
+    .shot img, .shot .no-image {
+      aspect-ratio: 4 / 3;
+      height: auto;
+      width: 100%;
+    }
+
+    .stat-row { flex-wrap: wrap; }
+  }
+
+  @media print {
+    body { background: #fff; padding: 0; }
+
+    /* @page 여백이 이미 20mm를 주므로 페이지 자체 패딩은 없앤다. */
+    .page {
+      box-shadow: none;
+      margin: 0;
+      min-height: auto;
+      padding: 0;
+      page-break-after: always;
+      width: auto;
+    }
+
+    .page:last-child { page-break-after: auto; }
+  }
+</style>
+</head>
+<body>
+
+{#- 1면: 조사 개요와 관로 제원 -#}
+<section class="page">
+  <div class="page-main">
+    <p class="doc-no">({{ page_no }}/{{ page_total }})</p>
+    <h1>하수관로 현황 조사 보고서</h1>
+
+    <table>
+      <colgroup>
+        <col style="width:16%" /><col style="width:34%" />
+        <col style="width:16%" /><col style="width:34%" />
+      </colgroup>
+      <tbody>
+        <tr>
+          <th scope="row">보고서번호</th>
+          <td class="num">{{ report.report_no }}</td>
+          <th scope="row">조사일자</th>
+          <td class="num">{{ report.inspection_date }}</td>
+        </tr>
+        <tr>
+          <th scope="row">처리구역</th>
+          <td class="text">{{ report.region }}</td>
+          <th scope="row">조사자</th>
+          <td>{{ report.operator_name }} ({{ report.operator_role }})</td>
+        </tr>
+        <tr>
+          <th scope="row">조사위치</th>
+          <td class="text">
+            {%- if report.survey_location %}{{ report.survey_location }}
+            {%- else %}<span class="empty">미입력</span>{% endif -%}
+          </td>
+          <th scope="row">조사목적</th>
+          <td>{{ report.survey_purpose }}</td>
+        </tr>
+        <tr>
+          <th scope="row">점검 로봇</th>
+          <td class="text">{{ report.robot_name }} ({{ report.robot_model }})</td>
+          <th scope="row">주행 시간</th>
+          <td class="num">{{ report.duration }}</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <div class="spacer"></div>
+
+    <table>
+      <colgroup>
+        <col style="width:15%" /><col style="width:9%" /><col style="width:16%" />
+        <col style="width:11%" /><col style="width:12%" /><col style="width:12%" />
+        <col style="width:12.5%" /><col style="width:12.5%" />
+      </colgroup>
+      <thead>
+        <tr>
+          <th>관로번호</th><th>구분</th><th>관종</th><th>규격</th>
+          <th>배수방식</th><th>연장</th><th>총주행거리</th><th>미주행거리</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          {{ cell(report.pipe_no) }}
+          {{ cell(report.pipe_category) }}
+          {{ cell(report.pipe_type) }}
+          {{ cell(report.diameter_mm) }}
+          {{ cell(report.drainage_type) }}
+          {{ cell(report.pipe_length_m, "m") }}
+          {{ cell(report.total_distance_m, "m") }}
+          {{ cell(report.undriven_distance_m, "m") }}
+        </tr>
+      </tbody>
+    </table>
+
+    <div class="spacer"></div>
+
+    <table>
+      <colgroup>
+        <col style="width:30%" /><col style="width:20%" />
+        <col style="width:30%" /><col style="width:20%" />
+      </colgroup>
+      <tbody>
+        <tr>
+          <th scope="row">하수관로(암거) 구조적 상태등급</th>
+          <td class="grade num">
+            {%- if report.structural_grade is not none %}{{ report.structural_grade }}
+            {%- else %}<span class="empty">미산정</span>{% endif -%}
+          </td>
+          <th scope="row">하수관로(암거) 운영적 상태등급</th>
+          <td class="grade num">
+            {%- if report.operational_grade is not none %}{{ report.operational_grade }}
+            {%- else %}<span class="empty">미산정</span>{% endif -%}
+          </td>
+        </tr>
+      </tbody>
+    </table>
+
+    {%- if show_undriven %}
+    <h2>미주행 구간</h2>
+    <table>
+      <colgroup>
+        <col style="width:16%" /><col style="width:14%" />
+        <col style="width:22%" /><col style="width:48%" />
+      </colgroup>
+      <thead>
+        <tr><th>미주행방향</th><th>발생지점</th><th>미주행사유</th><th>설명 및 비고</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <th scope="row">상류→하류</th>
+          <td class="num">{{ report.total_distance_m }}m</td>
+          <td><span class="empty">미입력</span></td>
+          <td class="text"><span class="empty">미입력</span></td>
+        </tr>
+      </tbody>
+    </table>
+    {%- endif %}
+
+    <h2>조사 결과 요약</h2>
+
+    <div class="stat-row">
+      <div class="stat"><span class="k">확인 결함</span><span class="v">{{ report.total_defect_count }}건</span></div>
+      <div class="stat">
+        <span class="k">심각 등급</span>
+        <span class="v{% if report.critical_defect_count %} sev-critical{% endif %}">{{ report.critical_defect_count }}건</span>
+      </div>
+      <div class="stat"><span class="k">사진 판독</span><span class="v">{{ vision_count }}건</span></div>
+    </div>
+
+    {%- if report.assessment %}
+    <p class="assessment">{{ report.assessment }}</p>
+    {%- else %}
+    <p class="note">종합 평가가 아직 생성되지 않았습니다. <code>llm_report</code> 요약을 실행한 뒤 다시 출력하십시오.</p>
+    {%- endif %}
+
+    {%- if report.recommendations %}
+    <h2>조치 권고</h2>
+    <ol class="recs">
+      {%- for item in report.recommendations %}
+      <li>{{ item }}</li>
+      {%- endfor %}
+    </ol>
+    {%- endif %}
+  </div>
+  <div class="page-foot">- {{ page_no }} -</div>
+</section>
+
+{#- 2면 이후: 결함 사진과 판독 소견 (한 면 4건) -#}
+{%- for group in rows | batch(defects_per_page) %}
+<section class="page">
+  <div class="page-main">
+    <p class="doc-no">({{ page_no + loop.index }}/{{ page_total }})</p>
+    <h2>결함 사진 및 판독 소견{% if page_total > 2 %} ({{ loop.index }}/{{ page_total - 1 }}){% endif %}</h2>
+
+    <div class="defect-rows">
+      {%- for row in group %}
+      <div class="defect-row">
+        <figure class="shot">
+          {%- if row.image_path %}
+          <img src="{{ row.image_path }}" alt="{{ row.position_label }} {{ row.type_label }}" />
+          {%- else %}
+          <div class="no-image">결함 사진 없음</div>
+          {%- endif %}
+          <figcaption>
+            (상태){{ row.type_label }}
+            <span class="sev-{{ row.severity_class }}">({{ row.severity_label }})</span>
+            [{{ row.position_label }}]
+          </figcaption>
+        </figure>
+
+        <div class="reading">
+          <div class="reading-head">
+            <span class="pos">{{ row.position_label }}</span>
+            <span class="kind">{{ row.type_label }}</span>
+            <span class="src src-{{ row.source }}">{{ row.source }}</span>
+          </div>
+          <div class="reading-facts">
+            <span>심각도 <b class="sev-{{ row.severity_class }}">{{ row.severity_label }}</b></span>
+            {%- if row.confidence_label %}<span>신뢰도 <b>{{ row.confidence_label }}</b></span>{% endif %}
+            {%- if row.blockage_label %}<span>폐색률 <b>{{ row.blockage_label }}</b></span>{% endif %}
+          </div>
+          <p class="reading-body">{{ row.description }}</p>
+          {%- if row.failure_code %}
+          <p class="fail">{{ row.failure_code }}</p>
+          {%- endif %}
+        </div>
+      </div>
+      {%- endfor %}
+    </div>
+  </div>
+  <div class="page-foot">- {{ page_no + loop.index }} -</div>
+</section>
+{%- endfor %}
+
+{%- if not rows %}
+<section class="page">
+  <div class="page-main">
+    <p class="doc-no">({{ page_no + 1 }}/{{ page_total }})</p>
+    <h2>결함 사진 및 판독 소견</h2>
+    <p class="note">이번 조사에서 확인된 결함이 없습니다.</p>
+  </div>
+  <div class="page-foot">- {{ page_no + 1 }} -</div>
+</section>
+{%- endif %}
+
+</body>
+</html>
