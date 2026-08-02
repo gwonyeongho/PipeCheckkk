@@ -51,6 +51,8 @@ CLAUDE.local.md
 *.gguf
 ai/models/*/weights/
 ai/models/*/weights
+ai/AIAgent/models/*/weights/
+ai/AIAgent/models/*/weights
 frontend/find_images/manual_capture_*
 
 # AI 모듈 로컬 데이터 / 대용량 학습 산출물
