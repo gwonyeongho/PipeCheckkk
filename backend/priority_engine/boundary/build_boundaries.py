@@ -16,8 +16,6 @@ import paths  # noqa: E402
 # 반올림 후 정확히 일치해야 하며, 그래야 내부 경계가 상쇄됩니다.
 QUANTIZE = 7
 
-GWANGJU_SIDO_CODE = "29"
-
 # 광역시가 아닌 시도 = 일반구를 가질 수 있는 도. 이 목록의 시도에서
 # 이름이 '구'로 끝나는 시군구는 자치구가 아니라 일반구(행정구)입니다.
 METROPOLITAN_SIDO_CODES = {"11", "26", "27", "28", "29", "30", "31"}
@@ -383,7 +381,7 @@ def build(source: Path, out_dir: Path, tolerance: float, dong_tolerance: float) 
     by_municipality: dict[str, list] = defaultdict(list)
     sgg_meta: dict[str, dict] = {}
     muni_meta: dict[str, dict] = {}
-    gwangju_dongs: list[dict] = []
+    all_dongs: list[dict] = []
 
     for feature in features:
         properties = feature["properties"]
@@ -419,8 +417,7 @@ def build(source: Path, out_dir: Path, tolerance: float, dong_tolerance: float) 
             },
         )
 
-        if sido_code == GWANGJU_SIDO_CODE:
-            gwangju_dongs.append(feature)
+        all_dongs.append(feature)
 
     general_count = sum(1 for row in sgg_meta.values() if row["is_general_district"])
     print(
@@ -428,7 +425,7 @@ def build(source: Path, out_dir: Path, tolerance: float, dong_tolerance: float) 
         f"기초자치단체(일반구 통합) {len(by_municipality)}개  "
         f"일반구 {general_count}개"
     )
-    print(f"  광주 읍면동 {len(gwangju_dongs)}개")
+    print(f"  읍면동 {len(all_dongs)}개 (전국)")
 
     out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -446,13 +443,21 @@ def build(source: Path, out_dir: Path, tolerance: float, dong_tolerance: float) 
 
     # ---- 광주 읍면동 마스터
     dong_master = []
-    for feature in gwangju_dongs:
+    for feature in all_dongs:
         properties = feature["properties"]
+        # 동의 sgg 는 252 단위(일반구 분리) 코드입니다. 점수·지도가 쓰는 단위는
+        # 기초자치단체 229 이므로 여기서 통합해 둡니다 — 안 하면 수원시(41110)의
+        # 동들이 장안구(41111) 밑에 있어 조회가 전부 빗나갑니다.
+        muni_code, muni_name = to_municipality(
+            properties["sgg"], properties["sgg"][:2], properties["sggnm"]
+        )
         dong_master.append(
             {
                 "adm_code": properties["adm_cd2"],
-                "sgg_code": properties["sgg"],
-                "sgg_name": properties["sggnm"],
+                "sgg_code": muni_code,
+                "sgg_name": muni_name,
+                "sgg_detail_code": properties["sgg"],
+                "sgg_detail_name": properties["sggnm"],
                 "adm_name": properties["adm_nm"],
             }
         )
@@ -482,10 +487,11 @@ def build(source: Path, out_dir: Path, tolerance: float, dong_tolerance: float) 
         "시군구(일반구 분리)",
     )
 
-    # ---- 광주 읍면동 경계 (dissolve 없이 단순화만)
-    print("광주 읍면동 경계 단순화 중...")
+    # ---- 읍면동 경계 (전국, dissolve 없이 단순화만).
+    #      점수 단위는 시군구이므로 동은 경계·이름만 필요합니다.
+    print("읍면동 경계 단순화 중 (전국)...")
     dong_features = []
-    for feature in gwangju_dongs:
+    for feature in all_dongs:
         properties = feature["properties"]
         polygons = []
         for raw_ring in iter_polygon_rings(feature["geometry"]):
@@ -494,13 +500,17 @@ def build(source: Path, out_dir: Path, tolerance: float, dong_tolerance: float) 
                 polygons.append([ring])
         polygons = simplify_polygons(polygons, dong_tolerance)
 
+        # 마스터와 같은 이유로 기초자치단체 코드로 통합합니다.
+        muni_code, muni_name = to_municipality(
+            properties["sgg"], properties["sgg"][:2], properties["sggnm"]
+        )
         dong_features.append(
             {
                 "type": "Feature",
                 "properties": {
                     "adm_code": properties["adm_cd2"],
-                    "sgg_code": properties["sgg"],
-                    "sgg_name": properties["sggnm"],
+                    "sgg_code": muni_code,
+                    "sgg_name": muni_name,
                     "adm_name": properties["adm_nm"],
                 },
                 "geometry": {
@@ -513,11 +523,11 @@ def build(source: Path, out_dir: Path, tolerance: float, dong_tolerance: float) 
     repair_invalid(dong_features)
 
     write_json(
-        out_dir / paths.GWANGJU_DONGS_FILE,
+        out_dir / paths.ADMIN_DONGS_GEOJSON_FILE,
         {"type": "FeatureCollection", "features": dong_features},
     )
-    size = (out_dir / paths.GWANGJU_DONGS_FILE).stat().st_size
-    print(f"  → gwangju_dongs.geojson ({len(dong_features)}개, {size:,} bytes)")
+    size = (out_dir / paths.ADMIN_DONGS_GEOJSON_FILE).stat().st_size
+    print(f"  → {paths.ADMIN_DONGS_GEOJSON_FILE} ({len(dong_features)}개, {size:,} bytes)")
 
 
 def write_json(path: Path, payload) -> None:

@@ -1,0 +1,8 @@
+# cloud_api 개발·검증 전용 의존성.
+#
+# 배포 이미지(requirements.txt)에 합치지 마세요. 기획서 Ⅴ.2 컴포넌트 분리 원칙에
+# 따라 상시 서빙 API 에는 검증용 의존성이 들어가지 않아야 합니다.
+#
+#   python3 scripts/verify_priority_api.py
+mongomock          # MongoDB 서버 없이 도메인 로직 검증
+httpx              # ASGI 로 실제 HTTP 요청을 흘려보냄

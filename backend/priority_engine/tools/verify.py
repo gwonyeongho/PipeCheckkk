@@ -12,6 +12,9 @@ ROOT = Path(__file__).resolve().parent.parent
 SUITES: list[tuple[str, str, list[str]]] = [
     ("scoring.grading", "scoring.grading", []),
     ("collectors.subsidence", "collectors.subsidence", []),
+    ("collectors.rainfall", "collectors.rainfall", []),
+    ("collectors.population", "collectors.population", []),
+    ("collectors.manhole", "collectors.manhole", []),
     ("scoring.risk", "scoring.risk", []),
     ("scoring.weighted", "scoring.weighted", []),
     ("scoring.supervised", "scoring.supervised", []),
@@ -24,6 +27,7 @@ SUITES: list[tuple[str, str, list[str]]] = [
     ("analysis.pca", "analysis.pca", []),
     ("analysis.cluster", "analysis.cluster", []),
     ("analysis.charts", "analysis.charts", []),
+    ("analysis.presentation", "analysis.presentation", []),
 ]
 
 # 표준 라이브러리 대조. 라이브러리가 없으면 스스로 건너뜁니다.

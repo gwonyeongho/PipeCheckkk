@@ -602,14 +602,16 @@ def _self_test() -> int:
         {
             "aged_ratio_25y": [1.0, None, None, 4.0],
             "concrete_ratio": [1.0, 2.0, 3.0, 4.0],
-            "sewer_subsidence_per_km": [None, None, None, None],
+            "subsidence_per_km": [None, None, None, None],
+            "population": [100, 200, 300, 400],
             "combined_sewer_ratio": [1.0, None, 3.0, 4.0],
             "unconnected_ratio": [0.0, 0.0, 0.0, 0.0],
+            "heavy_rain_zone_ratio": [0.1, 0.2, 0.3, 0.4],
             "large_diameter_ratio": [1.0, 2.0, 3.0, 4.0],
         }
     )
     report = missing_report(rows)
-    check("전부 결측 지표 검출", report.fully_missing == ["sewer_subsidence_per_km"],
+    check("전부 결측 지표 검출", report.fully_missing == ["subsidence_per_km"],
           str(report.fully_missing))
     check(
         "부분 결측 지표 검출",
@@ -625,7 +627,7 @@ def _self_test() -> int:
     )
     check(
         "전부 결측 지표는 MNAR 진단 대상 아님",
-        "sewer_subsidence_per_km" not in report.mnar,
+        "subsidence_per_km" not in report.mnar,
         str(list(report.mnar)),
     )
 
