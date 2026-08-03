@@ -1,4 +1,4 @@
-export type AppTab = 'realtime' | 'report';
+export type AppTab = 'realtime' | 'report' | 'priority';
 
 export type DefectSeverity = 'critical' | 'warning' | 'normal';
 

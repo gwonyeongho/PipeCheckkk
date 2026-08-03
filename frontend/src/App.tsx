@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import Header from './components/Header';
 import RealTimeMonitor from './components/RealTimeMonitor';
 import InspectionReport from './components/InspectionReport';
+import PriorityMap from './components/PriorityMap';
 import DetailModal from './components/DetailModal';
 import { AppTab, InspectionItem, ReportMeta } from './types';
 import { MOCK_INSPECTIONS, MOCK_REPORTS } from './data';
@@ -245,8 +246,11 @@ export default function App() {
             robots={robots}
           />
         </div>
+        <div className={activeTab === 'priority' ? 'flex-1 flex flex-col' : 'hidden'}>
+          <PriorityMap active={activeTab === 'priority'} />
+        </div>
         <div className={activeTab === 'report' ? 'flex-1 flex flex-col' : 'hidden'}>
-          <InspectionReport 
+          <InspectionReport
             reports={reports}
             inspections={inspections}
             onUpdateInspection={handleUpdateInspection}

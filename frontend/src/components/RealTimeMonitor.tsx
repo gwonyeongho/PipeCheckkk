@@ -1371,7 +1371,7 @@ export default function RealTimeMonitor({
                   <AlertTriangle className="w-3.5 h-3.5" /> 막힘 · 임무 종료
                 </span>
               )}
-              {missionTerminal && (status === '긴급 정지' || status === '오류') && (
+              {missionTerminal && (status === '긴급 정지' || status === '오류 종료') && (
                 <span className="inline-flex items-center gap-1 px-3 py-1 bg-red-50 text-red-700 font-bold text-xs rounded-md border border-red-200">
                   <AlertTriangle className="w-3.5 h-3.5" /> {status}
                 </span>
