@@ -68,10 +68,10 @@ def merge(data_dir: Path | None = None) -> tuple[list[dict], dict]:
     # 트리거용 최근 강수. collectors/rainfall.py 산출물 — 없으면 전부 결측.
     rainfall = load_json(data_dir / paths.RAINFALL_BY_SGG_FILE) or []
     # 집중강우 중점관리구역. 지하안전정보 중점관리대상(전국 5건)의 대체재로
-    # 2차 개정에서 도입했습니다 (WEIGHTS_PREREGISTERED.md 참조).
+    # 2차 개정에서 도입했습니다 (가중치 사전 등록 문서 참조).
     manholes = load_json(data_dir / paths.MANHOLE_BY_SGG_FILE) or []
     # 인구는 영향도 축(피해 규모)에 씁니다 — 관 굵기만으로는 피해를 입는
-    # 사람 수가 빠집니다 (WEIGHTS_PREREGISTERED.md 3차 개정).
+    # 사람 수가 빠집니다 (가중치 사전 등록 문서 3차 개정).
     population = load_json(data_dir / paths.POPULATION_BY_SGG_FILE) or []
 
     # 주력 지표. 없으면 노후도가 전부 결측이 되므로 run.py 가 경고합니다
