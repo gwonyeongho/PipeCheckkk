@@ -30,6 +30,19 @@ DEFAULT_TO_YEAR = 2025
 THROTTLE = 0.05
 
 
+def pick(record: dict, keys: tuple[str, ...]) -> str:
+    """후보 키를 순서대로 보고 처음 값이 있는 것을 돌려줍니다.
+
+    응답 표기가 가이드와 다르고(siDo/sido) 리스트와 상세도 다릅니다
+    (sagoReason/sagoDetail). 어느 쪽이 와도 읽히게 하려는 것입니다.
+    """
+    for key in keys:
+        value = record.get(key)
+        if value is not None and str(value).strip():
+            return str(value).strip()
+    return ""
+
+
 # ---------------------------------------------------------------- 원인 판정
 
 CAUSE_SEWER = "sewer"
@@ -289,9 +302,9 @@ def aggregate(
     buckets: dict[str, dict] = {}
 
     for record in records:
-        sido = (record.get("siDo") or "").strip()
-        sgg = (record.get("siGunGu") or "").strip()
-        cause = classify_cause(record.get("sagoDetail"))
+        sido = pick(record, spec.SIDO_KEYS)
+        sgg = pick(record, spec.SIGUNGU_KEYS)
+        cause = classify_cause(pick(record, spec.CAUSE_KEYS))
         counters[f"cause_{cause}"] += 1
 
         code = resolver.resolve(sido, sgg) if sido else None
@@ -455,7 +468,7 @@ def match_targets(
 
     matched: set[str] = set()
     for target in targets:
-        name = str(target.get("faciNm") or "")
+        name = pick(target, spec.FACILITY_NAME_KEYS)
         for full, code in by_name.items():
             sido, sgg = full.split()[0], full.split()[-1]
             if sido[:2] in name and sgg in name:
