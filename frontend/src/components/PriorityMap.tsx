@@ -1,6 +1,17 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import * as maplibregl from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
+
+// 프로덕션 번들에서는 maplibre 가 워커 경로를 import.meta.url 기반으로 런타임에
+// 조립해서 rollup 이 워커를 청크로 내보내지 못합니다. 그대로 두면
+// /assets/maplibre-gl-worker.mjs 가 404 가 되고, 워커가 없으니 GeoJSON 소스가 영영
+// 로드되지 않아 **배경지도만 뜨고 시군구 폴리곤이 하나도 그려지지 않습니다.**
+// vite.config.ts 의 maplibreWorkerAssets 플러그인이 워커와 shared 청크를
+// /maplibre/ 로 복사하므로 그 경로를 알려줍니다.
+// 개발 서버는 node_modules 원본을 그대로 서빙해 기본 경로가 맞으니 건드리지 않습니다.
+if (!import.meta.env.DEV) {
+  maplibregl.setWorkerUrl(`${import.meta.env.BASE_URL}maplibre/maplibre-gl-worker.mjs`);
+}
 import type { FeatureCollection } from 'geojson';
 import { ChevronRight, Map as MapIcon, RefreshCw } from 'lucide-react';
 import {
@@ -728,7 +739,7 @@ export default function PriorityMap({ active }: { active: boolean }) {
 
       {loadError && (
         <div className="mb-4 px-4 py-3 text-sm text-[#d03b3b] bg-[#fbe9e9] border border-[#f2c9c9] rounded-lg">
-          {loadError} — 로컬 백엔드(127.0.0.1:8100)와 MongoDB가 떠 있는지 확인하세요.
+          {loadError} — 로컬 백엔드(127.0.0.1:8001)와 MongoDB가 떠 있는지 확인하세요.
         </div>
       )}
 
