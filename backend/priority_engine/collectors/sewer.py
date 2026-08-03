@@ -232,7 +232,7 @@ def report(
         print(
             f"  {code} {row['full_name']:18s} "
             f"처리장 {row['plant_count']:2d}  "
-            f"연장 {pipe if pipe is None else format(pipe, ',.1f'):>12}  "
+            f"연장 {'N/A' if pipe is None else format(pipe, ',.1f'):>12}  "
             f"합류식 {'  N/A' if combined is None else format(combined, '.3f')}  "
             f"미연결 {'  N/A' if unconn is None else format(unconn, '.3f')}"
         )
@@ -301,5 +301,136 @@ def main() -> None:
     print(f"→ {args.out} ({len(payload)}개)")
 
 
+# ---------------------------------------------------------------- 자체 검증
+
+
+def _self_test() -> int:
+    import contextlib
+    import io
+
+    failures = 0
+
+    def check(label: str, condition: bool, detail: str = "") -> None:
+        nonlocal failures
+        if condition:
+            print(f"  [OK  ] {label}")
+        else:
+            failures += 1
+            print(f"  [FAIL] {label}  {detail}")
+
+    print("숫자 변환")
+    check("천단위 구분자·공백", to_number("1,234 567.5") == 1234567.5)
+    check("정수·실수 통과", to_number(3) == 3.0 and to_number(2.5) == 2.5)
+    check("None → None", to_number(None) is None)
+    check("빈 문자열 → None", to_number("") is None)
+    check("'-' → None", to_number("-") is None)
+    check("'해당없음' → None", to_number("해당없음") is None)
+    check("쓰레기 값 → None (예외로 죽지 않음)", to_number("점검중") is None)
+    check("0 은 0 (None 아님)", to_number("0") == 0.0)
+
+    print()
+    print("안전 나눗셈")
+    check("정상", safe_ratio(1.0, 4.0) == 0.25)
+    check("분자 None → None", safe_ratio(None, 4.0) is None)
+    check("분모 None → None", safe_ratio(1.0, None) is None)
+    check("분모 0 → None (0-나눗셈 없음)", safe_ratio(1.0, 0.0) is None)
+    check("분모 음수 → None", safe_ratio(1.0, -1.0) is None)
+
+    print()
+    print("시군구 집계")
+    from mapping.sgg_normalize import SggResolver
+
+    master_rows = [
+        {"sgg_code": "29110", "sido_name": "광주광역시", "sgg_name": "동구",
+         "full_name": "광주광역시 동구"},
+        {"sgg_code": "29140", "sido_name": "광주광역시", "sgg_name": "서구",
+         "full_name": "광주광역시 서구"},
+        {"sgg_code": "36110", "sido_name": "세종특별자치시", "sgg_name": "세종시",
+         "full_name": "세종특별자치시 세종시"},
+    ]
+    resolver = SggResolver.from_rows(master_rows)
+
+    rows = [
+        {  # 동구 처리장 1: 전 컬럼 정상
+            COL_SIDO: "광주광역시", COL_SGG: "동구", COL_PLANT: "동구1",
+            COL_CAPACITY: "100", COL_AREA_TOTAL: "10", COL_AREA_SEPARATE: "4",
+            COL_DRAIN_SEP_TOTAL: "200", COL_DRAIN_SEP_UNCONN: "50",
+            COL_PIPE_TOTAL: "1,000.5", COL_BRANCH_TOTAL: "300",
+            COL_BRANCH_COMBINED: "150",
+        },
+        {  # 동구 처리장 2: 일부 결측
+            COL_SIDO: "광주광역시", COL_SGG: "동구", COL_PLANT: "동구2",
+            COL_CAPACITY: "50", COL_AREA_TOTAL: "-", COL_AREA_SEPARATE: "",
+            COL_DRAIN_SEP_TOTAL: "", COL_DRAIN_SEP_UNCONN: "",
+            COL_PIPE_TOTAL: "500", COL_BRANCH_TOTAL: "100",
+            COL_BRANCH_COMBINED: "30",
+        },
+        {  # 서구: 관로·지선·배수 전부 결측
+            COL_SIDO: "광주광역시", COL_SGG: "서구", COL_PLANT: "서구1",
+            COL_CAPACITY: "70", COL_PIPE_TOTAL: "", COL_BRANCH_TOTAL: "-",
+        },
+        {  # 세종: `구군` 공란 (포털 명시 함정) — 단층제라 시도만으로 확정
+            COL_SIDO: "세종특별자치시", COL_SGG: "", COL_PLANT: "세종1",
+            COL_PIPE_TOTAL: "800",
+        },
+        {  # 미해결 지역
+            COL_SIDO: "없는도", COL_SGG: "없는시", COL_PLANT: "유령",
+            COL_PIPE_TOTAL: "999",
+        },
+    ]
+
+    aggregated, stats = aggregate_by_sgg(rows, resolver)
+
+    check("매칭 4 / 미해결 1", stats["resolved"] == 4 and stats["unresolved"] == 1,
+          str(stats))
+    check("`구군` 공란 1행 집계", stats["blank_sgg"] == 1, str(stats["blank_sgg"]))
+    check("시군구 3개 산출", len(aggregated) == 3, str(sorted(aggregated)))
+
+    donggu = aggregated["29110"]
+    check("처리장 수 합산", donggu["plant_count"] == 2, str(donggu["plant_count"]))
+    check("연장 합산 (쉼표 파싱 포함)", donggu["pipe_total_length"] == 1500.5,
+          str(donggu["pipe_total_length"]))
+    check("합류식 비율 = 지선합류식 합 / 지선합계 합",
+          donggu["combined_sewer_ratio"] == (150 + 30) / (300 + 100),
+          str(donggu["combined_sewer_ratio"]))
+    check("미연결 비율 = 50/200", donggu["unconnected_ratio"] == 0.25,
+          str(donggu["unconnected_ratio"]))
+    check("면적 분류식화율 = 4/10", donggu["separate_ratio"] == 0.4,
+          str(donggu["separate_ratio"]))
+
+    seogu = aggregated["29140"]
+    check("관로 결측은 None (0으로 뭉개지 않음)", seogu["pipe_total_length"] is None,
+          str(seogu["pipe_total_length"]))
+    check("지선 결측이면 합류식 비율 None", seogu["combined_sewer_ratio"] is None)
+    check("배수 결측이면 미연결 비율 None", seogu["unconnected_ratio"] is None)
+    check("면적 결측이면 분류식화율 None", seogu["separate_ratio"] is None)
+    check("세종은 시도 단독으로 매칭", aggregated["36110"]["pipe_total_length"] == 800.0)
+
+    print()
+    print("report(): 연장 결측 행에서도 죽지 않음 (f-string 포맷 회귀)")
+    # 서구(29xxx)는 pipe_total_length=None 이라 광주 표에 그대로 들어갑니다.
+    # 조건식 전체가 아니라 format() 결과에만 정렬 폭을 걸어야 합니다.
+    buffer = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(buffer):
+            report(aggregated, resolver, stats, set(resolver.names))
+        check("report() 정상 종료", True)
+    except (TypeError, ValueError) as error:
+        check("report() 정상 종료", False, f"{type(error).__name__}: {error}")
+    output = buffer.getvalue()
+    check("결측은 N/A 로 표기", "N/A" in output, output[-300:])
+    check("광주 표에 서구 포함", "서구" in output, "")
+
+    print()
+    if failures:
+        print(f"실패 {failures}건")
+    else:
+        print("전부 통과")
+    return 1 if failures else 0
+
+
 if __name__ == "__main__":
-    main()
+    if len(sys.argv) > 1:
+        main()
+    else:
+        raise SystemExit(_self_test())

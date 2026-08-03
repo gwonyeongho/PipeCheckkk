@@ -99,7 +99,7 @@ def _bare(ax) -> None:
 # ------------------------------------------------------------------ 차트 6종
 
 
-def chart_grades(plt, meta: dict, districts: list[dict], out: Path) -> Path:
+def chart_grades(plt, meta: dict, districts: list[dict], out: Path, data_dir=None) -> Path:
     """등급 분포. 순서 있는 5개 구간이라 가로 막대로 눕힙니다."""
     counts = {grade: 0 for grade in (5, 4, 3, 2, 1)}
     for row in districts:
@@ -152,7 +152,7 @@ def chart_grades(plt, meta: dict, districts: list[dict], out: Path) -> Path:
     return path
 
 
-def chart_contributions(plt, meta: dict, districts: list[dict], out: Path) -> Path:
+def chart_contributions(plt, meta: dict, districts: list[dict], out: Path, data_dir=None) -> Path:
     """상위 12개 구역의 위험도를 지표별로 쪼갠 누적 막대."""
     names = list(meta["occurrence_weights"])
     display = meta["display_names"]
@@ -216,11 +216,11 @@ def chart_contributions(plt, meta: dict, districts: list[dict], out: Path) -> Pa
     return path
 
 
-def chart_model_shift(plt, meta: dict, districts: list[dict], out: Path) -> Path:
+def chart_model_shift(plt, meta: dict, districts: list[dict], out: Path, data_dir=None) -> Path:
     """v1(단순 가중합) → v2(발생확률 × 영향도) 순위 이동."""
     from scoring.weighted import score_districts as score_v1
 
-    merged, _ = dataset.merge()
+    merged, _ = dataset.merge(data_dir)
     v1 = {item.sgg_code: item.rank for item in score_v1(merged)}
     v2 = {row["sgg_code"]: row["rank"] for row in districts}
     names = {row["sgg_code"]: row["full_name"] for row in districts}
@@ -305,11 +305,11 @@ def chart_model_shift(plt, meta: dict, districts: list[dict], out: Path) -> Path
     return path
 
 
-def chart_correlation(plt, meta: dict, districts: list[dict], out: Path) -> Path:
+def chart_correlation(plt, meta: dict, districts: list[dict], out: Path, data_dir=None) -> Path:
     """지표 간 상관 히트맵. 0을 기준으로 부호가 뒤집히므로 발산 팔레트."""
     from matplotlib.colors import LinearSegmentedColormap
 
-    merged, _ = dataset.merge()
+    merged, _ = dataset.merge(data_dir)
     names = list(meta["occurrence_weights"]) + list(meta["impact"]["features"])
     display = meta["display_names"]
     matrix, _counts = correlation_matrix(merged, names)
@@ -368,7 +368,7 @@ def chart_correlation(plt, meta: dict, districts: list[dict], out: Path) -> Path
     return path
 
 
-def chart_gwangju(plt, meta: dict, districts: list[dict], out: Path) -> Path:
+def chart_gwangju(plt, meta: dict, districts: list[dict], out: Path, data_dir=None) -> Path:
     """광주 5개 구. 우리 팀 시연 지역이라 따로 뽑습니다."""
     rows = sorted(
         (row for row in districts if row["sido_name"] == "광주광역시"),
@@ -422,7 +422,7 @@ def chart_gwangju(plt, meta: dict, districts: list[dict], out: Path) -> Path:
     return path
 
 
-def chart_quality(plt, meta: dict, districts: list[dict], out: Path) -> Path:
+def chart_quality(plt, meta: dict, districts: list[dict], out: Path, data_dir=None) -> Path:
     """지표별 자료 확보율. 약점을 감추지 않고 먼저 보여주는 카드입니다."""
     coverage = meta["coverage"]
     total = meta["district_count"]
@@ -489,11 +489,17 @@ CHARTS = (
 
 
 def render_all(
-    meta: dict, districts: list[dict], out_dir: Path
+    meta: dict,
+    districts: list[dict],
+    out_dir: Path,
+    data_dir: Path | None = None,
 ) -> list[Path]:
+    """data_dir 는 점수 산출물을 읽은 곳과 같아야 합니다. 예전에는 v1 비교·상관
+    차트가 항상 기본 디렉터리의 수집 데이터를 읽어, --data 로 다른 산출물을
+    지정하면 점수와 다른 데이터로 차트가 그려졌습니다."""
     plt = setup()
     out_dir.mkdir(parents=True, exist_ok=True)
-    return [chart(plt, meta, districts, out_dir) for chart in CHARTS]
+    return [chart(plt, meta, districts, out_dir, data_dir) for chart in CHARTS]
 
 
 def main() -> None:
@@ -508,11 +514,16 @@ def main() -> None:
     parser.add_argument("--data", type=Path, default=paths.DATA)
     args = parser.parse_args()
 
+    # 트리거가 "인자 하나라도 있으면"이라 --out 만 줘도 생성이 돌았습니다.
+    # 도움말대로 --build 를 명시해야 실행합니다.
+    if not args.build:
+        parser.error("차트 생성은 --build 를 명시해야 합니다 (인자 없이 실행 = 자체 검증)")
+
     meta, districts = load(args.data)
     print(f"배치 {meta['batch_id']} · 시군구 {len(districts)}개")
 
     try:
-        made = render_all(meta, districts, args.out)
+        made = render_all(meta, districts, args.out, args.data)
     except MatplotlibMissing as error:
         raise SystemExit(str(error)) from error
 

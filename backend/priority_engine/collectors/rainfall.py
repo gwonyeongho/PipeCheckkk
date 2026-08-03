@@ -94,10 +94,14 @@ def sum_rainfall(daily_rows: list[dict]) -> dict[str, dict]:
             continue
         slot = out.setdefault(stn, {"sum_mm": 0.0, "days": 0, "missing_days": 0})
         raw = str(row.get("sumRn", "")).strip()
-        if raw == "":
+        try:
+            value = float(raw)
+        except ValueError:
+            # 빈 문자열·쓰레기 값 모두 결측일입니다. float() 예외가 그대로
+            # 올라가면 값 하나 때문에 수집 전체가 죽습니다.
             slot["missing_days"] += 1
             continue
-        slot["sum_mm"] = round(slot["sum_mm"] + float(raw), 1)
+        slot["sum_mm"] = round(slot["sum_mm"] + value, 1)
         slot["days"] += 1
     return out
 
@@ -184,7 +188,10 @@ def build(
                 "full_name": row["full_name"],
                 "rainfall_30d_mm": None if record is None else record["sum_mm"],
                 "observed_days": 0 if record is None else record["days"],
-                "missing_days": WINDOW_DAYS if record is None else record["missing_days"],
+                # 창 길이에서 관측일을 뺍니다. 행 단위 결측 카운트만 쓰면 API 가
+                # 특정 일자의 행 자체를 빠뜨렸을 때 결측이 과소 보고됩니다.
+                "missing_days": WINDOW_DAYS
+                - (0 if record is None else record["days"]),
                 "station_id": str(station["stn_id"]),
                 "station_name": station.get("name", ""),
                 "station_distance_km": round(distance_km, 1),
@@ -277,12 +284,13 @@ def _self_test() -> int:
         {"stnId": "108", "sumRn": "12.5"},
         {"stnId": "108", "sumRn": ""},        # 결측일 — 0으로 세면 안 됨
         {"stnId": "108", "sumRn": "0.5"},
+        {"stnId": "108", "sumRn": "점검중"},   # 쓰레기 값 — 예외로 죽으면 안 됨
         {"stnId": "156", "sumRn": "3.0"},
     ]
     sums = sum_rainfall(daily)
     check("합계 13.0", sums["108"]["sum_mm"] == 13.0, str(sums["108"]))
     check("관측 2일", sums["108"]["days"] == 2)
-    check("결측 1일 따로 셈", sums["108"]["missing_days"] == 1)
+    check("빈 값·쓰레기 값은 결측일", sums["108"]["missing_days"] == 2, str(sums["108"]))
     check("지점별 분리", sums["156"]["sum_mm"] == 3.0)
 
     print()
@@ -317,7 +325,13 @@ def _self_test() -> int:
           str(by_code["11110"]))
     check("동구 → 광주 지점 3.0mm", by_code["29110"]["rainfall_30d_mm"] == 3.0,
           str(by_code["29110"]))
-    check("결측일 수 실림", by_code["11110"]["missing_days"] == 1)
+    # 관측 2일이면 결측은 30-2=28일입니다. 행이 아예 안 온 날도 결측으로
+    # 세야 하므로 행 단위 카운트(빈 값 1 + 쓰레기 1)가 아니라 창 기준입니다.
+    check(
+        "결측일 = 창 길이 - 관측일",
+        by_code["11110"]["missing_days"] == WINDOW_DAYS - 2,
+        str(by_code["11110"]["missing_days"]),
+    )
     check("관측소 거리 실림", by_code["11110"]["station_distance_km"] < 20,
           str(by_code["11110"]["station_distance_km"]))
 

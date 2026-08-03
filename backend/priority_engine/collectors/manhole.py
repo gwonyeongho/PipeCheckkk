@@ -204,6 +204,11 @@ def main() -> None:
     parser.add_argument("--data", type=Path, default=paths.DATA)
     args = parser.parse_args()
 
+    # 트리거가 "인자 하나라도 있으면"이라 --xlsx 만 줘도 수집이 돌았습니다.
+    # 도움말대로 --build 를 명시해야 실행합니다.
+    if not args.build:
+        parser.error("실제 수집은 --build 를 명시해야 합니다 (인자 없이 실행 = 자체 검증)")
+
     if not args.xlsx.exists():
         raise SystemExit(f"하수도통계 xlsx 가 없습니다: {args.xlsx}")
 
