@@ -1,5 +1,37 @@
 # 배포 구조 (Docker · Jenkins)
 
+## 이번 개편 요약 (2026-08-03)
+
+시작점은 「배포된 사이트가 develop 을 반영하지 않는다」였고, 원인이 한 군데가 아니라
+배포 경로 전체에 흩어져 있어서 다음을 정리했다. 각 항목의 근거는 아래 해당 절에 있다.
+
+* **배포 정의를 한 곳으로.** Jenkinsfile 이 3개(루트, `backend/`, `scripts/deploy.sh`),
+  compose 가 2개(`docker/`, `infra/docker/`) 있어서 어느 것이 실제로 도는지 알 수 없었다.
+  지금은 `infra/jenkins/Jenkinsfile` + `infra/docker/docker-compose.prod.yml` 뿐이고
+  나머지는 삭제했다.
+* **바인드 마운트를 전부 없앴다.** Jenkins 에서 배포하면 빈 디렉터리가 붙어 경계
+  GeoJSON 이 404 가 됐다 → `priority_engine/data` 를 이미지에 굽는다.
+  이 때문에 cloud-api 빌드 컨텍스트가 `backend/` 로 올라갔다. → [설계 원칙](#설계-원칙-compose-에-호스트-경로가-없다)
+* **비밀값을 `infra/docker/.env` 한 파일로.** MongoDB 자격증명이 compose 에
+  하드코딩돼 있던 것을 `MONGO_USER`/`MONGO_PASSWORD` 로 빼고, 비어 있으면 배포가
+  시작 전에 멈추게 했다. → [설정과 비밀값](#설정과-비밀값)
+* **배포된 커밋이 밖에서 보인다.** `/build-info.json`, `/api/health` 의 `commit`.
+  개편 시점에 배포본이 develop 보다 17 커밋 밀려 있었는데 아무도 몰랐다.
+  → [배포 버전 확인](#배포-버전-확인)
+* **Verify Deploy 를 공개 URL 기준으로.** 기존 헬스체크(`curl 127.0.0.1:3000`)는
+  Jenkins 컨테이너 안에서 도니 **어떤 경우에도 성공할 수 없었다.** → [Verify Deploy](#verify-deploy)
+* **커밋별 이미지 태깅.** 재빌드 없이 되돌린다. → [롤백](#롤백)
+* **프론트 포트 3000 → 8002**, `frontend/Dockerfile` 복구(있어야 할 파일이 없었다),
+  호스트 nginx 예시도 함께 맞췄다.
+* **`districts` PK 필드 마이그레이션**(`district_id` → `id`). 구버전 데이터에서는
+  API 가 기동조차 못 했다. → [데이터 마이그레이션](#데이터-마이그레이션)
+* **우선순위 지도 폴리곤이 배포에서만 안 그려지던 버그** 수정. 원인이 프론트
+  빌드·서빙 쪽이라 자세한 내용은 [../frontend/README.md](../frontend/README.md) 에 있다.
+
+호스트 쪽 변경 하나는 git 에 남지 않으므로 여기 적어 둔다: 실서버 nginx 의
+`location /mytest/`(→ 8100) 블록을 제거하고 해당 컨테이너를 내렸다. 백업은
+`/etc/nginx/sites-available/default.bak-20260803-mytest`.
+
 ## 전체 아키텍처
 
 ```text
@@ -44,6 +76,7 @@ frontend/
 ├─ Dockerfile        # multi-stage: node:20-alpine 빌드 → nginx:alpine 서빙
 ├─ .dockerignore
 ├─ nginx.conf         # 정적 서빙 + SPA 폴백 + 캐시 정책 + client_max_body_size 12m
+│                     #   + /maplibre/ 의 .mjs MIME (없으면 지도 폴리곤이 안 그려진다)
 └─ (기존 프론트 코드)
 
 backend/
