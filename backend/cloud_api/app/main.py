@@ -57,4 +57,6 @@ async def health_check(request: Request) -> dict[str, str]:
         "status": "ok",
         "server": "connected",
         "mongodb": "connected",
+        # 배포 스모크 테스트가 이 값을 방금 빌드한 커밋과 대조한다.
+        "commit": settings.git_commit,
     }

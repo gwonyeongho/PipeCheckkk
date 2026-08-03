@@ -5,9 +5,20 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 class Settings(BaseSettings):
     app_name: str = "Sewer Inspection Cloud API"
+
+    # 배포된 커밋. Dockerfile 이 빌드 인자로 받아 환경변수로 굽고, /api/health 가
+    # 그대로 돌려준다. 배포본이 저장소보다 뒤처졌는지를 밖에서 판정하는 근거다.
+    git_commit: str = "unknown"
+
     mongodb_url: str
     mongodb_db_name: str = "sewer_inspection"
     media_root: str = "/app/media"
+
+    # 우선순위 엔진 산출물(JSON/GeoJSON) 위치. 저장소에서는 cloud_api 와
+    # priority_engine 이 backend/ 아래 형제라 상대 경로로 찾을 수 있지만,
+    # 컨테이너에는 cloud_api 만 들어오므로 그 레이아웃이 성립하지 않는다.
+    # 배포 환경에서는 마운트 지점을 넣고, 비워 두면 저장소 레이아웃을 쓴다.
+    priority_data_dir: str = ""
 
     # 보고서 서술형 요약을 만드는 LLM. 키가 없으면 요약은 규칙 기반으로 돌아가고
     # PDF는 그대로 나온다 — 설정 누락이 다운로드를 막지는 않는다.
