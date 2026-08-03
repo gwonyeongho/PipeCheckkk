@@ -125,25 +125,45 @@ async def compare_with_previous(
     #
     # 값이 같은데 순위가 달라졌다면 모델이 바뀐 것이고, 값이 다르면 데이터가 갱신된
     # 것입니다. input_digest 와 함께 보면 두 원인을 구분할 수 있습니다.
-    previous = None
-    cursor = (
-        database.priority_batches.find({"status": "COMPLETED"})
-        .sort("finished_at", -1)
-        .limit(20)
+    # **직전** 배치 하나만 봅니다. 예전에는 입력이 같은 배치를 건너뛰고 그 이전과
+    # 비교했는데, 그러면 아무것도 안 바뀐 적재에도 옛 배치 대비 변동 수가 나와서
+    # "재산정을 누를 때마다 순위가 바뀐다"로 읽혔습니다. 실제로는 안 바뀝니다.
+    #
+    # 점수 문서는 **엔진 batch_id** 로 저장됩니다. 배치 문서의 batch_id 는
+    # /recalculate 가 만든 임시 id(pending-...)일 수 있어, 그걸로 점수를 찾으면
+    # 늘 빈 결과가 나와 "순위 변동 None" 이 됩니다.
+    #
+    # 지금 돌고 있는 배치는 RUNNING 이라 이 조회에 걸리지 않습니다.
+    document = await database.priority_batches.find_one(
+        {"status": "COMPLETED", "engine_batch_id": {"$ne": None}},
+        sort=[("finished_at", -1)],
     )
-    async for document in cursor:
-        # 점수 문서는 **엔진 batch_id** 로 저장됩니다. 배치 문서의 batch_id 는
-        # /recalculate 가 만든 임시 id(pending-...)일 수 있어, 그걸로 점수를
-        # 찾으면 늘 빈 결과가 나와 "순위 변동 None" 이 됩니다.
-        candidate = document.get("engine_batch_id") or document["batch_id"]
-        if candidate != batch_id:
-            previous = dict(document, engine_batch_id=candidate)
-            break
+    previous = (
+        None
+        if document is None
+        else dict(document, engine_batch_id=document["engine_batch_id"])
+    )
 
     if previous is None:
-        return {"previous_batch_id": None, "changed_ranks": None, "max_rank_shift": None}
+        return {
+            "previous_batch_id": None,
+            "changed_ranks": None,
+            "max_rank_shift": None,
+            "input_changed": None,
+        }
 
     previous_id = previous["engine_batch_id"]
+
+    # 입력 지문이 같으면 순위는 정의상 같습니다. 비교할 것도 없고, 무엇보다
+    # "변동 없음"을 화면이 그대로 말할 수 있어야 합니다.
+    if previous_id == batch_id:
+        return {
+            "previous_batch_id": previous_id,
+            "changed_ranks": 0,
+            "max_rank_shift": 0,
+            "input_changed": False,
+        }
+
     old = {
         document["sgg_code"]: document["rank"]
         async for document in database.priority_scores.find(
@@ -155,6 +175,7 @@ async def compare_with_previous(
             "previous_batch_id": previous_id,
             "changed_ranks": None,
             "max_rank_shift": None,
+            "input_changed": True,
         }
 
     changed = 0
@@ -172,6 +193,7 @@ async def compare_with_previous(
         "previous_batch_id": previous_id,
         "changed_ranks": changed,
         "max_rank_shift": biggest,
+        "input_changed": True,
     }
 
 

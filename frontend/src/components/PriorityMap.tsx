@@ -649,10 +649,14 @@ export default function PriorityMap({ active }: { active: boolean }) {
           const batch = await getPriorityBatch(accepted.batch_id);
           if (!aliveRef.current) return;
           if (batch.status === 'COMPLETED') {
+            // 입력이 그대로면 순위도 그대로입니다. 예전에는 이 경우에도 옛
+            // 배치 대비 변동 수를 띄워서 "누를 때마다 순위가 바뀐다"로 읽혔습니다.
             const shifts =
-              batch.changed_ranks != null
-                ? `순위 변동 ${batch.changed_ranks}개 (최대 ${batch.max_rank_shift ?? 0}계단)`
-                : '적재 완료';
+              batch.input_changed === false
+                ? '변경 없음 — 입력 데이터가 직전과 같습니다'
+                : batch.changed_ranks != null
+                  ? `순위 변동 ${batch.changed_ranks}개 (최대 ${batch.max_rank_shift ?? 0}계단)`
+                  : '적재 완료 (첫 산정)';
             setRecalc({
               batchId: batch.batch_id,
               status: batch.status,
@@ -739,7 +743,14 @@ export default function PriorityMap({ active }: { active: boolean }) {
 
       {loadError && (
         <div className="mb-4 px-4 py-3 text-sm text-[#d03b3b] bg-[#fbe9e9] border border-[#f2c9c9] rounded-lg">
-          {loadError} — 로컬 백엔드(127.0.0.1:8001)와 MongoDB가 떠 있는지 확인하세요.
+          <div>{loadError}</div>
+          {/* 개발 서버 프록시는 대상이 연결을 거부하면 502 가 아니라 500 을
+              돌려줍니다. 그래서 500 은 대개 "백엔드 에러"가 아니라
+              "백엔드가 안 떠 있음"입니다. 그 구분을 문구에 넣습니다. */}
+          <div className="mt-1 text-[#a13333]">
+            500 이면 대개 백엔드가 안 떠 있는 것입니다 — 127.0.0.1:8001 의
+            cloud_api 와 MongoDB 를 확인하세요.
+          </div>
         </div>
       )}
 

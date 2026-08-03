@@ -433,6 +433,9 @@ async def run_recalculation(database, batch_id: str, run_engine: bool) -> None:
                     "previous_batch_id": result.get("previous_batch_id"),
                     "changed_ranks": result.get("changed_ranks"),
                     "max_rank_shift": result.get("max_rank_shift"),
+                    # 입력 지문이 직전과 같으면 False. 화면이 "변경 없음"을
+                    # 말할 수 있어야 재산정 버튼이 거짓말하지 않습니다.
+                    "input_changed": result.get("input_changed"),
                 }
             },
         )

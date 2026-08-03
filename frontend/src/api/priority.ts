@@ -17,8 +17,7 @@ export interface PriorityMeta {
   district_count: number;
   admin_basis: string;
   occurrence_weights: Record<string, number>;
-  impact: { feature: string; floor: number; span: number };
-  priority_target_multiplier: number;
+  impact: { features: string[]; floor: number; span: number };
   display_names: Record<string, string>;
   grades: Record<string, PriorityGradeBand>;
   coverage: Record<string, number>;
@@ -83,6 +82,8 @@ export interface PriorityBatch {
   run_engine: boolean;
   reason: string | null;
   error: string | null;
+  /** 입력 지문이 직전 배치와 달랐는지. false 면 순위가 같은 것이 정상입니다. */
+  input_changed: boolean | null;
   changed_ranks: number | null;
   max_rank_shift: number | null;
   previous_batch_id: string | null;

@@ -150,9 +150,9 @@ async def main():
         # 추가로 6 → 7). 개수를 박는 대신 "쓰는 지표 전부에 한글명이 있다"는
         # 성질을 봅니다 — 프론트가 한글명을 하드코딩하지 않는 근거가 그것입니다.
         names = body["meta"]["display_names"]
-        weighted = set(body["meta"]["occurrence_weights"]) | {
-            body["meta"]["impact"]["feature"]
-        }
+        weighted = set(body["meta"]["occurrence_weights"]) | set(
+            body["meta"]["impact"]["features"]
+        )
         check("가중치 지표 전부에 한글명 있음", weighted <= set(names),
               str(sorted(weighted - set(names))))
         # 노후율 커버리지는 원본 판차에 따라 바뀝니다(2024판 155 → 2025판 171).
@@ -312,6 +312,12 @@ async def main():
               f"{second['status']} err={second.get('error')}")
         check("같은 엔진 id", second.get("engine_batch_id") == batches[0]["engine_batch_id"],
               str(second.get("engine_batch_id")))
+        # 입력이 같으면 순위도 같습니다. 예전에는 입력이 같은 배치를 건너뛰고 그
+        # 이전과 비교해서, 아무것도 안 바뀐 적재에도 변동 수가 나왔습니다.
+        check("입력 변화 없음으로 표시", second.get("input_changed") is False,
+              str(second.get("input_changed")))
+        check("변동 0개로 보고", second.get("changed_ranks") == 0,
+              str(second.get("changed_ranks")))
 
         print("\n[동시 실행 방지]")
         await database.priority_batches.insert_one(
