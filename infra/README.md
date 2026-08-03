@@ -177,17 +177,35 @@ https://i15c102.p.ssafy.io/{/, /api/health, /docs}           200  (호스트 ngi
 
 ## 롤백
 
-`up -d --build` 가 같은 `latest` 태그를 덮어쓰므로 태그로 되돌리는 방식은 쓸 수
-없다. 롤백은 `git revert` 로 문제된 커밋을 되돌린 뒤 파이프라인을 다시 돌린다.
-
-수동 배포 시에는 빌드 전에 현재 이미지를 이름 태그로 붙잡아 두면 되돌릴 수 있다.
-**이미지 ID(`docker image inspect -f '{{.Id}}'`)로 태깅하면 안 된다** — containerd
-이미지 저장소에서 그 값은 매니페스트 리스트 다이제스트라 `docker tag` 가
-`No such image` 로 거부한다 (2026-08-03 에 실제로 롤백이 이 이유로 실패했다).
+이미지가 **커밋별로 태깅된다** (`sewer-cloud-cloud-api:<커밋>`). compose 의
+`image:` 필드가 `${GIT_COMMIT}` 을 쓰기 때문에 `up -d --build` 가 커밋 태그로
+빌드하고, 이전 커밋의 이미지가 로컬에 그대로 남는다. 그래서 되돌릴 때 다시
+빌드하지 않는다.
 
 ```bash
-docker tag sewer-cloud-cloud-api:latest sewer-cloud-cloud-api:rollback
-docker tag sewer-cloud-frontend:latest  sewer-cloud-frontend:rollback
+docker images | grep sewer-cloud            # 되돌릴 커밋 확인
+GIT_COMMIT=<이전커밋> docker-compose -f infra/docker/docker-compose.prod.yml up -d --no-build
+```
+
+`--no-build` 를 꼭 넣는다. 빼면 현재 워크스페이스 소스로 그 태그를 다시 만들어서
+롤백이 아니라 재배포가 된다.
+
+되돌린 뒤에는 저장소도 맞춰야 한다. 그대로 두면 다음 빌드가 다시 문제된 커밋을
+배포하고, `Verify Deploy` 는 배포본과 HEAD 가 어긋나 실패한다. `git revert` 로
+정리한다.
+
+태깅을 compose 쪽에서 하는 이유는 Jenkins 컨테이너에 `docker` CLI 가 없어
+(`docker-compose` 만 있다) `docker tag` 를 쓸 수 없기 때문이다.
+
+수동으로 태깅할 일이 있으면 **이미지 ID(`docker image inspect -f '{{.Id}}'`)로
+태깅하면 안 된다** — containerd 이미지 저장소에서 그 값은 매니페스트 리스트
+다이제스트라 `docker tag` 가 `No such image` 로 거부한다 (2026-08-03 에 실제로
+롤백이 이 이유로 실패했다). 이름 태그를 쓴다.
+
+오래된 커밋 태그가 쌓이면 정리한다.
+
+```bash
+docker image prune -a --filter "until=336h"   # 2주 넘은 미사용 이미지
 ```
 
 ## 데이터 마이그레이션
@@ -202,13 +220,23 @@ docker exec sewer-cloud-api python3 scripts/migrate_districts_id.py --dry-run
 docker exec sewer-cloud-api python3 scripts/migrate_districts_id.py
 ```
 
-## 향후 개선 항목
+## 알려진 미해결 항목
 
-* **이미지 태깅 기반 롤백** — 커밋 SHA 로 이미지를 태깅하면 `git revert` 없이
-  이전 이미지로 즉시 롤백할 수 있다.
-* **`admin_dongs.geojson` 공급 경로** — 6.2MB 이고 `.gitignore` 에 걸려 있어 이미지에
-  구울 수 없다. 프론트는 구역을 파고들 때 `/api/priority/dongs/geojson` 을 호출하지만
-  현재 이 파일이 없어 404 다(원래부터 그랬다). git 에 넣을지, MongoDB 로 옮길지,
-  절대 경로로 마운트할지 결정이 필요하다.
+* **`admin_dongs.geojson` 이 없다** — 프론트는 구역을 파고들 때
+  `/api/priority/dongs/geojson` 을 호출하지만(`PriorityMap.tsx`) 이 파일이 없어
+  404 다. 원래부터 그랬고, 읍면동 경계만 안 나온다.
+  6.2MB 라 `.gitignore` 에 걸려 있고, 생성원인 `priority_engine/raw/` 도 저장소에
+  없어서 `boundary/build_boundaries.py` 를 돌릴 수도 없다. **먼저 원본 데이터를
+  구해야** 하고, 그 다음 공급 경로(git 커밋 후 이미지에 굽기 / MongoDB 적재 /
+  절대 경로 마운트)를 정해야 한다. 굽는 쪽이 이 문서의 원칙과 맞는다.
+* **쓰이지 않는 폰트 24MB** — `frontend/public/fonts/AritaDotumKR-*.ttf` 4종이
+  저장소와 이미지에 들어 있지만 **어디서도 참조하지 않는다** (`@font-face` 선언
+  없음, 빌드된 CSS 에도 `fonts/` 참조 없음). 실제 사용 폰트는 `index.html` 이
+  Google Fonts 에서 받는 Noto Sans KR 이다. 브라우저가 받아가지는 않으므로 사용자
+  체감은 없고, 저장소·이미지 용량만 죽어 있다.
+  `.dockerignore` 로 빼는 것은 권하지 않는다 — 나중에 `@font-face` 를 추가하면
+  개발 서버에서는 되고 운영에서만 404 가 나는 함정이 된다. 넣은 사람의 의도를
+  확인해 쓰거나 지우는 쪽이 맞다.
 * **호스트 nginx 설정 자동 반영** — `infra/nginx/i15c102.conf.example` 은 예시일
   뿐이고 실제 적용은 수동이다. 실서버 설정과 어긋나면 502 로 드러난다.
+  현재 실서버는 `/`→8002, `/api/`·`/media/`·`/ws/`·`/docs`→8001 이다.

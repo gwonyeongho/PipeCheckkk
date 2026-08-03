@@ -44,6 +44,12 @@ services:
       retries: 10
 
   cloud-api:
+    # 커밋별로 태그를 남긴다. up -d --build 가 이 태그로 빌드하므로 이전 커밋의
+    # 이미지가 로컬에 그대로 남아 롤백이 된다:
+    #   GIT_COMMIT=<이전커밋> docker-compose -f ... up -d --no-build
+    # Jenkins 컨테이너에는 docker CLI 가 없어 docker tag 를 쓸 수 없다. 그래서
+    # 태깅을 compose 쪽에서 처리한다.
+    image: sewer-cloud-cloud-api:${GIT_COMMIT:-latest}
     build:
       # 컨텍스트가 backend/ 인 이유: Dockerfile 이 priority_engine/data 를 이미지에
       # 굽는데, docker 는 빌드 컨텍스트 밖을 COPY 할 수 없다.
@@ -70,6 +76,8 @@ services:
       - sewer-cloud
 
   frontend:
+    # cloud-api 와 같은 이유로 커밋별 태그를 남긴다.
+    image: sewer-cloud-frontend:${GIT_COMMIT:-latest}
     build:
       context: ../../frontend
       args:
