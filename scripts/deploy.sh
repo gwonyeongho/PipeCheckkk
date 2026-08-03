@@ -39,13 +39,18 @@ fi
 # compose 파일 최상단의 name: sewer-cloud).
 image_of() { echo "sewer-cloud-$1"; }
 
-# 롤백 지점. 지금 떠 있는 이미지 ID 를 붙잡아 두면 실패 시 태그를 되돌릴 수 있다.
-declare -A PREVIOUS
+# 롤백 지점. 반드시 **이름 태그**로 잡아야 한다. `docker image inspect -f {{.Id}}`
+# 가 주는 값은 containerd 이미지 저장소에서 매니페스트 리스트 다이제스트라서
+# `docker tag` 가 "No such image" 로 거부한다 (2026-08-03 배포에서 실제로 롤백이
+# 이 이유로 실패했다). 이름으로 태그해 두면 새 빌드가 latest 를 덮어써도 이전
+# 이미지가 참조를 유지해 정리되지 않는다.
+ROLLBACK_TAG="rollback-$GIT_COMMIT"
+declare -a ROLLABLE=()
 for service in "${SERVICES[@]}"; do
   image="$(image_of "$service")"
-  if id="$(docker image inspect -f '{{.Id}}' "$image:latest" 2>/dev/null)"; then
-    PREVIOUS["$image"]="$id"
-    echo "  롤백 지점 $image = ${id:7:12}"
+  if docker tag "$image:latest" "$image:$ROLLBACK_TAG" 2>/dev/null; then
+    ROLLABLE+=("$image")
+    echo "  롤백 지점 $image:$ROLLBACK_TAG"
   else
     echo "  $image:latest 없음 — 이 서비스는 롤백 지점 없이 진행"
   fi
@@ -53,9 +58,12 @@ done
 
 rollback() {
   log "롤백"
-  for image in "${!PREVIOUS[@]}"; do
-    docker tag "${PREVIOUS[$image]}" "$image:latest"
-    echo "  $image:latest → ${PREVIOUS[$image]:7:12}"
+  if [ ${#ROLLABLE[@]} -eq 0 ]; then
+    fail "롤백 지점이 없습니다. 수동 조치가 필요합니다."
+  fi
+  for image in "${ROLLABLE[@]}"; do
+    docker tag "$image:$ROLLBACK_TAG" "$image:latest"
+    echo "  $image:latest → $ROLLBACK_TAG 로 되돌림"
   done
   docker compose -f "$COMPOSE_FILE" up -d --no-build "${SERVICES[@]}" || true
   fail "배포를 되돌렸습니다. 위 오류를 확인하세요."
