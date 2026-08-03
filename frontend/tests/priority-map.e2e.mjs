@@ -1,7 +1,7 @@
 // 우선순위 지도 드릴다운 e2e — `npm test` 에는 포함되지 않습니다 (.e2e.mjs).
 //
 // 필요한 것: ① vite dev 서버 (localhost:3000) ② priority API 백엔드
-// (로컬 8100 프록시 또는 배포). 실행:
+// (로컬 8001 프록시). 실행:
 //
 //   node tests/priority-map.e2e.mjs
 //

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import PriorityMap from './components/PriorityMap';
 import {
   Activity, ArrowDown, ArrowLeft, ArrowRight, ArrowUp,
@@ -833,6 +833,10 @@ export default function App() {
     tone: 'idle',
   });
   const [notice, setNotice] = useState<string | null>(null);
+  // 백엔드(cloud_api)에 닿지 못하는 상태. 배너로 표시합니다.
+  const [backendDown, setBackendDown] = useState(false);
+  // Agent 연속 실패 횟수. 폴링 간격을 늘리는 데 씁니다.
+  const agentFailuresRef = useRef(0);
 
   const live = useMemo(() => {
     const merged: LiveData = { ...serverLive };
@@ -917,9 +921,14 @@ export default function App() {
           level: 'info',
         };
       }));
-    } catch {
-      // 서버 연결 실패 시 임의 데이터를 생성하지 않는다.
+    } catch (error) {
+      // 예전에는 조용히 삼켰습니다. 그러면 "데이터가 없는 것"과 "서버가 죽은 것"을
+      // 구분할 수 없어, 빈 목록만 보고 원인을 짐작해야 했습니다.
+      console.error('[backend] 세션·보고서 조회 실패:', error);
+      setBackendDown(true);
+      return;
     }
+    setBackendDown(false);
   }, []);
 
   const loadAgentData = useCallback(async () => {
@@ -994,8 +1003,15 @@ export default function App() {
       } else {
         setAgentEvents([]);
       }
-    } catch {
-      // Connection loss is represented by unavailable fields.
+      agentFailuresRef.current = 0;
+    } catch (error) {
+      // 연결이 끊기면 필드가 비는 것으로 표현되지만, 실패를 세어 폴링 간격을
+      // 늘립니다. 2초 고정이면 Agent 가 없을 때 콘솔이 거부 로그로 가득 차고
+      // 진짜 에러가 묻힙니다.
+      agentFailuresRef.current += 1;
+      if (agentFailuresRef.current === 1) {
+        console.warn('[agent] 연결 실패 — 폴링 간격을 늘립니다.', error);
+      }
     }
   }, [session?.area, session?.region, session?.district_id]);
 
@@ -1005,7 +1021,18 @@ export default function App() {
 
   useEffect(() => {
     void loadAgentData();
-    const interval = window.setInterval(() => void loadAgentData(), 2000);
+    // 2초마다 깨어나되, 연속 실패가 쌓이면 그만큼 건너뜁니다
+    // (2s → 4 → 8 → 16 → 최대 32s). 성공하면 카운터가 0 이 되어 즉시 2초로 복귀합니다.
+    let skip = 0;
+    const interval = window.setInterval(() => {
+      if (skip > 0) {
+        skip -= 1;
+        return;
+      }
+      void loadAgentData();
+      const failures = agentFailuresRef.current;
+      skip = failures === 0 ? 0 : Math.min(2 ** failures, 16) - 1;
+    }, 2000);
     let socket: WebSocket | undefined;
     try {
       socket = new WebSocket(AGENT_WS_URL);
@@ -1080,5 +1107,5 @@ export default function App() {
   }, [page, defects, robotState, inspectionRound, live, events, session, report, reports, aiSummary, configuredInspection, handleRobotAction, openInspectionSetup]);
   const selectedRobot = availableRobots.find((item) => String(item.id) === configuredInspection?.robotId) ?? robot;
   const selectedOperator = availableOperators.find((item) => String(item.id) === configuredInspection?.operatorId) ?? operator;
-  return <div className="app-shell"><Sidebar page={page} setPage={setPage} open={sidebarOpen} setOpen={setSidebarOpen} live={live} robotName={selectedRobot?.name} /><div className="app-main"><Header page={page} onMenu={() => setSidebarOpen(true)} operator={selectedOperator} /><main className={`page-content ${page === 'priority' ? 'priority-page-content' : ''}`}>{pageContent}</main></div>{inspectionSetupOpen && <InspectionSetupModal values={inspectionSetup} robots={availableRobots} operators={availableOperators} onChange={updateInspectionSetup} onClose={() => setInspectionSetupOpen(false)} onSubmit={submitInspectionSetup} />}{notice && <div className={`toast ${robotState === 'emergency' ? 'danger' : ''}`}><ShieldCheck size={18} />{notice}</div>}</div>;
+  return <div className="app-shell"><Sidebar page={page} setPage={setPage} open={sidebarOpen} setOpen={setSidebarOpen} live={live} robotName={selectedRobot?.name} /><div className="app-main"><Header page={page} onMenu={() => setSidebarOpen(true)} operator={selectedOperator} /><main className={`page-content ${page === 'priority' ? 'priority-page-content' : ''}`}>{pageContent}</main></div>{inspectionSetupOpen && <InspectionSetupModal values={inspectionSetup} robots={availableRobots} operators={availableOperators} onChange={updateInspectionSetup} onClose={() => setInspectionSetupOpen(false)} onSubmit={submitInspectionSetup} />}{backendDown && <div className="toast danger"><ShieldCheck size={18} />백엔드에 연결하지 못했습니다 — cloud_api 와 MongoDB 를 확인하세요</div>}{notice && <div className={`toast ${robotState === 'emergency' ? 'danger' : ''}`}><ShieldCheck size={18} />{notice}</div>}</div>;
 }

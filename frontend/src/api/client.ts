@@ -1,5 +1,8 @@
+// 기본값이 '/api' 였습니다. vite 는 '/api' 를 프록시하지 않으므로 env 가 없으면
+// 요청이 개발 서버 자신에게 가고 index.html 이 돌아와 JSON 파싱 에러가 납니다.
+// 프록시가 실제로 가로채는 접두사를 기본값으로 둡니다.
 const configuredBaseUrl =
-  import.meta.env.VITE_API_BASE_URL ?? '/api';
+  import.meta.env.VITE_API_BASE_URL ?? '/backend-api';
 const configuredOrigin =
   import.meta.env.VITE_API_ORIGIN ?? 'https://i15c102.p.ssafy.io';
 
