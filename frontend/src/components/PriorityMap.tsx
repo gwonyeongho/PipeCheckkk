@@ -1,0 +1,937 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import * as maplibregl from 'maplibre-gl';
+import 'maplibre-gl/dist/maplibre-gl.css';
+import type { FeatureCollection } from 'geojson';
+import { ChevronRight, Map as MapIcon, RefreshCw } from 'lucide-react';
+import {
+  getDistrictDongs,
+  getDongGeojson,
+  getPriorityBatch,
+  getPriorityDistrictDetail,
+  getPriorityDistricts,
+  getPriorityGeojson,
+  getPriorityHistory,
+  getPrioritySido,
+  recalculatePriority,
+  type AdminDong,
+  type DongGeojson,
+  type DongListResponse,
+  type MunicipalityGeojson,
+  type PriorityHistoryResponse,
+  type PriorityListResponse,
+  type PriorityScoreDetail,
+  type PriorityScoreSummary,
+  type PrioritySidoSummary,
+} from '../api/priority';
+import {
+  ATTRIBUTION,
+  BASEMAP_TILES,
+  DONG_FILL,
+  EMPTY_FC,
+  GRADE_COLORS,
+  INACTIVE_FILL,
+  MAX_BOUNDS_MARGIN_LAT,
+  MAX_BOUNDS_MARGIN_LON,
+  MIN_ZOOM,
+  enrich,
+  type EnrichedData,
+} from './priority/geo';
+import {
+  DetailPanel,
+  DistrictListPanel,
+  DongListPanel,
+  SidoListPanel,
+} from './priority/Panels';
+
+interface RecalcState {
+  batchId: string;
+  status: string;
+  message: string;
+}
+
+export default function PriorityMap({ active }: { active: boolean }) {
+  const [geojson, setGeojson] = useState<MunicipalityGeojson | null>(null);
+  const [list, setList] = useState<PriorityListResponse | null>(null);
+  const [sidoList, setSidoList] = useState<PrioritySidoSummary[]>([]);
+  const [loadError, setLoadError] = useState<string | null>(null);
+
+  // 드릴다운: null 이면 전국(시도 단위), 값이 있으면 그 시도의 시군구 단위.
+  const [viewSido, setViewSido] = useState<string | null>(null);
+  const [selectedCode, setSelectedCode] = useState<string | null>(null);
+  const [detail, setDetail] = useState<PriorityScoreDetail | null>(null);
+  const [detailLoading, setDetailLoading] = useState(false);
+  // 3단계: 읍면동 (전국). 경계는 시군구 단위로 잘라 받고 캐시합니다.
+  const [dongSgg, setDongSgg] = useState<string | null>(null);
+  const [dongInfo, setDongInfo] = useState<DongListResponse | null>(null);
+  const [dongVersion, setDongVersion] = useState(0);
+  const [hoveredDong, setHoveredDong] = useState<string | null>(null);
+  const dongCacheRef = useRef<Map<string, DongGeojson['features']>>(new Map());
+  // 정보 레이어: 순위 배지 마커 + 선택 시군구의 산정 이력.
+  const markersRef = useRef<maplibregl.Marker[]>([]);
+  const [history, setHistory] = useState<PriorityHistoryResponse | null>(null);
+  const [hovered, setHovered] = useState<string | null>(null);
+  const [tooltip, setTooltip] = useState<{ x: number; y: number } | null>(null);
+  const [recalc, setRecalc] = useState<RecalcState | null>(null);
+  const [reloadKey, setReloadKey] = useState(0);
+  const loadedRef = useRef(false);
+
+  const mapBoxRef = useRef<HTMLDivElement | null>(null);
+  const mapContainerRef = useRef<HTMLDivElement | null>(null);
+  const mapRef = useRef<maplibregl.Map | null>(null);
+  const mapReadyRef = useRef(false);
+  // ref 만으로는 'load 이후'에 이펙트를 다시 깨울 수 없어 state 로도 둡니다.
+  const [mapReady, setMapReady] = useState(false);
+  const hoverIdRef = useRef<number | null>(null);
+  // 이벤트 핸들러는 map 생성 시 한 번 등록되므로, 최신 상태를 ref 로 봅니다.
+  const viewSidoRef = useRef<string | null>(null);
+  const dongSggRef = useRef<string | null>(null);
+  const dongHoverIdRef = useRef<number | null>(null);
+  const enrichedRef = useRef<EnrichedData | null>(null);
+  // 재산정 폴링이 언마운트 뒤에도 setState 하지 않도록.
+  const aliveRef = useRef(true);
+  useEffect(() => {
+    aliveRef.current = true;
+    return () => {
+      aliveRef.current = false;
+    };
+  }, []);
+
+  // 탭이 처음 열릴 때 한 번만 로드합니다 (GeoJSON 1.28 MB).
+  useEffect(() => {
+    if (!active || (loadedRef.current && reloadKey === 0)) return;
+    loadedRef.current = true;
+
+    const controller = new AbortController();
+    const load = async () => {
+      try {
+        const [geo, districts, sido] = await Promise.all([
+          geojson ? Promise.resolve(geojson) : getPriorityGeojson(controller.signal),
+          getPriorityDistricts({ limit: 229 }, controller.signal),
+          getPrioritySido(controller.signal),
+        ]);
+        setGeojson(geo);
+        setList(districts);
+        setSidoList(sido);
+        setLoadError(null);
+      } catch (caught) {
+        if (controller.signal.aborted) return;
+        setLoadError(
+          caught instanceof Error ? caught.message : '우선순위 데이터를 불러오지 못했습니다.',
+        );
+      }
+    };
+    void load();
+    return () => controller.abort();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [active, reloadKey]);
+
+  // 선택한 시군구 상세 (산정 근거) + 읍면동 유무 + 산정 이력.
+  useEffect(() => {
+    if (!selectedCode) {
+      setDetail(null);
+      setDongInfo(null);
+      return;
+    }
+    const controller = new AbortController();
+    setDetailLoading(true);
+    getPriorityDistrictDetail(selectedCode, controller.signal)
+      .then((data) => setDetail(data))
+      .catch((caught) => {
+        if (!controller.signal.aborted) {
+          console.error('[priority] 상세 조회 실패:', caught);
+          setDetail(null);
+        }
+      })
+      .finally(() => setDetailLoading(false));
+    // 읍면동 목록 (전국 구축 완료 — 모든 시군구에서 옵니다).
+    getDistrictDongs(selectedCode, controller.signal)
+      .then((data) => setDongInfo(data))
+      .catch(() => {
+        if (!controller.signal.aborted) setDongInfo(null);
+      });
+    // 산정 이력 — 배치가 쌓이면 순위 변화를 보여줍니다.
+    getPriorityHistory(selectedCode, controller.signal)
+      .then((data) => setHistory(data))
+      .catch(() => {
+        if (!controller.signal.aborted) setHistory(null);
+      });
+    return () => controller.abort();
+  }, [selectedCode, reloadKey]);
+
+  // 동 경계는 시군구 단위로 처음 필요할 때 받아 캐시합니다 (전국 파일이 6.2 MB).
+  useEffect(() => {
+    if (!dongSgg || dongCacheRef.current.has(dongSgg)) return;
+    const controller = new AbortController();
+    getDongGeojson(dongSgg, controller.signal)
+      .then((geo) => {
+        dongCacheRef.current.set(dongSgg, geo.features);
+        setDongVersion((prev) => prev + 1);
+      })
+      .catch((caught) => {
+        if (!controller.signal.aborted) {
+          console.error('[priority] 읍면동 경계 조회 실패:', caught);
+          setDongSgg(null);
+        }
+      });
+    return () => controller.abort();
+  }, [dongSgg]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !mapReadyRef.current || dongVersion === 0) return;
+    const features = [...dongCacheRef.current.values()].flat();
+    (map.getSource('dongs') as maplibregl.GeoJSONSource | undefined)?.setData({
+      type: 'FeatureCollection',
+      features,
+    } as FeatureCollection);
+  }, [dongVersion]);
+
+  const scoreByCode = useMemo(() => {
+    const map = new Map<string, PriorityScoreSummary>();
+    list?.districts.forEach((district) => map.set(district.sgg_code, district));
+    return map;
+  }, [list]);
+
+  const sidoByCode = useMemo(() => {
+    const map = new Map<string, PrioritySidoSummary>();
+    sidoList.forEach((sido) => map.set(sido.sido_code, sido));
+    return map;
+  }, [sidoList]);
+
+  const enriched = useMemo(() => {
+    if (!geojson || !list || sidoList.length === 0) return null;
+    const ranks = new Map<string, number>(
+      sidoList.map((sido) => [sido.sido_code, sido.rank]),
+    );
+    return enrich(geojson, scoreByCode, ranks, sidoList.length);
+  }, [geojson, list, sidoList, scoreByCode]);
+  enrichedRef.current = enriched;
+
+  // ---- MapLibre 초기화 (데이터가 준비된 뒤 한 번)
+  useEffect(() => {
+    if (!enriched || mapRef.current || !mapContainerRef.current) return;
+
+    const map = new maplibregl.Map({
+      container: mapContainerRef.current,
+      style: {
+        version: 8,
+        sources: {
+          basemap: {
+            type: 'raster',
+            tiles: BASEMAP_TILES,
+            tileSize: 256,
+            attribution: ATTRIBUTION,
+          },
+        },
+        layers: [{ id: 'basemap', type: 'raster', source: 'basemap' }],
+      },
+      bounds: enriched.koreaBounds,
+      fitBoundsOptions: { padding: 24 },
+      maxBounds: [
+        [
+          enriched.koreaBounds[0][0] - MAX_BOUNDS_MARGIN_LON,
+          enriched.koreaBounds[0][1] - MAX_BOUNDS_MARGIN_LAT,
+        ],
+        [
+          enriched.koreaBounds[1][0] + MAX_BOUNDS_MARGIN_LON,
+          enriched.koreaBounds[1][1] + MAX_BOUNDS_MARGIN_LAT,
+        ],
+      ],
+      minZoom: MIN_ZOOM,
+      dragRotate: false,
+      pitchWithRotate: false,
+      attributionControl: { compact: true },
+    });
+    map.touchZoomRotate.disableRotation();
+    map.addControl(new maplibregl.NavigationControl({ showCompass: false }));
+    mapRef.current = map;
+
+    map.on('load', () => {
+      map.addSource('districts', { type: 'geojson', data: enriched.geojson });
+      map.addSource('sido-boundary', {
+        type: 'geojson',
+        data: enriched.sidoBoundary,
+      });
+
+      // 채우기: 전국 뷰에서는 시도색. 호버는 투명도만 살짝 — 두꺼운 외곽선은
+      // 과해서 쓰지 않습니다.
+      map.addLayer({
+        id: 'districts-fill',
+        type: 'fill',
+        source: 'districts',
+        paint: {
+          'fill-color': ['get', 'sidoColor'],
+          'fill-opacity': [
+            'case',
+            ['boolean', ['feature-state', 'hover'], false],
+            0.88,
+            0.72,
+          ],
+        },
+      });
+      // 시군구 경계: 드릴다운한 시도 안에서만 보입니다.
+      map.addLayer({
+        id: 'districts-line',
+        type: 'line',
+        source: 'districts',
+        paint: { 'line-color': '#ffffff', 'line-width': 0.8 },
+        filter: ['==', ['get', 'sidoCode'], '__none__'],
+      });
+      // 시도 경계: 항상 표시 — 비슷한 색의 인접 시도를 구분합니다.
+      map.addLayer({
+        id: 'sido-line',
+        type: 'line',
+        source: 'sido-boundary',
+        paint: { 'line-color': '#3f3e3b', 'line-width': 1.8, 'line-opacity': 0.95 },
+      });
+      // 선택 표시: 흰색 가는 선 (검고 두꺼운 강조는 과함).
+      map.addLayer({
+        id: 'selected-line',
+        type: 'line',
+        source: 'districts',
+        paint: { 'line-color': '#ffffff', 'line-width': 2.2 },
+        filter: ['==', ['get', 'code'], '__none__'],
+      });
+
+      // 읍면동 (Level 2). 점수를 내지 않으므로 등급 램프가 아닌 중립색 하나로,
+      // 경계·이름·침하 이력만 보여줍니다. 데이터는 동 뷰에 처음 들어갈 때 채웁니다.
+      map.addSource('dongs', { type: 'geojson', data: EMPTY_FC, generateId: true });
+      map.addLayer({
+        id: 'dongs-fill',
+        type: 'fill',
+        source: 'dongs',
+        paint: {
+          'fill-color': DONG_FILL,
+          'fill-opacity': [
+            'case',
+            ['boolean', ['feature-state', 'hover'], false],
+            0.42,
+            0.22,
+          ],
+        },
+        filter: ['==', ['get', 'sgg_code'], '__none__'],
+      });
+      map.addLayer({
+        id: 'dongs-line',
+        type: 'line',
+        source: 'dongs',
+        paint: { 'line-color': '#ffffff', 'line-width': 1.0 },
+        filter: ['==', ['get', 'sgg_code'], '__none__'],
+      });
+
+      map.on('mousemove', 'dongs-fill', (event) => {
+        const feature = event.features?.[0];
+        if (!feature) return;
+        map.getCanvas().style.cursor = 'default';
+        if (dongHoverIdRef.current !== null && dongHoverIdRef.current !== feature.id) {
+          map.setFeatureState(
+            { source: 'dongs', id: dongHoverIdRef.current },
+            { hover: false },
+          );
+        }
+        dongHoverIdRef.current = feature.id as number;
+        map.setFeatureState({ source: 'dongs', id: feature.id }, { hover: true });
+        setHoveredDong(String(feature.properties.adm_code));
+        setTooltip({ x: event.point.x, y: event.point.y });
+      });
+      map.on('mouseleave', 'dongs-fill', () => {
+        map.getCanvas().style.cursor = '';
+        if (dongHoverIdRef.current !== null) {
+          map.setFeatureState(
+            { source: 'dongs', id: dongHoverIdRef.current },
+            { hover: false },
+          );
+          dongHoverIdRef.current = null;
+        }
+        setHoveredDong(null);
+        setTooltip(null);
+      });
+
+      map.on('mousemove', 'districts-fill', (event) => {
+        const feature = event.features?.[0];
+        if (!feature) return;
+        map.getCanvas().style.cursor = 'pointer';
+
+        if (hoverIdRef.current !== null && hoverIdRef.current !== feature.id) {
+          map.setFeatureState(
+            { source: 'districts', id: hoverIdRef.current },
+            { hover: false },
+          );
+        }
+        hoverIdRef.current = feature.id as number;
+        map.setFeatureState({ source: 'districts', id: feature.id }, { hover: true });
+
+        setHovered(String(feature.properties.code));
+        setTooltip({ x: event.point.x, y: event.point.y });
+      });
+      map.on('mouseleave', 'districts-fill', () => {
+        map.getCanvas().style.cursor = '';
+        if (hoverIdRef.current !== null) {
+          map.setFeatureState(
+            { source: 'districts', id: hoverIdRef.current },
+            { hover: false },
+          );
+          hoverIdRef.current = null;
+        }
+        setHovered(null);
+        setTooltip(null);
+      });
+      map.on('click', 'districts-fill', (event) => {
+        const feature = event.features?.[0];
+        if (!feature) return;
+        const code = String(feature.properties.code);
+        const sido = String(feature.properties.sidoCode);
+        if (dongSggRef.current) {
+          // 동 뷰: 그 시군구 안 클릭은 동 레이어 몫, 다른 시군구 클릭은 동 뷰를
+          // 닫고 그쪽으로 이동.
+          if (code === dongSggRef.current) return;
+          setDongSgg(null);
+        }
+        if (viewSidoRef.current === sido) {
+          // 이미 그 시도 안: 시군구 선택/해제.
+          setSelectedCode((prev) => (prev === code ? null : code));
+        } else {
+          // 전국 뷰이거나 다른 시도를 클릭: 그 시도로 드릴다운.
+          drillInto(sido);
+        }
+      });
+
+      mapReadyRef.current = true;
+      setMapReady(true);
+      applyLevel(map, null);
+
+      // 개발 모드 전용: 헤드리스 브라우저 테스트가 좌표→픽셀 변환에 씁니다.
+      if (import.meta.env.DEV) {
+        (window as unknown as Record<string, unknown>).__priorityMap = map;
+      }
+    });
+
+    return () => {
+      mapReadyRef.current = false;
+      setMapReady(false);
+      map.remove();
+      mapRef.current = null;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [enriched === null]);
+
+  // 재산정 뒤 데이터 갱신: 소스만 교체.
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !mapReadyRef.current || !enriched) return;
+    (map.getSource('districts') as maplibregl.GeoJSONSource | undefined)?.setData(
+      enriched.geojson,
+    );
+  }, [enriched]);
+
+  // 탭 전환 시 컨테이너 크기가 0→실크기로 바뀌므로 리사이즈를 알립니다.
+  useEffect(() => {
+    if (active) mapRef.current?.resize();
+  }, [active]);
+
+  // 레벨(전국/시도)이 바뀌면 색·경계·카메라를 갱신합니다.
+  const applyLevel = (map: maplibregl.Map, sido: string | null) => {
+    if (!mapReadyRef.current) return;
+    const data = enrichedRef.current;
+    if (sido) {
+      map.setPaintProperty('districts-fill', 'fill-color', [
+        'case',
+        ['==', ['get', 'sidoCode'], sido],
+        ['get', 'gradeColor'],
+        INACTIVE_FILL,
+      ]);
+      map.setPaintProperty('districts-fill', 'fill-opacity', [
+        'case',
+        ['!=', ['get', 'sidoCode'], sido],
+        0.25,
+        ['boolean', ['feature-state', 'hover'], false],
+        0.9,
+        0.75,
+      ]);
+      map.setFilter('districts-line', ['==', ['get', 'sidoCode'], sido]);
+      const bounds = data?.sidoBounds.get(sido);
+      if (bounds) map.fitBounds(bounds, { padding: 48, duration: 700 });
+    } else {
+      map.setPaintProperty('districts-fill', 'fill-color', ['get', 'sidoColor']);
+      // 전국 뷰 호버는 아래 별도 이펙트가 시도 단위로 처리합니다.
+      map.setPaintProperty('districts-fill', 'fill-opacity', 0.72);
+      map.setFilter('districts-line', ['==', ['get', 'sidoCode'], '__none__']);
+      if (data) map.fitBounds(data.koreaBounds, { padding: 24, duration: 700 });
+    }
+  };
+
+  // 전국 뷰 호버: 시군구 하나가 아니라 그 시도 전체를 밝힙니다.
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !mapReadyRef.current || viewSido) return;
+    const sido = hovered ? hovered.slice(0, 2) : '__none__';
+    map.setPaintProperty('districts-fill', 'fill-opacity', [
+      'case',
+      ['==', ['get', 'sidoCode'], sido],
+      0.9,
+      0.72,
+    ]);
+  }, [hovered, viewSido]);
+
+  // 순위 배지: 시도 뷰에서 시도 내 상위 3곳만.
+  // 전국 뷰 배지는 뺐습니다 — 상위 5곳이 전부 수도권이라 서로 겹쳐서
+  // 정보가 아니라 소음이 됐고, 같은 사실("수도권 집중")은 색만으로도 읽힙니다.
+  useEffect(() => {
+    const map = mapRef.current;
+    markersRef.current.forEach((marker) => marker.remove());
+    markersRef.current = [];
+    if (!map || !mapReadyRef.current || !enriched || !list || dongSgg || !viewSido)
+      return;
+
+    const targets = [...list.districts]
+      .sort((a, b) => a.rank - b.rank)
+      .filter((row) => row.sido_code === viewSido)
+      .slice(0, 3);
+
+    targets.forEach((row, index) => {
+      const bounds = enriched.districtBounds.get(row.sgg_code);
+      if (!bounds) return;
+      const element = document.createElement('button');
+      element.textContent = String(row.sido_rank ?? index + 1);
+      element.title = `${row.full_name} — 전국 ${row.rank}위`;
+      element.style.cssText =
+        'width:24px;height:24px;border-radius:9999px;background:#0d366b;color:#fff;' +
+        'font-size:11px;font-weight:700;display:flex;align-items:center;justify-content:center;' +
+        'border:2px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,0.35);cursor:pointer;padding:0;';
+      element.addEventListener('click', (event) => {
+        event.stopPropagation();
+        setSelectedCode(row.sgg_code);
+      });
+      const marker = new maplibregl.Marker({ element })
+        .setLngLat([
+          (bounds[0][0] + bounds[1][0]) / 2,
+          (bounds[0][1] + bounds[1][1]) / 2,
+        ])
+        .addTo(map);
+      markersRef.current.push(marker);
+    });
+  }, [enriched, list, viewSido, dongSgg, mapReady]);
+
+  useEffect(() => {
+    viewSidoRef.current = viewSido;
+    const map = mapRef.current;
+    if (map) applyLevel(map, viewSido);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [viewSido]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !mapReadyRef.current) return;
+    map.setFilter('selected-line', [
+      '==',
+      ['get', 'code'],
+      selectedCode ?? '__none__',
+    ]);
+  }, [selectedCode]);
+
+  // 동 뷰 진입/이탈: 동 레이어 필터와 카메라, 시군구 채움 투명도.
+  useEffect(() => {
+    dongSggRef.current = dongSgg;
+    const map = mapRef.current;
+    if (!map || !mapReadyRef.current) return;
+
+    const target = dongSgg ?? '__none__';
+    map.setFilter('dongs-fill', ['==', ['get', 'sgg_code'], target]);
+    map.setFilter('dongs-line', ['==', ['get', 'sgg_code'], target]);
+
+    if (dongSgg) {
+      // 해당 시군구 채움은 거의 걷어내 배경지도와 동 경계가 읽히게 합니다.
+      map.setPaintProperty('districts-fill', 'fill-opacity', [
+        'case',
+        ['==', ['get', 'code'], dongSgg],
+        0.06,
+        ['==', ['get', 'sidoCode'], viewSidoRef.current ?? '__none__'],
+        0.35,
+        0.15,
+      ]);
+      const bounds = enrichedRef.current?.districtBounds.get(dongSgg);
+      if (bounds) map.fitBounds(bounds, { padding: 56, duration: 700 });
+    } else if (viewSidoRef.current) {
+      applyLevel(map, viewSidoRef.current);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [dongSgg]);
+
+  const rankedDistricts = useMemo(() => {
+    const rows = list?.districts ?? [];
+    const filtered = viewSido
+      ? rows.filter((row) => row.sido_code === viewSido)
+      : rows;
+    return [...filtered].sort((a, b) => a.rank - b.rank);
+  }, [list, viewSido]);
+
+  const currentSido = viewSido ? sidoByCode.get(viewSido) : undefined;
+  const hoveredScore = hovered ? scoreByCode.get(hovered) : undefined;
+  const hoveredSido = hovered ? sidoByCode.get(hovered.slice(0, 2)) : undefined;
+  const dongDistrictName = dongSgg
+    ? (scoreByCode.get(dongSgg)?.full_name ?? dongInfo?.full_name ?? '')
+    : '';
+  const hoveredDongData =
+    hoveredDong && dongInfo
+      ? dongInfo.dongs.find((dong) => dong.adm_code === hoveredDong)
+      : undefined;
+  const hoveredName = useMemo(() => {
+    if (!hovered || !geojson) return null;
+    const feature = geojson.features.find((f) => f.properties.code === hovered);
+    return feature ? `${feature.properties.sido_name} ${feature.properties.name}` : null;
+  }, [hovered, geojson]);
+
+  const drillInto = (sidoCode: string) => {
+    setViewSido(sidoCode);
+    setSelectedCode(null);
+    setDongSgg(null);
+    setHovered(null);
+    setTooltip(null);
+  };
+
+  const backToNation = () => {
+    setViewSido(null);
+    setSelectedCode(null);
+    setDongSgg(null);
+    setHovered(null);
+    setTooltip(null);
+  };
+
+  const backToSido = () => {
+    setDongSgg(null);
+    setHoveredDong(null);
+    setTooltip(null);
+  };
+
+  // 동 목록에서 클릭하면 그 동으로 살짝 다가갑니다 (선택 개념은 없음 — 점수 미산정).
+  const focusDong = (dong: AdminDong) => {
+    const map = mapRef.current;
+    if (!map || dong.center_lat == null || dong.center_lng == null) return;
+    map.easeTo({ center: [dong.center_lng, dong.center_lat], zoom: 12.6, duration: 600 });
+  };
+
+  const handleRecalculate = async () => {
+    if (recalc && (recalc.status === 'QUEUED' || recalc.status === 'RUNNING')) return;
+    try {
+      const accepted = await recalculatePriority(false, '대시보드 재산정');
+      setRecalc({
+        batchId: accepted.batch_id,
+        status: accepted.status,
+        message: '재산정 대기 중…',
+      });
+
+      // 완료까지 폴링합니다. 적재만(run_engine=false)이라 수 초면 끝납니다.
+      const startedAt = Date.now();
+      const poll = async () => {
+        if (!aliveRef.current) return;
+        if (Date.now() - startedAt > 120_000) {
+          setRecalc((prev) =>
+            prev ? { ...prev, status: 'FAILED', message: '폴링 시간 초과 (120초)' } : prev,
+          );
+          return;
+        }
+        try {
+          const batch = await getPriorityBatch(accepted.batch_id);
+          if (!aliveRef.current) return;
+          if (batch.status === 'COMPLETED') {
+            const shifts =
+              batch.changed_ranks != null
+                ? `순위 변동 ${batch.changed_ranks}개 (최대 ${batch.max_rank_shift ?? 0}계단)`
+                : '적재 완료';
+            setRecalc({
+              batchId: batch.batch_id,
+              status: batch.status,
+              message: shifts,
+            });
+            setReloadKey((prev) => prev + 1);
+            return;
+          }
+          if (batch.status === 'FAILED') {
+            setRecalc({
+              batchId: batch.batch_id,
+              status: batch.status,
+              message: batch.error ?? '재산정 실패',
+            });
+            return;
+          }
+          setRecalc({
+            batchId: batch.batch_id,
+            status: batch.status,
+            message: batch.status === 'RUNNING' ? '재산정 실행 중…' : '재산정 대기 중…',
+          });
+          window.setTimeout(() => void poll(), 1500);
+        } catch {
+          window.setTimeout(() => void poll(), 1500);
+        }
+      };
+      window.setTimeout(() => void poll(), 800);
+    } catch (caught) {
+      setRecalc({
+        batchId: '-',
+        status: 'FAILED',
+        message:
+          caught instanceof Error ? caught.message : '재산정 요청에 실패했습니다.',
+      });
+    }
+  };
+
+  const meta = list?.meta ?? null;
+  const grades = meta?.grades ?? {};
+  const gradeLegend = Object.keys(grades)
+    .map((grade) => ({
+      grade: Number(grade),
+      label: grades[grade].label,
+    }))
+    .sort((a, b) => b.grade - a.grade);
+
+  const recalcBusy =
+    recalc != null && (recalc.status === 'QUEUED' || recalc.status === 'RUNNING');
+
+  return (
+    <main className="flex-1 p-6 max-w-[1400px] w-full mx-auto">
+      {/* 상단: 제목 + 재산정 */}
+      <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+        <h2 className="text-lg font-bold text-[#1a1b20] flex items-center gap-2">
+          <MapIcon className="w-5 h-5 text-[#0f458f]" />
+          시군구별 점검 우선순위
+        </h2>
+        <div className="flex items-center gap-3">
+          {recalc && (
+            <span
+              className={`text-xs font-medium px-2.5 py-1 rounded-full ${
+                recalc.status === 'COMPLETED'
+                  ? 'bg-[#e3efe3] text-[#006300]'
+                  : recalc.status === 'FAILED'
+                    ? 'bg-[#fbe9e9] text-[#d03b3b]'
+                    : 'bg-[#eef3fd] text-[#0f458f]'
+              }`}
+            >
+              {recalc.message}
+            </span>
+          )}
+          <button
+            onClick={() => void handleRecalculate()}
+            disabled={recalcBusy}
+            className="flex items-center gap-1.5 px-3.5 py-2 text-sm font-semibold text-white bg-[#0f458f] rounded-lg shadow-sm hover:bg-[#0c3872] disabled:opacity-50 disabled:cursor-not-allowed transition-colors cursor-pointer"
+          >
+            <RefreshCw className={`w-4 h-4 ${recalcBusy ? 'animate-spin' : ''}`} />
+            재산정
+          </button>
+        </div>
+      </div>
+
+      {loadError && (
+        <div className="mb-4 px-4 py-3 text-sm text-[#d03b3b] bg-[#fbe9e9] border border-[#f2c9c9] rounded-lg">
+          {loadError} — 로컬 백엔드(127.0.0.1:8100)와 MongoDB가 떠 있는지 확인하세요.
+        </div>
+      )}
+
+      {/* 드릴다운 경로 */}
+      <div className="flex items-center gap-1 mb-3 text-sm">
+        <button
+          onClick={backToNation}
+          className={`px-2 py-1 rounded-md cursor-pointer transition-colors ${
+            viewSido
+              ? 'font-medium text-[#0f458f] hover:bg-[#eef3fd]'
+              : 'font-bold text-[#1a1b20] cursor-default'
+          }`}
+        >
+          전국
+        </button>
+        {currentSido && (
+          <>
+            <ChevronRight className="w-4 h-4 text-[#c3c2b7]" />
+            <button
+              onClick={backToSido}
+              className={`px-2 py-1 rounded-md transition-colors ${
+                dongSgg
+                  ? 'font-medium text-[#0f458f] hover:bg-[#eef3fd] cursor-pointer'
+                  : 'font-bold text-[#1a1b20] cursor-default'
+              }`}
+            >
+              {currentSido.sido_name}
+            </button>
+            {!dongSgg && (
+              <span className="text-xs text-[#737782]">
+                시도 {currentSido.rank}위 · 시군구 {currentSido.district_count}개
+              </span>
+            )}
+          </>
+        )}
+        {dongSgg && (
+          <>
+            <ChevronRight className="w-4 h-4 text-[#c3c2b7]" />
+            <span className="px-2 py-1 font-bold text-[#1a1b20]">
+              {dongDistrictName.split(' ').pop()}
+            </span>
+            <span className="text-xs text-[#737782]">
+              읍면동 {dongInfo?.total ?? 0}개 · 점수 미산정 (운영자 판단)
+            </span>
+          </>
+        )}
+        {!viewSido && (
+          <span className="ml-1 text-xs text-[#898781]">
+            시도를 클릭하면 시군구 단위로 들어갑니다
+          </span>
+        )}
+      </div>
+
+      <div className="grid grid-cols-1 lg:grid-cols-[1fr_380px] gap-4 items-start">
+        {/* 지도 */}
+        <div
+          ref={mapBoxRef}
+          className="relative bg-white border border-[#e2e2e9] rounded-xl shadow-sm overflow-hidden"
+        >
+          <div ref={mapContainerRef} className="w-full h-[640px]" />
+          {!enriched && !loadError && (
+            <div className="absolute inset-0 flex items-center justify-center bg-white text-sm text-[#737782]">
+              경계·순위 데이터를 불러오는 중… (1.3 MB, 최초 1회)
+            </div>
+          )}
+
+          {/* 호버 툴팁 */}
+          {(hovered || hoveredDong) && tooltip && (
+            <div
+              className="absolute pointer-events-none z-10 px-3 py-2 bg-white border border-[#e2e2e9] rounded-lg shadow-md text-xs"
+              style={{
+                left: Math.min(tooltip.x + 14, (mapBoxRef.current?.clientWidth ?? 400) - 200),
+                top: tooltip.y + 14,
+                width: 188,
+              }}
+            >
+              {dongSgg && hoveredDongData ? (
+                <>
+                  <p className="font-bold text-[#1a1b20]">
+                    {hoveredDongData.adm_name.split(' ').pop()}
+                  </p>
+                  <div className="mt-1 space-y-0.5 text-[#52514e]">
+                    <p>
+                      지반침하 이력{' '}
+                      <span className="font-semibold">
+                        {hoveredDongData.subsidence_count}건
+                      </span>
+                      {hoveredDongData.sewer_cause_count > 0 && (
+                        <> (하수관 원인 {hoveredDongData.sewer_cause_count})</>
+                      )}
+                    </p>
+                    <p className="text-[#898781]">점수 미산정 · 운영자 판단 단위</p>
+                  </div>
+                </>
+              ) : !viewSido && hoveredSido ? (
+                <>
+                  <p className="font-bold text-[#1a1b20]">{hoveredSido.sido_name}</p>
+                  <div className="mt-1 space-y-0.5 text-[#52514e]">
+                    <p>
+                      시도 <span className="font-semibold">{hoveredSido.rank}위</span> ·
+                      가중 위험도 {hoveredSido.weighted_score.toFixed(3)}
+                    </p>
+                    <p>
+                      최우선 {hoveredSido.grade_counts['5'] ?? 0}곳 /{' '}
+                      {hoveredSido.district_count}개 시군구
+                    </p>
+                    {hoveredSido.top_district && (
+                      <p className="text-[#898781]">1위: {hoveredSido.top_district}</p>
+                    )}
+                  </div>
+                </>
+              ) : (
+                <>
+                  <p className="font-bold text-[#1a1b20]">{hoveredName}</p>
+                  {hoveredScore ? (
+                    <div className="mt-1 space-y-0.5 text-[#52514e]">
+                      <p>
+                        전국 <span className="font-semibold">{hoveredScore.rank}위</span>
+                        {hoveredScore.sido_rank != null && (
+                          <>
+                            {' '}
+                            · 시도 내 {hoveredScore.sido_rank}/{hoveredScore.sido_count}위
+                          </>
+                        )}
+                      </p>
+                      <p>
+                        위험도 {hoveredScore.score.toFixed(3)} ·{' '}
+                        <span className="font-semibold">{hoveredScore.grade_label}</span>
+                      </p>
+                    </div>
+                  ) : (
+                    <p className="mt-1 text-[#898781]">산정 결과 없음</p>
+                  )}
+                </>
+              )}
+            </div>
+          )}
+
+          {/* 범례 */}
+          <div className="absolute left-3 bottom-3 z-10 flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2 bg-white/92 border border-[#e2e2e9] rounded-lg shadow-sm">
+            {dongSgg ? (
+              <div className="flex items-center gap-1.5">
+                <span
+                  className="inline-block w-3 h-3 rounded-[3px]"
+                  style={{ backgroundColor: DONG_FILL, opacity: 0.45 }}
+                />
+                <span className="text-[11px] text-[#52514e]">
+                  읍면동 경계 — 점수 미산정, 침하 이력만 표시
+                </span>
+              </div>
+            ) : viewSido
+              ? gradeLegend.map((band) => (
+                  <div key={band.grade} className="flex items-center gap-1.5">
+                    <span
+                      className="inline-block w-3 h-3 rounded-[3px]"
+                      style={{ backgroundColor: GRADE_COLORS[band.grade] }}
+                    />
+                    <span className="text-[11px] text-[#52514e]">
+                      {band.grade} {band.label}
+                    </span>
+                  </div>
+                ))
+              : [5, 4, 3, 2, 1].map((step) => (
+                  <div key={step} className="flex items-center gap-1">
+                    <span
+                      className="inline-block w-3 h-3 rounded-[3px]"
+                      style={{ backgroundColor: GRADE_COLORS[step] }}
+                    />
+                    {step === 5 && (
+                      <span className="text-[11px] text-[#52514e]">높음</span>
+                    )}
+                    {step === 1 && (
+                      <span className="text-[11px] text-[#52514e]">낮음</span>
+                    )}
+                  </div>
+                ))}
+          </div>
+        </div>
+
+        {/* 우측 패널 */}
+        <div className="bg-white border border-[#e2e2e9] rounded-xl shadow-sm overflow-hidden">
+          {dongSgg ? (
+            <DongListPanel
+              districtName={dongDistrictName}
+              info={dongInfo}
+              onBack={backToSido}
+              onFocus={focusDong}
+            />
+          ) : detail || detailLoading ? (
+            <DetailPanel
+              detail={detail}
+              loading={detailLoading}
+              onClose={() => setSelectedCode(null)}
+              dongTotal={dongInfo?.total ?? 0}
+              onShowDongs={() => detail && setDongSgg(detail.sgg_code)}
+              history={history}
+            />
+          ) : viewSido ? (
+            <DistrictListPanel
+              title={`${currentSido?.sido_name ?? ''} 시군구 순위`}
+              rows={rankedDistricts}
+              onSelect={(code) => setSelectedCode(code)}
+              onBack={backToNation}
+            />
+          ) : (
+            <SidoListPanel rows={sidoList} onSelect={drillInto} />
+          )}
+        </div>
+      </div>
+    </main>
+  );
+}
