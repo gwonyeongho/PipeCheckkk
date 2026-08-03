@@ -49,7 +49,7 @@ FEATURES = [*OCCURRENCE_WEIGHTS, *IMPACT_FEATURES]
 
 
 # 다르면 막지 않고 알립니다. 8/2 회귀가 가중치를 바꾸는 것은 정상 경로이고, 그때
-# WEIGHTS_PREREGISTERED.md 변경 이력에 사유를 적으면 됩니다. 조용히 바뀌는 것만
+# 가중치 사전 등록 문서 변경 이력에 사유를 적으면 됩니다. 조용히 바뀌는 것만
 # 막습니다.
 def report_weight_registration(data_dir: Path) -> dict | None:
     path = data_dir / paths.WEIGHTS_PREREGISTERED_FILE
@@ -86,13 +86,13 @@ def report_weight_registration(data_dir: Path) -> dict | None:
                 " 발동해 재배분한 값이며,"
             )
             print(
-                "  변경 사유는 WEIGHTS_PREREGISTERED.md '2차 개정' 에 회귀 결과와"
+                "  변경 사유는 가중치 사전 등록 문서 '2차 개정' 에 회귀 결과와"
                 " 함께 적혀 있습니다."
             )
         else:
             print("  데이터를 보기 전에 고정한 값 그대로입니다.")
     else:
-        print("  등록본과 다릅니다. WEIGHTS_PREREGISTERED.md 변경 이력에 사유를 남기세요.")
+        print("  등록본과 다릅니다. 가중치 사전 등록 문서 변경 이력에 사유를 남기세요.")
         for name, (before, after) in sorted(drift.items()):
             print(f"    {name:26} {before} → {after}")
     return registered
@@ -403,7 +403,7 @@ def main() -> None:
             # 정답은 원인 무관 전체 침하 **건수**이고 분포는 포아송입니다.
             # 관로연장을 노출량(offset)으로 넣습니다 — 안 넣으면 관로가 긴 곳이
             # 자동으로 위험해 보입니다. 등록 당시의 binomial 은 양성률이 76.9%로
-            # 나와 변별력이 없어 교체했습니다 (WEIGHTS_PREREGISTERED.md 변경 이력).
+            # 나와 변별력이 없어 교체했습니다 (가중치 사전 등록 문서 변경 이력).
             trainable = [
                 dict(row, outcome=float(row.get("subsidence_count") or 0))
                 for row in merged

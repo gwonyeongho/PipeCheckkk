@@ -4,7 +4,7 @@
 # 래퍼는 우리 코드가 실제로 쓰는 연산만 지원하므로, 통과하면 그 연산 집합이
 # 맞다는 뜻입니다. priority_engine 의 data/ 산출물이 있어야 합니다.
 #
-# pip install -r requirements-dev.txt
+# 필요 패키지: mongomock · httpx
 # python3 scripts/verify_priority_api.py
 
 from __future__ import annotations
