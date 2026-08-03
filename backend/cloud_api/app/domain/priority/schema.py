@@ -11,15 +11,6 @@ class BatchStatus(str, Enum):
     FAILED = "FAILED"
 
 
-class DistrictResponse(BaseModel):
-    id: int
-    sgg_code: str
-    full_name: str
-    sido_code: str | None = None
-    sido_name: str | None = None
-    pipe_total_length_km: float | None = None
-
-
 class ScoreSummary(BaseModel):
     # 목록용. features·contributions 는 상세 조회에서만 내려갑니다.
 

@@ -11,6 +11,7 @@ from pathlib import Path
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Query, Request, status
 from fastapi.responses import FileResponse, JSONResponse, Response
 from pymongo import ASCENDING, DESCENDING
+from pymongo.errors import DuplicateKeyError
 
 from app.domain.priority import loader
 from app.domain.priority.schema import (
@@ -35,6 +36,11 @@ router = APIRouter(prefix="/api/priority", tags=["priority"])
 # 엔진 재실행 상한. 침하 상세 조회가 N+1 이라 길게 잡습니다.
 ENGINE_TIMEOUT_SECONDS = 900
 
+# 재산정 잠금 문서의 고정 _id. _id 삽입이 원자적이라 이 삽입 성공 = 잠금 획득.
+RECALC_LOCK_ID = "recalculate"
+# 잠금이 이보다 오래되면 죽은 프로세스가 남긴 것으로 보고 회수합니다.
+LOCK_STALE_SECONDS = ENGINE_TIMEOUT_SECONDS + 60
+
 # 경계 GeoJSON 1.28 MB 는 사실상 불변입니다. 매 요청 전송하면 지도 UX 가 무거워지므로
 # 파일 지문으로 ETag 를 만들고 304 를 돌려줍니다.
 GEOJSON_MAX_AGE = 86400
@@ -57,6 +63,17 @@ def file_etag(path: Path) -> str:
     return etag
 
 
+def etag_matches(header: str | None, etag: str) -> bool:
+    # If-None-Match 는 여러 값과 약한 검증자(W/)가 올 수 있습니다. 단순 문자열
+    # 동치로만 보면 그런 클라이언트가 항상 200 을 받아 캐시가 무력해집니다.
+    if not header:
+        return False
+    if header.strip() == "*":
+        return True
+    candidates = [value.strip() for value in header.split(",")]
+    return any(value == etag or value == f"W/{etag}" for value in candidates)
+
+
 async def latest_batch_id(database) -> str | None:
     document = await database.priority_batches.find_one(
         {"status": BatchStatus.COMPLETED.value}, sort=[("finished_at", DESCENDING)]
@@ -72,7 +89,18 @@ async def latest_batch_id(database) -> str | None:
 
 
 async def require_batch(database, batch_id: str | None) -> str:
-    resolved = batch_id or await latest_batch_id(database)
+    if batch_id is not None:
+        # 명시한 배치가 없으면 404 가 맞습니다. 예전에는 200 + 빈 결과라
+        # "데이터 없음"과 "잘못된 배치 id"를 구분할 수 없었습니다.
+        exists = await database.priority_meta.find_one({"batch_id": batch_id})
+        if exists is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"배치를 찾을 수 없습니다: {batch_id}",
+            )
+        return batch_id
+
+    resolved = await latest_batch_id(database)
     if resolved is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -174,8 +202,10 @@ async def districts_geojson(request: Request) -> Response:
             detail=f"{path.name} 이 없습니다. boundary/build_boundaries.py 를 실행하세요.",
         )
 
-    etag = file_etag(path)
-    if request.headers.get("if-none-match") == etag:
+    # 6.2 MB 해시는 첫 요청에서 수백 ms 짜리 동기 작업입니다. 이벤트 루프를
+    # 세우지 않게 스레드로 뺍니다 (이후에는 mtime 캐시에 걸립니다).
+    etag = await asyncio.to_thread(file_etag, path)
+    if etag_matches(request.headers.get("if-none-match"), etag):
         return Response(status_code=status.HTTP_304_NOT_MODIFIED, headers={"ETag": etag})
 
     return FileResponse(
@@ -216,8 +246,9 @@ async def dongs_geojson(
             detail=f"{path.name} 이 없습니다. boundary/build_boundaries.py 를 실행하세요.",
         )
 
-    etag = file_etag(path) if sgg is None else file_etag(path)[:-1] + f"-{sgg}\""
-    if request.headers.get("if-none-match") == etag:
+    base_etag = await asyncio.to_thread(file_etag, path)
+    etag = base_etag if sgg is None else base_etag[:-1] + f"-{sgg}\""
+    if etag_matches(request.headers.get("if-none-match"), etag):
         return Response(status_code=status.HTTP_304_NOT_MODIFIED, headers={"ETag": etag})
 
     headers = {"ETag": etag, "Cache-Control": f"public, max-age={GEOJSON_MAX_AGE}"}
@@ -225,7 +256,8 @@ async def dongs_geojson(
     if sgg is None:
         return FileResponse(path, media_type="application/geo+json", headers=headers)
 
-    features = dongs_by_sgg(path).get(sgg, [])
+    # 6.2 MB JSON 파싱도 첫 요청에서 이벤트 루프를 세우므로 스레드로 뺍니다.
+    features = (await asyncio.to_thread(dongs_by_sgg, path)).get(sgg, [])
     return JSONResponse(
         {"type": "FeatureCollection", "features": features},
         media_type="application/geo+json",
@@ -268,14 +300,22 @@ async def get_district_dongs(district: str, request: Request) -> DongListRespons
     )
     documents = await cursor.to_list(length=500)
 
+    # 침하 카운트는 시군구 한 번의 조회로 모아서 셉니다. 동마다 2회씩 세면
+    # 동 17개짜리 구에서 34쿼리(N+1)가 됩니다.
+    total_counts: dict[str, int] = {}
+    sewer_counts: dict[str, int] = {}
+    async for record in database.subsidence_records.find(
+        {"sgg_code": row["sgg_code"]}, {"adm_code": 1, "cause_is_sewer": 1}
+    ):
+        adm_code = record.get("adm_code")
+        if not adm_code:
+            continue  # 행정동 매칭이 안 된 건은 시군구까지만 압니다
+        total_counts[adm_code] = total_counts.get(adm_code, 0) + 1
+        if record.get("cause_is_sewer"):
+            sewer_counts[adm_code] = sewer_counts.get(adm_code, 0) + 1
+
     dongs = []
     for document in documents:
-        counts = await database.subsidence_records.count_documents(
-            {"adm_code": document["adm_code"]}
-        )
-        sewer = await database.subsidence_records.count_documents(
-            {"adm_code": document["adm_code"], "cause_is_sewer": True}
-        )
         dongs.append(
             AdminDongResponse(
                 adm_code=document["adm_code"],
@@ -283,8 +323,8 @@ async def get_district_dongs(district: str, request: Request) -> DongListRespons
                 sgg_code=document.get("sgg_code", row["sgg_code"]),
                 center_lat=document.get("center_lat"),
                 center_lng=document.get("center_lng"),
-                subsidence_count=counts,
-                sewer_cause_count=sewer,
+                subsidence_count=total_counts.get(document["adm_code"], 0),
+                sewer_cause_count=sewer_counts.get(document["adm_code"], 0),
             )
         )
 
@@ -326,19 +366,27 @@ async def get_history(
         .limit(limit)
     )
     sessions = await session_cursor.to_list(length=limit)
-    inspections = []
-    for session in sessions:
-        defect_count = await database.defects.count_documents(
-            {"session_id": session["id"]}
+
+    # 결함 수는 세션 id 묶음 한 번의 조회로 셉니다. 세션마다 세면 limit=200
+    # 에서 200쿼리(N+1)가 됩니다.
+    defect_counts: dict = {}
+    if sessions:
+        async for defect in database.defects.find(
+            {"session_id": {"$in": [session["id"] for session in sessions]}},
+            {"session_id": 1},
+        ):
+            key = defect["session_id"]
+            defect_counts[key] = defect_counts.get(key, 0) + 1
+
+    inspections = [
+        InspectionSummary(
+            session_id=session["id"],
+            started_at=session.get("started_at"),
+            status=session.get("status"),
+            defect_count=defect_counts.get(session["id"], 0),
         )
-        inspections.append(
-            InspectionSummary(
-                session_id=session["id"],
-                started_at=session.get("started_at"),
-                status=session.get("status"),
-                defect_count=defect_count,
-            )
-        )
+        for session in sessions
+    ]
 
     return HistoryResponse(
         district_id=row["id"],
@@ -404,6 +452,8 @@ async def run_recalculation(database, batch_id: str, run_engine: bool) -> None:
                 )
             except asyncio.TimeoutError:
                 process.kill()
+                # kill 만 하고 떠나면 좀비 프로세스가 남습니다. 회수까지.
+                await process.wait()
                 raise RuntimeError(
                     f"엔진 실행이 {ENGINE_TIMEOUT_SECONDS}초를 넘겼습니다."
                 ) from None
@@ -451,6 +501,10 @@ async def run_recalculation(database, batch_id: str, run_engine: bool) -> None:
                 }
             },
         )
+    finally:
+        # 성공이든 실패든 잠금은 반드시 풉니다. 프로세스가 여기 오기 전에
+        # 죽으면 잠금이 남는데, 그 경우는 recalculate() 의 회수 로직이 처리합니다.
+        await database.priority_locks.delete_one({"_id": RECALC_LOCK_ID})
 
 
 @router.post(
@@ -471,14 +525,51 @@ async def recalculate(
     # 마이크로초까지 넣는 이유: 같은 초에 두 요청이 오면 unique 인덱스 충돌.
     provisional = f"pending-{queued_at.strftime('%Y%m%dT%H%M%S%f')}"
 
-    running = await database.priority_batches.find_one(
-        {"status": {"$in": [BatchStatus.QUEUED.value, BatchStatus.RUNNING.value]}}
-    )
-    if running is not None:
+    # 죽은 잠금 회수: 서버가 재시작하면 백그라운드 태스크는 사라지는데 잠금
+    # 문서는 남습니다. 잠금이 가리키는 배치가 이미 종결됐거나 상한을 넘겼으면
+    # 회수합니다. 예전에는 이 복구가 없어서 재시작 후 모든 재산정이 409 였습니다.
+    lock = await database.priority_locks.find_one({"_id": RECALC_LOCK_ID})
+    if lock is not None:
+        batch = await database.priority_batches.find_one(
+            {"batch_id": lock.get("batch_id")}
+        )
+        settled = batch is None or batch["status"] in (
+            BatchStatus.COMPLETED.value,
+            BatchStatus.FAILED.value,
+        )
+        locked_at = lock.get("locked_at") or queued_at
+        if locked_at.tzinfo is None:  # mongomock 은 naive 로 돌려줍니다
+            locked_at = locked_at.replace(tzinfo=timezone.utc)
+        stale = (queued_at - locked_at).total_seconds() > LOCK_STALE_SECONDS
+        if settled or stale:
+            await database.priority_locks.delete_one({"_id": RECALC_LOCK_ID})
+
+    # 잠금 획득 = 고정 _id 삽입. _id 는 항상 unique 라 확인→삽입 사이에 다른
+    # 요청이 끼어들 수 없습니다 (예전 방식은 조회→삽입이 원자적이지 않아 동시
+    # 요청 둘 다 409 를 통과했습니다).
+    try:
+        await database.priority_locks.insert_one(
+            {"_id": RECALC_LOCK_ID, "batch_id": provisional, "locked_at": queued_at}
+        )
+    except DuplicateKeyError:
+        holder = lock.get("batch_id") if lock else "알 수 없음"
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail=f"이미 진행 중인 배치가 있습니다: {running['batch_id']}",
-        )
+            detail=f"이미 진행 중인 배치가 있습니다: {holder}",
+        ) from None
+
+    # 잠금을 잡았으므로 지금 QUEUED/RUNNING 인 배치는 전부 서버 중단으로
+    # 완료되지 못한 고아입니다. FAILED 로 닫아 이력이 진실을 말하게 합니다.
+    await database.priority_batches.update_many(
+        {"status": {"$in": [BatchStatus.QUEUED.value, BatchStatus.RUNNING.value]}},
+        {
+            "$set": {
+                "status": BatchStatus.FAILED.value,
+                "finished_at": queued_at,
+                "error": "서버 중단으로 완료되지 못한 배치입니다 (자동 정리)",
+            }
+        },
+    )
 
     document = {
         "batch_id": provisional,
