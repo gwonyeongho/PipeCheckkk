@@ -23,6 +23,9 @@ SCORES_FILE = "priority_scores.json"
 SIDO_FILE = "priority_by_sido.json"
 MASTER_FILE = "districts_master.json"
 DONGS_FILE = "admin_dongs_master.json"
+# 건별 침하 레코드 — 엔진이 원인 분류·행정동 매칭까지 끝내서 내보냅니다.
+# 읍면동 뷰의 "침하 N건" 이 이 컬렉션에서 나옵니다.
+SUBSIDENCE_FILE = "subsidence_records.json"
 GEOJSON_FILE = "municipality_boundaries.geojson"
 # 읍면동 경계 (전국). 점수 단위는 시군구이므로 동은 경계·이름·침하 이력만.
 DONGS_GEOJSON_FILE = "admin_dongs.geojson"
@@ -118,6 +121,32 @@ async def load_admin_dongs(database: AsyncDatabase, directory: Path) -> int:
     return len(operations)
 
 
+async def load_subsidence_records(database: AsyncDatabase, directory: Path) -> int:
+    """건별 침하 레코드를 적재합니다.
+
+    파일이 없으면 0 을 돌려주고 넘어갑니다 — 그 경우 읍면동 뷰의 침하 카운트만
+    0 으로 나옵니다 (예전에는 적재 경로 자체가 없어 **항상** 0 이었습니다).
+    adm_code 는 법정동→행정동 이름 매칭이 확실한 건에만 있습니다. 매칭 안 된
+    건은 시군구까지만 알므로 동 단위 카운트에 잡히지 않습니다.
+    """
+    path = directory / SUBSIDENCE_FILE
+    if not path.exists():
+        return 0
+
+    records = read_json(path)
+    operations = [
+        UpdateOne({"sago_no": row["sago_no"]}, {"$set": row}, upsert=True)
+        for row in records
+        if row.get("sago_no")
+    ]
+    if operations:
+        await database.subsidence_records.bulk_write(operations, ordered=False)
+        await database.subsidence_records.delete_many(
+            {"sago_no": {"$nin": [row["sago_no"] for row in records if row.get("sago_no")]}}
+        )
+    return len(operations)
+
+
 async def compare_with_previous(
     database: AsyncDatabase, batch_id: str, scores: list[dict]
 ) -> dict:
@@ -138,13 +167,7 @@ async def compare_with_previous(
         {"status": "COMPLETED", "engine_batch_id": {"$ne": None}},
         sort=[("finished_at", -1)],
     )
-    previous = (
-        None
-        if document is None
-        else dict(document, engine_batch_id=document["engine_batch_id"])
-    )
-
-    if previous is None:
+    if document is None:
         return {
             "previous_batch_id": None,
             "changed_ranks": None,
@@ -152,7 +175,7 @@ async def compare_with_previous(
             "input_changed": None,
         }
 
-    previous_id = previous["engine_batch_id"]
+    previous_id = document["engine_batch_id"]
 
     # 입력 지문이 같으면 순위는 정의상 같습니다. 비교할 것도 없고, 무엇보다
     # "변동 없음"을 화면이 그대로 말할 수 있어야 합니다.
@@ -216,6 +239,7 @@ async def load_scores(
 
     code_to_id = await ensure_districts(database, directory)
     await load_admin_dongs(database, directory)
+    await load_subsidence_records(database, directory)
 
     documents = []
     for row in districts:
@@ -248,10 +272,27 @@ async def load_scores(
     comparison = await compare_with_previous(database, batch_id, documents)
 
     # 같은 batch 를 다시 적재하면 갈아끼웁니다. 배치는 입력 지문 기반이라
-    # 같은 batch_id 는 같은 입력을 뜻합니다.
-    await database.priority_scores.delete_many({"batch_id": batch_id})
+    # 같은 batch_id 는 같은 입력을 뜻합니다. delete → insert 로 갈아끼우면
+    # 그 사이 창에서 최신 배치 조회가 빈 결과를 200 으로 돌려주므로, 문서
+    # 단위 upsert 로 바꿔 빈 창을 없앱니다 — 각 문서는 항상 완전합니다.
     if documents:
-        await database.priority_scores.insert_many(documents)
+        await database.priority_scores.bulk_write(
+            [
+                UpdateOne(
+                    {"batch_id": batch_id, "sgg_code": row["sgg_code"]},
+                    {"$set": row},
+                    upsert=True,
+                )
+                for row in documents
+            ],
+            ordered=False,
+        )
+    await database.priority_scores.delete_many(
+        {
+            "batch_id": batch_id,
+            "sgg_code": {"$nin": [row["sgg_code"] for row in documents]},
+        }
+    )
 
     sido_path = directory / SIDO_FILE
     if sido_path.exists():
@@ -261,11 +302,24 @@ async def load_scores(
             if isinstance(sido_payload, dict)
             else sido_payload
         )
-        await database.priority_by_sido.delete_many({"batch_id": batch_id})
         if rows:
-            await database.priority_by_sido.insert_many(
-                [dict(row, batch_id=batch_id) for row in rows]
+            await database.priority_by_sido.bulk_write(
+                [
+                    UpdateOne(
+                        {"batch_id": batch_id, "sido_code": row["sido_code"]},
+                        {"$set": dict(row, batch_id=batch_id)},
+                        upsert=True,
+                    )
+                    for row in rows
+                ],
+                ordered=False,
             )
+        await database.priority_by_sido.delete_many(
+            {
+                "batch_id": batch_id,
+                "sido_code": {"$nin": [row["sido_code"] for row in rows]},
+            }
+        )
 
     await database.priority_meta.update_one(
         {"batch_id": batch_id},
@@ -306,6 +360,9 @@ async def register_direct_load(database: AsyncDatabase, result: dict) -> dict:
                 "previous_batch_id": result.get("previous_batch_id"),
                 "changed_ranks": result.get("changed_ranks"),
                 "max_rank_shift": result.get("max_rank_shift"),
+                # /recalculate 경로와 같은 필드 집합이어야 합니다. 이 필드가
+                # 빠지면 스크립트 적재 배치는 "변경 없음" 표시가 절대 안 뜹니다.
+                "input_changed": result.get("input_changed"),
             },
             "$setOnInsert": {
                 "batch_id": batch_id,
