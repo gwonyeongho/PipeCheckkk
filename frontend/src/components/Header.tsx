@@ -49,17 +49,6 @@ export default function Header({ activeTab, setActiveTab }: HeaderProps) {
             <div className="absolute bottom-0 left-0 right-0 h-[3px] bg-[#0f458f] rounded-t-full" />
           )}
         </button>
-        <button
-          onClick={() => setActiveTab('priority')}
-          className={`relative flex items-center h-full px-2 text-sm font-semibold transition-colors duration-200 cursor-pointer ${
-            activeTab === 'priority' ? 'text-[#0f458f]' : 'text-[#737782] hover:text-[#1a1b20]'
-          }`}
-        >
-          <span>우선순위 지도</span>
-          {activeTab === 'priority' && (
-            <div className="absolute bottom-0 left-0 right-0 h-[3px] bg-[#0f458f] rounded-t-full" />
-          )}
-        </button>
       </nav>
 
       {/* Right Controls */}
