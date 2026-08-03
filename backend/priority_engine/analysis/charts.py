@@ -120,6 +120,24 @@ def _thin_axes(ax, axis: str = "y") -> None:
         ax.spines[side].set_visible(False)
 
 
+def _explain(fig, conclusion: str, reading: str) -> None:
+    # 해설을 그림 파일 안에 박습니다. 이 PNG 들은 발표·공유 자료로 단독 유통되므로
+    # 별도 문서에 해설을 두면 그림과 분리되어 전달되지 않습니다. 통계 용어와
+    # 숫자 기준(r 0.8, d ±0.5, 실루엣 0.5 등)은 전부 여기서 풀이합니다.
+    # 줄바꿈은 \n 으로 직접 넣습니다. wrap=True 는 그림 폭에 따라 결과가 달라져
+    # 재실행 결정성(같은 입력 → 같은 파일)이 깨집니다.
+    fig.text(
+        0.01, -0.02, "→ " + conclusion,
+        ha="left", va="top", fontsize=10.5, color=INK, fontweight="bold",
+    )
+    # 결론(1줄)이 차지하는 높이만큼 내려 시작합니다. bbox_inches="tight" 가
+    # 음수 y 텍스트까지 캔버스에 포함시킵니다.
+    fig.text(
+        0.01, -0.06, reading,
+        ha="left", va="top", fontsize=8.5, color=INK_SECONDARY, linespacing=1.55,
+    )
+
+
 # ------------------------------------------------------------------ 차트 5종
 
 
@@ -176,6 +194,13 @@ def chart_distributions(plt, rows: list[dict], names: list[str], out: Path) -> P
     # constrained_layout 이 suptitle 자리를 잡아 줍니다. y 를 직접 주면
     # 첫 행 소제목과 겹칩니다.
     fig.suptitle(f"지표별 분포 (기초자치단체 {len(rows)}개 전수)", fontsize=13)
+    _explain(
+        fig,
+        "지표마다 단위·분포 모양이 제각각이라, 원값 대신 전국 등수(백분위)로 바꿔서 점수를 만듭니다.",
+        "읽는 법: 막대 = 그 값 구간에 속한 시군구 수, 점선 = 중앙값(전국 한가운데 값).\n"
+        "용어: 왜도 = 분포가 한쪽으로 쏠린 정도(0이면 좌우 대칭, +면 오른쪽 꼬리) · "
+        "0비율 = 값이 정확히 0인 시군구 비율(침하처럼 '대부분 0, 일부만 큼'인 지표를 표시).",
+    )
     path = out / "01_지표분포.png"
     fig.savefig(path, dpi=DPI, bbox_inches="tight")
     plt.close(fig)
@@ -294,6 +319,20 @@ def chart_missing(plt, rows: list[dict], names: list[str], out: Path) -> Path:
                    color=INK_MUTED, transform=right.transAxes)
         right.set_axis_off()
 
+    fig.suptitle("빈 값(결측)이 어디에, 어떤 지역에 몰려 있는가", fontsize=13)
+    concerning = sum(1 for check in checks if check.concerning)
+    _explain(
+        fig,
+        (
+            f"빈칸은 아무 데나 뚫린 게 아닙니다 — 기준(±0.5)을 넘는 차이가 {concerning}건. "
+            "값이 빈 시군구들은 성격이 다른 집단이라, 중앙값으로 채운 점수는 그만큼 보수적으로 읽어야 합니다."
+            if concerning
+            else "빈칸이 특정 성격의 지역에 몰린 징후는 기준(±0.5)을 넘지 않았습니다."
+        ),
+        "읽는 법: 왼쪽 = 지표별로 값이 없는 시군구 수. 오른쪽 = '값이 빈 그룹'과 '있는 그룹'이 다른 지표에서 평균이 얼마나 다른가.\n"
+        "용어: Cohen's d = 두 그룹의 평균 차이를 흩어짐(표준편차)으로 나눈 값. ±0.5(점선)를 넘으면 '뚜렷이 다른 집단'으로 봅니다.\n"
+        "빨간 막대(+) = 빈 곳이 오히려 더 위험한 지역 → 빈칸을 평균으로 채우면 위험을 낮게 볼 수 있음. 파란 막대(−)는 그 반대.",
+    )
     path = out / "02_결측패턴.png"
     fig.savefig(path, dpi=DPI, bbox_inches="tight")
     plt.close(fig)
@@ -346,6 +385,26 @@ def chart_correlation(plt, rows: list[dict], names: list[str], out: Path) -> Pat
         ax.spines[side].set_visible(False)
     ax.tick_params(length=0)
 
+    strongest = None
+    for row in range(size):
+        for col in range(row):
+            value = matrix[available[row]][available[col]]
+            if strongest is None or abs(value) > abs(strongest[2]):
+                strongest = (available[row], available[col], value)
+    _explain(
+        fig,
+        (
+            f"가장 강한 쌍은 '{_short(strongest[0])} ↔ {_short(strongest[1])}' "
+            f"(r={strongest[2]:.2f}) — {profile_mod.HIGH_CORRELATION} 이상인 쌍은 "
+            "사실상 같은 정보를 두 번 세는 것이라, 가중치 설계에서 이중 반영을 피했습니다."
+            if strongest is not None
+            else "비교 가능한 지표 쌍이 없습니다."
+        ),
+        "읽는 법: 칸의 숫자 = 상관계수 r (두 지표가 같이 움직이는 정도, -1~+1). "
+        "빨강 = 한쪽이 크면 다른 쪽도 큼, 파랑 = 반대로 움직임, 회색 = 무관.\n"
+        "n = 두 지표를 모두 관측한 시군구 수 (결측 때문에 쌍마다 다름 — n 이 작을수록 r 을 약하게 믿어야 합니다). "
+        "대각선·위쪽 절반은 같은 정보의 복사라 생략했습니다.",
+    )
     path = out / "03_상관히트맵.png"
     fig.savefig(path, dpi=DPI, bbox_inches="tight")
     plt.close(fig)
@@ -429,6 +488,20 @@ def chart_pca(plt, result, out: Path) -> Path:
         loadings.spines[side].set_visible(False)
     loadings.tick_params(length=0)
 
+    fig.suptitle(
+        f"지표 {len(result.names)}개가 실제로 몇 덩어리의 정보인가 — 주성분분석(PCA)",
+        fontsize=13,
+    )
+    _explain(
+        fig,
+        f"지표는 {len(result.names)}개지만 서로 겹쳐서, 독립적인 정보는 "
+        f"약 {result.effective_dimension}덩어리입니다 (전체 변동의 "
+        f"{pca_mod.EFFECTIVE_VARIANCE:.0%}를 성분 {result.effective_dimension}개가 설명).",
+        "용어: 주성분분석 = 겹치는 지표들을 몇 개의 '공통 축'으로 압축해 보는 방법. 고유값 = 그 축이 담은 정보량 — "
+        "1.0(점선)이면 지표 하나 몫, 그보다 크면 여러 지표가 공유하는 축.\n"
+        "읽는 법: 왼쪽 = 축별 정보량 (막대가 급히 꺾이는 지점까지가 의미 있는 축) · 가운데 = 축을 몇 개 쓰면 정보의 90%가 되는가 · "
+        "오른쪽 = 각 축이 어느 지표와 연결되는가 (빨강 = 같은 방향, 파랑 = 반대 방향, 굵은 글씨 = 강한 연결).",
+    )
     path = out / "04_주성분분석.png"
     fig.savefig(path, dpi=DPI, bbox_inches="tight")
     plt.close(fig)
@@ -499,6 +572,21 @@ def chart_clusters(plt, rows: list[dict], result, out: Path) -> Path:
     means.legend(frameon=False, fontsize=8.5)
     _thin_axes(means)
 
+    fig.suptitle("비슷한 시군구끼리 자동으로 묶으면 — 군집분석(k-means)", fontsize=13)
+    _explain(
+        fig,
+        f"전국 시군구는 {result.k}가지 유형으로 나뉘는 경향을 보입니다"
+        + (
+            f" — 다만 실루엣 {result.silhouette:.2f}는 '뚜렷한 경계'가 아니라 "
+            "'경향' 수준이므로 유형을 절대 분류처럼 쓰면 안 됩니다."
+            if result.silhouette < cluster_mod.STRONG_STRUCTURE
+            else f" (실루엣 {result.silhouette:.2f} — 비교적 뚜렷한 구분)."
+        ),
+        "용어: 군집분석 = 성격이 비슷한 시군구끼리 컴퓨터가 자동으로 묶는 방법. 실루엣(0~1) = 묶음이 얼마나 뚜렷한가 — "
+        "0.5 이상이면 뚜렷, 0.25~0.5는 약한 경향, 그 밑은 사실상 구분 없음.\n"
+        "읽는 법: 왼쪽 = 대표 지표 2개 평면에서 유형별 분포 (색 = 유형) · 오른쪽 = 유형별 지표 평균 — "
+        "어떤 유형이 '노후·위험형'이고 어떤 유형이 '양호형'인지 여기서 읽습니다.",
+    )
     path = out / "05_군집.png"
     fig.savefig(path, dpi=DPI, bbox_inches="tight")
     plt.close(fig)
