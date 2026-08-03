@@ -49,8 +49,17 @@ class ReportSummaryUpdateRequest(BaseModel):
     assessment: str | None = Field(default=None, max_length=4000)
     recommendations: list[str] | None = Field(default=None, max_length=20)
     observations: list[DefectObservation] | None = Field(default=None, max_length=200)
-    structural_grade: int | None = Field(default=None, ge=0, le=5)
-    operational_grade: int | None = Field(default=None, ge=0, le=5)
+    # 환경부 지침 표 6.1: 조사구간(맨홀 대 맨홀) 상태는 정수 등급이 아니라 상태점수다.
+    # 단위구간 등급의 평균이라 2.75 같은 값이 나오고, 최저값은 1.0이다(0등급 없음).
+    structural_grade: float | None = Field(default=None, ge=1.0, le=5.0)
+    operational_grade: float | None = Field(default=None, ge=1.0, le=5.0)
+    # 위 점수를 환산한 정수 등급(표 6.3 / 6.4). 정비시급성 판단과 집계표에 쓴다.
+    structural_grade_class: int | None = Field(default=None, ge=1, le=5)
+    operational_grade_class: int | None = Field(default=None, ge=1, le=5)
+    segment_count: int | None = Field(default=None, ge=1)
+    segment_length_m: float | None = Field(default=None, gt=0.0)
+    # 결함점수 배점에 지침 미확인 추정값이 섞였는지. 근거를 밝히는 데 쓴다.
+    grade_scores_estimated: bool | None = None
     summary_model: str | None = Field(default=None, max_length=64)
 
 
@@ -86,8 +95,14 @@ class ReportResponse(BaseModel):
     assessment: str | None = None
     recommendations: list[str] = Field(default_factory=list)
     observations: list[DefectObservation] = Field(default_factory=list)
-    structural_grade: int | None = None
-    operational_grade: int | None = None
+    # 조사구간 상태점수(소수) + 환산 정수 등급. 환경부 지침 제6장 참조.
+    structural_grade: float | None = None
+    operational_grade: float | None = None
+    structural_grade_class: int | None = None
+    operational_grade_class: int | None = None
+    segment_count: int | None = None
+    segment_length_m: float | None = None
+    grade_scores_estimated: bool | None = None
     summary_model: str | None = None
 
     generated_at: datetime

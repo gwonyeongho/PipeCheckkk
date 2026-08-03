@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from app.domain.reports.document import DEFECT_TYPE_LABELS, FAILURE_LABELS, SEVERITY_LABELS
 
+from .grading import grade_state, grade_urgency
 from .models import (
     DefectFact,
     DefectObservation,
@@ -18,18 +19,9 @@ from .models import (
     StateGrades,
 )
 
-GRADE_LABELS: dict[int, str] = {
-    0: "결함 미확인",
-    1: "양호",
-    2: "경미한 결함 확인",
-    3: "보통",
-    4: "불량",
-    5: "매우 불량",
-}
-
-
 def grade_label(grade: int) -> str:
-    return GRADE_LABELS.get(grade, "판정 불가")
+    """환경부 지침 표 6.3 / 6.4의 상태 표현. 0등급은 지침에 없다 — 최저가 1등급이다."""
+    return grade_state(grade)
 
 
 def _describe(defect: DefectFact) -> str:
@@ -38,12 +30,22 @@ def _describe(defect: DefectFact) -> str:
     return f"{defect.position_m:g}m 지점 {kind}({level})"
 
 
+def _grade_phrase(score: float, grade: int) -> str:
+    """조사구간 상태점수와 환산 등급을 함께 쓴다.
+
+    지침 표 6.1이 조사구간 값을 "별도의 등급 없이 상태점수 형태로 제시"하라고 하므로
+    점수를 앞세우고, 읽는 쪽이 시급성을 판단할 수 있게 등급과 상태를 덧붙인다.
+    """
+    return f"{score:g}점({grade}등급, {grade_state(grade)})"
+
+
 def render_fallback_narrative(facts: SessionFacts, grades: StateGrades) -> ReportNarrative:
     if facts.defect_total == 0:
         return ReportNarrative(
             assessment=(
                 f"{facts.region}의 이번 탐사에서 결함 미확인. "
-                "구조적·운영적 상태등급 모두 결함 미확인으로 산정됨."
+                f"단위구간 {grades.segment_count}개소 전부 결함점수 0점으로, "
+                "구조적·운영적 조사구간 상태점수 모두 1점(1등급, 매우 좋음)으로 산정됨."
             ),
             recommendations=["정기 점검 주기에 따른 재점검 필요."],
         )
@@ -58,8 +60,9 @@ def render_fallback_narrative(facts: SessionFacts, grades: StateGrades) -> Repor
     if warning:
         sentences.append(f"주의 등급 결함 {len(warning)}건 확인됨.")
     sentences.append(
-        f"구조적 상태등급 {grades.structural}등급({grade_label(grades.structural)}), "
-        f"운영적 상태등급 {grades.operational}등급({grade_label(grades.operational)})으로 산정됨."
+        f"단위구간 {grades.segment_count}개소(구간당 {grades.segment_length_m:g}m) 기준으로 "
+        f"구조적 조사구간 상태점수 {_grade_phrase(grades.structural, grades.structural_grade)}, "
+        f"운영적 조사구간 상태점수 {_grade_phrase(grades.operational, grades.operational_grade)}로 산정됨."
     )
     if facts.dropped_defect_count:
         sentences.append(
@@ -73,10 +76,22 @@ def render_fallback_narrative(facts: SessionFacts, grades: StateGrades) -> Repor
         recommendations.append(
             f"{nearest.position_m:g}m 지점 {kind}에 대한 정밀 조사 및 보수 우선 검토 필요."
         )
+    # 지침 제6장 <상태등급 활용 예시>: 조사구간 구조적 상태등급 4.0 이상이면
+    # 조사구간 전체에 대해 갱신 또는 교체를 진행해야 한다.
+    if grades.structural >= 4.0:
+        recommendations.append(
+            f"구조적 조사구간 상태점수 {grades.structural:g}점으로 4.0 이상에 해당하여 "
+            "조사구간 전체에 대한 갱신 또는 교체 진행 필요."
+        )
     if warning:
         recommendations.append("주의 등급 결함 구간은 차기 점검 시 상태 변화 재확인 필요.")
-    if grades.operational >= 3:
+    if grades.operational_grade >= 3:
         recommendations.append("통수 능력 저해 구간에 대한 고압 세정 검토 필요.")
+    if grades.structural_grade >= 3 or grades.operational_grade >= 3:
+        recommendations.append(
+            f"정비시급성 구조적 {grade_urgency(grades.structural_grade)} · "
+            f"운영적 {grade_urgency(grades.operational_grade)} 수준으로 판단됨."
+        )
     if not recommendations:
         recommendations.append("확인된 결함은 경미하며 정기 점검 주기 내 관찰 유지.")
 

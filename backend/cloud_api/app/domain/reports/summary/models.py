@@ -71,10 +71,24 @@ class SessionFacts(BaseModel):
 
 
 class StateGrades(BaseModel):
-    """구조적 / 운영적 상태등급. 코드가 계산하며 모델은 인용만 한다."""
+    """구조적 / 운영적 상태등급 — 환경부 지침 제6장.
 
-    structural: int = Field(ge=0, le=5)
-    operational: int = Field(ge=0, le=5)
+    `structural`/`operational`은 **조사구간(맨홀 대 맨홀) 상태점수**다. 단위구간 등급의
+    평균이라 2.75처럼 소수가 나오며, 지침 표 6.1이 "별도의 등급 없이 상태점수 형태로
+    제시"하라고 정한 값이다.
+
+    `structural_grade`/`operational_grade`는 그 점수를 정수 등급으로 환산한 것으로,
+    보고서 요약 문장과 정비시급성 판단에 쓴다. 코드가 계산하며 모델은 인용만 한다.
+    """
+
+    structural: float = Field(ge=1.0, le=5.0)
+    operational: float = Field(ge=1.0, le=5.0)
+    structural_grade: int = Field(ge=1, le=5)
+    operational_grade: int = Field(ge=1, le=5)
+    segment_count: int = Field(default=1, ge=1)
+    segment_length_m: float = Field(default=2.5, gt=0.0)
+    # 배점 중 지침 미확인 추정값이 섞였는지. 보고서에 근거를 밝히는 데 쓴다.
+    uses_estimated_scores: bool = False
 
 
 class ReportNarrative(BaseModel):

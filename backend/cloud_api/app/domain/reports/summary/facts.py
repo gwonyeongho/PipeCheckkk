@@ -15,10 +15,6 @@ from .models import DefectFact, DefectType, SessionFacts, Severity, StateGrades
 # 조용히 잘라내지 않는다.
 MAX_PROMPT_DEFECTS = 30
 
-# 구조적 결함은 관 자체의 손상, 운영적 결함은 통수 능력 저해로 분류한다.
-STRUCTURAL_DEFECTS = frozenset({DefectType.CRACK, DefectType.SURFACE_DAMAGE})
-OPERATIONAL_DEFECTS = frozenset({DefectType.BLOCKAGE, DefectType.DEBRIS, DefectType.ROOT})
-
 
 def bounded_number(value: object, *, minimum: float, maximum: float) -> float:
     try:
@@ -106,28 +102,31 @@ def build_session_facts(
     )
 
 
-def _grade_for(defects: list[DefectFact], categories: frozenset[DefectType]) -> int:
-    """상태등급 0(결함 없음) ~ 5(매우 불량).
+def compute_grades(
+    facts: SessionFacts, *, pipe_type: str | None = None, pipe_length_m: float | None = None
+) -> StateGrades:
+    """환경부 지침 제6장 절차로 상태등급을 판정한다.
 
-    NOTE: 환경부 하수관로 상태평가 기준으로 검증되지 않은 임시 규칙이다.
-    실제 등급 산정 기준이 확정되면 이 함수만 교체하면 된다.
+    1단계 단위구간(결함점수 최대값) → 2단계 조사구간(단위구간 등급 평균).
+    실제 계산은 `grading.py`에 있다 — 지침 조항과 1:1로 대응시켜 두려는 것이다.
     """
-    matched = [defect for defect in defects if defect.defect_type in categories]
-    if not matched:
-        return 0
-    critical = sum(1 for defect in matched if defect.severity is Severity.CRITICAL)
-    warning = sum(1 for defect in matched if defect.severity is Severity.WARNING)
-    if critical:
-        return 5 if critical >= 2 else 4
-    if warning:
-        return 3 if warning >= 2 else 2
-    return 1
+    from .grading import average_grade, build_segments, is_score_estimated
 
+    segments = build_segments(facts, pipe_type=pipe_type, pipe_length_m=pipe_length_m)
+    structural = average_grade([segment.structural_grade for segment in segments])
+    operational = average_grade([segment.operational_grade for segment in segments])
 
-def compute_grades(facts: SessionFacts) -> StateGrades:
     return StateGrades(
-        structural=_grade_for(facts.defects, STRUCTURAL_DEFECTS),
-        operational=_grade_for(facts.defects, OPERATIONAL_DEFECTS),
+        structural=structural,
+        operational=operational,
+        # 요약 문장과 정비시급성에는 정수 등급이 필요하다. 점수를 그대로 환산하지 않고
+        # 반올림하면 2.5가 3등급이 되어 지침의 점수 구간과 어긋나므로, 조사구간 점수를
+        # 그대로 등급 구간에 대입하지 않고 가장 가까운 정수 등급으로 올림한다.
+        structural_grade=max(1, min(5, round(structural))),
+        operational_grade=max(1, min(5, round(operational))),
+        segment_count=len(segments),
+        segment_length_m=segments[0].end_m - segments[0].start_m if segments else 2.5,
+        uses_estimated_scores=any(is_score_estimated(defect) for defect in facts.defects),
     )
 
 
