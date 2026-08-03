@@ -1,0 +1,293 @@
+from __future__ import annotations
+
+import json
+from datetime import datetime, timezone
+from pathlib import Path
+
+from pymongo import UpdateOne
+from pymongo.asynchronous.database import AsyncDatabase
+
+from app.db.sequence import get_next_sequence
+
+# 엔진 산출물 위치. cloud_api 와 priority_engine 은 같은 backend/ 아래 형제입니다.
+ENGINE_ROOT = Path(__file__).resolve().parents[4] / "priority_engine"
+ENGINE_DATA = ENGINE_ROOT / "data"
+
+SCORES_FILE = "priority_scores.json"
+SIDO_FILE = "priority_by_sido.json"
+MASTER_FILE = "districts_master.json"
+DONGS_FILE = "admin_dongs_master.json"
+GEOJSON_FILE = "municipality_boundaries.geojson"
+# 읍면동 경계 (전국). 점수 단위는 시군구이므로 동은 경계·이름·침하 이력만.
+DONGS_GEOJSON_FILE = "admin_dongs.geojson"
+
+
+class EngineOutputMissing(RuntimeError):
+    pass
+
+
+def data_dir(override: Path | None = None) -> Path:
+    return override or ENGINE_DATA
+
+
+def read_json(path: Path) -> dict | list:
+    if not path.exists():
+        raise EngineOutputMissing(
+            f"{path} 가 없습니다. priority_engine 에서 `python3 run.py` 를 먼저 실행하세요."
+        )
+    with path.open(encoding="utf-8") as handle:
+        return json.load(handle)
+
+
+async def ensure_districts(database: AsyncDatabase, directory: Path) -> dict[str, int]:
+    # districts 를 채우고 {sgg_code: district_id} 를 돌려줍니다.
+    #
+    # 기존 컨벤션대로 counters 기반 int id 를 씁니다. sgg_code 가 unique 이므로
+    # 재적재해도 같은 id 가 유지됩니다. sessions.district_id 가 이 id 를 참조합니다.
+    master = read_json(directory / MASTER_FILE)
+
+    existing = {
+        document["sgg_code"]: document["id"]
+        async for document in database.districts.find({}, {"sgg_code": 1, "id": 1})
+    }
+
+    operations: list[UpdateOne] = []
+    for row in master:
+        code = row["sgg_code"]
+        district_id = existing.get(code)
+        if district_id is None:
+            district_id = await get_next_sequence(database, "districts")
+            existing[code] = district_id
+
+        operations.append(
+            UpdateOne(
+                {"sgg_code": code},
+                {
+                    "$set": {
+                        "sido_code": row.get("sido_code"),
+                        "sido_name": row.get("sido_name"),
+                        "sgg_name": row.get("sgg_name"),
+                        "full_name": row.get("full_name"),
+                        "boundary_version": row.get("boundary_version", "ver20251231"),
+                        "updated_at": datetime.now(timezone.utc),
+                    },
+                    "$setOnInsert": {"id": district_id, "sgg_code": code},
+                },
+                upsert=True,
+            )
+        )
+
+    if operations:
+        await database.districts.bulk_write(operations, ordered=False)
+
+    return existing
+
+
+async def load_admin_dongs(database: AsyncDatabase, directory: Path) -> int:
+    path = directory / DONGS_FILE
+    if not path.exists():
+        return 0
+
+    dongs = read_json(path)
+    operations = []
+    for row in dongs:
+        operations.append(
+            UpdateOne(
+                {"adm_code": row["adm_code"]},
+                {
+                    "$set": {
+                        "sgg_code": row.get("sgg_code"),
+                        "sgg_name": row.get("sgg_name"),
+                        "adm_name": row.get("adm_name"),
+                        "center_lat": row.get("center_lat"),
+                        "center_lng": row.get("center_lng"),
+                    },
+                    "$setOnInsert": {"adm_code": row["adm_code"]},
+                },
+                upsert=True,
+            )
+        )
+    if operations:
+        await database.admin_dongs.bulk_write(operations, ordered=False)
+    return len(operations)
+
+
+async def compare_with_previous(
+    database: AsyncDatabase, batch_id: str, scores: list[dict]
+) -> dict:
+    # 직전 배치와 순위를 비교합니다.
+    #
+    # 값이 같은데 순위가 달라졌다면 모델이 바뀐 것이고, 값이 다르면 데이터가 갱신된
+    # 것입니다. input_digest 와 함께 보면 두 원인을 구분할 수 있습니다.
+    previous = None
+    cursor = (
+        database.priority_batches.find({"status": "COMPLETED"})
+        .sort("finished_at", -1)
+        .limit(20)
+    )
+    async for document in cursor:
+        # 점수 문서는 **엔진 batch_id** 로 저장됩니다. 배치 문서의 batch_id 는
+        # /recalculate 가 만든 임시 id(pending-...)일 수 있어, 그걸로 점수를
+        # 찾으면 늘 빈 결과가 나와 "순위 변동 None" 이 됩니다.
+        candidate = document.get("engine_batch_id") or document["batch_id"]
+        if candidate != batch_id:
+            previous = dict(document, engine_batch_id=candidate)
+            break
+
+    if previous is None:
+        return {"previous_batch_id": None, "changed_ranks": None, "max_rank_shift": None}
+
+    previous_id = previous["engine_batch_id"]
+    old = {
+        document["sgg_code"]: document["rank"]
+        async for document in database.priority_scores.find(
+            {"batch_id": previous_id}, {"sgg_code": 1, "rank": 1}
+        )
+    }
+    if not old:
+        return {
+            "previous_batch_id": previous_id,
+            "changed_ranks": None,
+            "max_rank_shift": None,
+        }
+
+    changed = 0
+    biggest = 0
+    for row in scores:
+        before = old.get(row["sgg_code"])
+        if before is None:
+            continue
+        shift = abs(row["rank"] - before)
+        if shift:
+            changed += 1
+            biggest = max(biggest, shift)
+
+    return {
+        "previous_batch_id": previous_id,
+        "changed_ranks": changed,
+        "max_rank_shift": biggest,
+    }
+
+
+async def load_scores(
+    database: AsyncDatabase, directory: Path | None = None
+) -> dict:
+    # 엔진 산출물을 Mongo 에 적재합니다. batch 단위로 이력이 쌓입니다.
+    directory = data_dir(directory)
+    payload = read_json(directory / SCORES_FILE)
+
+    if not isinstance(payload, dict) or "meta" not in payload:
+        raise EngineOutputMissing(
+            f"{SCORES_FILE} 에 meta 봉투가 없습니다. 엔진을 최신 버전으로 다시 실행하세요."
+        )
+
+    meta = payload["meta"]
+    districts = payload["districts"]
+    batch_id = meta["batch_id"]
+    calculated_at = datetime.now(timezone.utc)
+
+    code_to_id = await ensure_districts(database, directory)
+    await load_admin_dongs(database, directory)
+
+    documents = []
+    for row in districts:
+        code = row["sgg_code"]
+        documents.append(
+            {
+                "batch_id": batch_id,
+                "district_id": code_to_id.get(code),
+                "sgg_code": code,
+                "full_name": row.get("full_name"),
+                "sido_code": row.get("sido_code"),
+                "sido_name": row.get("sido_name"),
+                "score": row.get("score"),
+                "rank": row.get("rank"),
+                "grade": row.get("grade"),
+                "grade_label": row.get("grade_label"),
+                "percentile": row.get("percentile"),
+                "sido_rank": row.get("sido_rank"),
+                "sido_count": row.get("sido_count"),
+                "pipe_total_length_km": row.get("pipe_total_length_km"),
+                "features": row.get("features") or {},
+                "contributions": row.get("contributions") or {},
+                "contribution_shares": row.get("contribution_shares") or {},
+                "missing_features": row.get("missing_features") or [],
+                "model_version": meta["model_version"],
+                "calculated_at": calculated_at,
+            }
+        )
+
+    comparison = await compare_with_previous(database, batch_id, documents)
+
+    # 같은 batch 를 다시 적재하면 갈아끼웁니다. 배치는 입력 지문 기반이라
+    # 같은 batch_id 는 같은 입력을 뜻합니다.
+    await database.priority_scores.delete_many({"batch_id": batch_id})
+    if documents:
+        await database.priority_scores.insert_many(documents)
+
+    sido_path = directory / SIDO_FILE
+    if sido_path.exists():
+        sido_payload = read_json(sido_path)
+        rows = (
+            sido_payload.get("sido", [])
+            if isinstance(sido_payload, dict)
+            else sido_payload
+        )
+        await database.priority_by_sido.delete_many({"batch_id": batch_id})
+        if rows:
+            await database.priority_by_sido.insert_many(
+                [dict(row, batch_id=batch_id) for row in rows]
+            )
+
+    await database.priority_meta.update_one(
+        {"batch_id": batch_id},
+        {"$set": dict(meta, batch_id=batch_id, calculated_at=calculated_at)},
+        upsert=True,
+    )
+
+    return {
+        "batch_id": batch_id,
+        "district_count": len(documents),
+        "model_version": meta["model_version"],
+        "input_digest": meta.get("input_digest"),
+        **comparison,
+    }
+
+
+async def register_direct_load(database: AsyncDatabase, result: dict) -> dict:
+    """스크립트 직접 적재를 배치 기록으로 남깁니다.
+
+    라우터의 `latest_batch_id()` 는 `priority_batches` 를 먼저 보고, 거기서
+    COMPLETED 를 찾으면 그대로 씁니다. 스크립트 적재가 이 기록을 남기지 않으면
+    과거에 `/recalculate` 로 만든 배치가 계속 최신으로 뽑혀서 **새로 적재한
+    결과가 영구히 무시됩니다** (2026-08-03에 실제로 발생: 8/3 적재본이 있는데
+    API 가 7/31 배치를 계속 반환).
+    """
+    now = datetime.now(timezone.utc)
+    batch_id = result["batch_id"]
+    await database.priority_batches.update_one(
+        {"batch_id": batch_id},
+        {
+            "$set": {
+                "status": "COMPLETED",
+                "finished_at": now,
+                "engine_batch_id": batch_id,
+                "model_version": result["model_version"],
+                "input_digest": result.get("input_digest"),
+                "district_count": result["district_count"],
+                "previous_batch_id": result.get("previous_batch_id"),
+                "changed_ranks": result.get("changed_ranks"),
+                "max_rank_shift": result.get("max_rank_shift"),
+            },
+            "$setOnInsert": {
+                "batch_id": batch_id,
+                "queued_at": now,
+                "started_at": now,
+                # 어떤 경로로 들어온 배치인지 남깁니다. /recalculate 로 만든
+                # 배치는 임시 id(pending-...)를 갖는 반면 이쪽은 엔진 id 입니다.
+                "source": "script",
+            },
+        },
+        upsert=True,
+    )
+    return {"batch_id": batch_id, "registered_at": now}
