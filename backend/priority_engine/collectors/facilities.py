@@ -364,5 +364,131 @@ def main() -> None:
     print(f"→ {args.out} ({len(payload)}개)")
 
 
+# ---------------------------------------------------------------- 자체 검증
+
+
+def _self_test() -> int:
+    failures = 0
+
+    def check(label: str, condition: bool, detail: str = "") -> None:
+        nonlocal failures
+        if condition:
+            print(f"  [OK  ] {label}")
+        else:
+            failures += 1
+            print(f"  [FAIL] {label}  {detail}")
+
+    print("날짜 파싱")
+    check("하이픈", parse_date("1990-06-15") == date(1990, 6, 15))
+    check("점 구분", parse_date("2010.01.01") == date(2010, 1, 1))
+    check("슬래시·한 자리", parse_date("2010/1/1") == date(2010, 1, 1))
+    check("None·빈 값 → None", parse_date(None) is None and parse_date(" ") is None)
+    check("연-월만 있으면 None", parse_date("2010-01") is None)
+    check("불가능한 날짜 → None (예외 없음)", parse_date("2010-13-01") is None)
+    check("쓰레기 값 → None", parse_date("미정") is None)
+
+    print()
+    print("숫자·이름 정규화")
+    check("천단위 구분자", to_number("1,000.5") == 1000.5)
+    check("결측 표기 → None",
+          all(to_number(v) is None for v in (None, "", "-", "null")), "")
+    check("이름 공백 제거", normalize_name("동구 처리장") == "동구처리장")
+    check("None → 빈 문자열", normalize_name(None) == "")
+
+    print()
+    print("시설 연령 집계")
+    from mapping.sgg_normalize import SggResolver
+
+    resolver = SggResolver.from_rows([
+        {"sgg_code": "29110", "sido_name": "광주광역시", "sgg_name": "동구",
+         "full_name": "광주광역시 동구"},
+        {"sgg_code": "29140", "sido_name": "광주광역시", "sgg_name": "서구",
+         "full_name": "광주광역시 서구"},
+    ])
+
+    facility_rows = [
+        # 같은 이름의 처리장이 두 계열: 노후도 지표이므로 오래된 쪽(1990)을 써야 함
+        {COL_SIDO: "광주광역시", COL_NAME: "동구처리장", COL_START: "1990-06-15"},
+        {COL_SIDO: "광주광역시", COL_NAME: "동구처리장", COL_START: "2010-01-01"},
+        # 가동개시일이 없으면 준공일로 대체
+        {COL_SIDO: "광주광역시", COL_NAME: "준공만", COL_COMPLETE: "2005-03-01"},
+        # 날짜가 둘 다 없으면 제외
+        {COL_SIDO: "광주광역시", COL_NAME: "무일자"},
+        # 기준일(2024-12-31) 이후 가동 예정: 연령 0으로 두면 최우수로 잡히므로 제외
+        {COL_SIDO: "광주광역시", COL_NAME: "미래", COL_START: "2026-01-01"},
+        # 광역 처리장: 시도가 달라도 시설명만으로 매칭되어야 함
+        {COL_SIDO: "서울특별시", COL_NAME: "광역센터", COL_START: "2000-12-31"},
+    ]
+    sewer_rows = [
+        {COL_SIDO: "광주광역시", COL_SGG: "동구", COL_SEWER_PLANT: "동구처리장",
+         COL_SEWER_LENGTH: "1000"},
+        # 공백 차이는 정규화로 흡수 — 같은 처리장으로 매칭
+        {COL_SIDO: "광주광역시", COL_SGG: "동구", COL_SEWER_PLANT: "동구 처리장",
+         COL_SEWER_LENGTH: "500"},
+        {COL_SIDO: "광주광역시", COL_SGG: "동구", COL_SEWER_PLANT: "준공만",
+         COL_SEWER_LENGTH: "500"},
+        # 시도+시설명 매칭 실패 → 시설명 단독(광역) 매칭. 연장 결측이라 가중치 0
+        {COL_SIDO: "광주광역시", COL_SGG: "서구", COL_SEWER_PLANT: "광역센터",
+         COL_SEWER_LENGTH: ""},
+        # 처리시설 목록에 없는 처리장
+        {COL_SIDO: "광주광역시", COL_SGG: "동구", COL_SEWER_PLANT: "없는처리장",
+         COL_SEWER_LENGTH: "100"},
+        # 시군구 미해결
+        {COL_SIDO: "없는도", COL_SGG: "없는시", COL_SEWER_PLANT: "동구처리장"},
+    ]
+
+    aggregated, stats = aggregate(facility_rows, sewer_rows, resolver)
+
+    check("날짜 없는 시설 제외 집계", stats["no_date"] == 1, str(stats["no_date"]))
+    check("미래 가동 시설 제외 집계", stats["future_date"] == 1, str(stats["future_date"]))
+    check("정확 매칭 3 / 광역 매칭 1",
+          stats["matched_exact"] == 3 and stats["matched_name_only"] == 1, str(stats))
+    check("미매칭 1 / 시군구 미해결 1",
+          stats["unmatched_plant"] == 1 and stats["unresolved_sgg"] == 1, str(stats))
+    check("연장 결측 1행", stats["no_length"] == 1, str(stats["no_length"]))
+
+    age_1990 = (REFERENCE_DATE - date(1990, 6, 15)).days / DAYS_PER_YEAR
+    age_2005 = (REFERENCE_DATE - date(2005, 3, 1)).days / DAYS_PER_YEAR
+    age_2000 = (REFERENCE_DATE - date(2000, 12, 31)).days / DAYS_PER_YEAR
+
+    donggu = aggregated["29110"]
+    expected = (age_1990 * 1500 + age_2005 * 500) / 2000
+    check("연장 가중 평균 연령", donggu["facility_avg_age_years"] == round(expected, 3),
+          f"{donggu['facility_avg_age_years']} vs {round(expected, 3)}")
+    check("같은 이름 두 계열이면 오래된 쪽 (보수적)",
+          donggu["plants"]["동구처리장"] == round(age_1990, 1),
+          str(donggu["plants"]))
+    check("준공일 대체 시설도 포함", donggu["plant_count"] == 2, str(donggu["plants"]))
+    # 최고령·최저령은 처리장 목록(소수 1자리 반올림)에서 계산됩니다.
+    check("최고령 시설 기록",
+          donggu["oldest_facility"] == "동구처리장"
+          and donggu["facility_max_age_years"] == round(age_1990, 1),
+          str((donggu["oldest_facility"], donggu["facility_max_age_years"])))
+    check("최저령 = 준공만", donggu["facility_min_age_years"] == round(age_2005, 1),
+          str(donggu["facility_min_age_years"]))
+    check("매칭 연장 합", donggu["matched_pipe_length"] == 2000.0,
+          str(donggu["matched_pipe_length"]))
+
+    seogu = aggregated["29140"]
+    check("연장이 전부 결측이면 중앙값으로 대체",
+          seogu["facility_avg_age_years"] == round(age_2000, 1),
+          str(seogu["facility_avg_age_years"]))
+    check("가중치 0 이어도 처리장 목록에는 남음",
+          seogu["plant_count"] == 1 and seogu["matched_pipe_length"] == 0.0,
+          str(seogu))
+    check("연령은 전부 양수",
+          all(row["facility_avg_age_years"] > 0 for row in aggregated.values()), "")
+
+    print()
+    if failures:
+        print(f"실패 {failures}건")
+    else:
+        print("전부 통과")
+    return 1 if failures else 0
+
+
 if __name__ == "__main__":
-    main()
+    if len(sys.argv) > 1:
+        main()
+    else:
+        raise SystemExit(_self_test())
