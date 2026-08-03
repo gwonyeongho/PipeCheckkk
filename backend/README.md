@@ -71,4 +71,4 @@ docker exec sewer-cloud-api python3 scripts/migrate_districts_id.py
   없어서 재생성도 못 한다 — 자세한 내용은 [../infra/README.md](../infra/README.md).
 * `cloud_api/.env.example` 말미에 적어 둔 대로, 서버 `.env` 의 `UPLOAD_TOKEN` /
   `MEDIA_URL_PREFIX` / `MAX_UPLOAD_BYTES` 는 코드에서 읽지 않는다.
-  `MAX_UPLOAD_BYTES` 는 `app/domain/media/router.py` 에 10MB 로 하드코딩돼 있다.
+  `MAX_UPLOAD_BYTES` 는 `app/domain/media/router.py` 에 10MB 로 하드코딩

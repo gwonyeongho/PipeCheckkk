@@ -92,7 +92,7 @@ Jenkins `Verify Deploy`가 실패합니다.
 maplibre 버전을 올려 파일명이 바뀌면 플러그인이 빌드를 멈춥니다 — 조용히 넘기면
 배포 후에야 404로 드러나기 때문에 일부러 그렇게 했습니다.
 
-증상이 재발하면 이 두 가지를 먼저 확인하세요.
+증상이 재발하면 이 두 가지를 먼저 확인
 
 ```bash
 curl -sI https://i15c102.p.ssafy.io/maplibre/maplibre-gl-worker.mjs   # 200 + application/javascript

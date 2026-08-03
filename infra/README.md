@@ -96,7 +96,7 @@ infra/
 
 Dockerfile은 각 소스 폴더 옆에 둔다. `infra/`로 옮기면 빌드 컨텍스트를 저장소
 루트로 잡아야 하고, 그러면 `ai/3d_gsplat` 등 무관한 대용량 디렉터리까지 빌드
-컨텍스트로 전송된다.
+컨텍스트로 전송
 
 단, **cloud-api 의 빌드 컨텍스트는 `backend/` 다** (`backend/cloud_api/` 가 아니다).
 Dockerfile 이 `priority_engine/data` 를 이미지에 굽는데 docker 는 컨텍스트 밖을
