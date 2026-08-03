@@ -1,7 +1,8 @@
+import asyncio
 import logging
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, HTTPException, Request, Response, status
+from fastapi import APIRouter, HTTPException, Query, Request, Response, status
 from fastapi.responses import HTMLResponse
 from pymongo import ReturnDocument
 from starlette.concurrency import run_in_threadpool
@@ -13,6 +14,7 @@ from app.domain.reports.schema import (
     ReportResponse,
     ReportSummaryUpdateRequest,
 )
+from app.domain.reports.summary import generate_report_summary, to_update_payload
 
 logger = logging.getLogger(__name__)
 
@@ -116,17 +118,87 @@ async def load_report_context(
     return report, defects
 
 
+# 같은 보고서에 대한 요약 생성이 겹치지 않게 한다. 프론트에서 「보고서 출력」을
+# 두 번 누르면 LLM 호출이 두 벌 나가고 나중 것이 앞의 것을 덮어쓴다.
+_summary_locks: dict[int, asyncio.Lock] = {}
+
+
+def summary_lock(report_id: int) -> asyncio.Lock:
+    return _summary_locks.setdefault(report_id, asyncio.Lock())
+
+
+async def ensure_report_summary(
+    database, report_id: int, report: dict, defects: list[dict], *, refresh: bool = False
+) -> dict:
+    """서술형 요약이 없으면 지금 만들어 저장하고, 채워진 보고서를 돌려준다.
+
+    첫 PDF 다운로드에서 한 번 돌고 그 뒤로는 저장된 값을 그대로 쓴다. 생성이
+    실패해도 원래 보고서를 그대로 돌려준다 — 요약이 없다고 PDF까지 막을 이유는
+    없고, 양식은 요약 없이도 렌더된다(`document.build_rows`).
+    """
+    if report.get("assessment") and not refresh:
+        return report
+
+    async with summary_lock(report_id):
+        # 락을 기다리는 동안 다른 요청이 채웠을 수 있다.
+        if not refresh:
+            current = await database.reports.find_one({"id": report_id})
+            if current is not None and current.get("assessment"):
+                return convert_report(current).model_dump()
+
+        try:
+            # LLM 호출은 블로킹이라 이벤트 루프에서 직접 돌리면 서버가 멈춘다.
+            summary = await run_in_threadpool(generate_report_summary, report, defects)
+        except Exception:
+            logger.exception("report %s: 서술형 요약 생성 실패", report_id)
+            return report
+
+        document = await database.reports.find_one_and_update(
+            {"id": report_id},
+            {"$set": to_update_payload(summary)},
+            return_document=ReturnDocument.AFTER,
+        )
+        if document is None:
+            return report
+
+        logger.info(
+            "report %s: 요약 생성 완료 (%s, %s, 사진 판독 %d건, %.0fms)",
+            report_id,
+            summary.status,
+            summary.source_model,
+            summary.vision_described_count,
+            summary.latency_ms,
+        )
+        return convert_report(document).model_dump()
+
+
 @router.get("/reports/{report_id}/document", response_class=HTMLResponse)
-async def get_report_document(report_id: int, request: Request) -> HTMLResponse:
+async def get_report_document(
+    report_id: int,
+    request: Request,
+    refresh: bool = Query(default=False, description="요약을 다시 생성한다"),
+) -> HTMLResponse:
     """양식 HTML. 미리보기·디버깅용이며 PDF는 아래 엔드포인트를 쓴다."""
-    report, defects = await load_report_context(request.app.state.database, report_id)
+    database = request.app.state.database
+    report, defects = await load_report_context(database, report_id)
+    report = await ensure_report_summary(database, report_id, report, defects, refresh=refresh)
     return HTMLResponse(render_report_document(report, defects))
 
 
 @router.get("/reports/{report_id}/document.pdf")
-async def get_report_pdf(report_id: int, request: Request) -> Response:
-    """양식을 A4 PDF로 내려준다. 프론트의 「보고서 출력」 버튼이 이걸 호출한다."""
-    report, defects = await load_report_context(request.app.state.database, report_id)
+async def get_report_pdf(
+    report_id: int,
+    request: Request,
+    refresh: bool = Query(default=False, description="요약을 다시 생성한다"),
+) -> Response:
+    """양식을 A4 PDF로 내려준다. 프론트의 「보고서 출력」 버튼이 이걸 호출한다.
+
+    요약이 아직 없으면 여기서 LLM을 돌려 채운 뒤 렌더한다. 그래서 첫 다운로드는
+    모델 응답만큼 느리고, 같은 보고서의 두 번째 다운로드부터는 저장된 요약을 쓴다.
+    """
+    database = request.app.state.database
+    report, defects = await load_report_context(database, report_id)
+    report = await ensure_report_summary(database, report_id, report, defects, refresh=refresh)
 
     # WeasyPrint는 blocking이라 이벤트 루프에서 직접 돌리면 서버가 멈춘다.
     try:

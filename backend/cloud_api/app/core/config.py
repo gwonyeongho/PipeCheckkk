@@ -9,6 +9,22 @@ class Settings(BaseSettings):
     mongodb_db_name: str = "sewer_inspection"
     media_root: str = "/app/media"
 
+    # 보고서 서술형 요약을 만드는 LLM. 키가 없으면 요약은 규칙 기반으로 돌아가고
+    # PDF는 그대로 나온다 — 설정 누락이 다운로드를 막지는 않는다.
+    llm_enabled: bool = True
+    llm_api_base_url: str = ""
+    llm_api_key: str = ""
+    llm_model: str = ""
+    # 사진 판독용 모델. 비워 두면 llm_model을 그대로 쓴다.
+    llm_vision_model: str = ""
+    llm_timeout_s: float = 60.0
+    llm_describe_images: bool = True
+    # 사진 판독은 결함 1건당 호출 1회라 지연이 결함 수에 비례한다. 상한을 둔다.
+    llm_max_vision_defects: int = 8
+    # 사진 1장을 이 크기 이하로 줄여 보낸다. SSAFY GMS는 요청 본문이 약 100KB를
+    # 넘으면 400을 내고, base64가 약 1.37배로 부풀린다.
+    llm_image_budget_bytes: int = 60 * 1024
+
     model_config = SettingsConfigDict(
         env_file=".env",
         env_file_encoding="utf-8",

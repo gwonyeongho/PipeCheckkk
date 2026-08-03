@@ -433,7 +433,7 @@ export default function InspectionReport({
             <button
               onClick={downloadReportPdf}
               disabled={isDownloadingPdf}
-              title="선택한 보고서를 조사 보고서 양식 PDF로 내려받습니다."
+              title="선택한 보고서를 조사 보고서 양식 PDF로 내려받습니다. 종합 평가를 아직 만들지 않은 보고서는 첫 내려받기에서 생성하므로 시간이 더 걸립니다."
               className="flex items-center space-x-1.5 px-4 h-10 bg-white hover:bg-[#f3f3fa] border border-[#c3c6d3] text-xs font-bold text-[#434751] rounded-lg transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-wait"
             >
               <Download className="w-4 h-4 text-[#737782]" />
