@@ -857,7 +857,13 @@ export default function App() {
         fetch(`${API_BASE_URL}/operators`, { cache: 'no-store' }),
         fetch(`${API_BASE_URL}/reports`, { cache: 'no-store' }),
       ]);
-      if (!sessionResponse.ok) return;
+      if (!sessionResponse.ok) {
+        // 비 2xx(대개 500)도 백엔드 문제입니다. 조용히 돌아가면 배너 표시·해제
+        // 경로를 통째로 건너뛰어, 가장 흔한 장애에서 배너가 안 뜹니다.
+        console.error('[backend] 세션 조회 실패:', sessionResponse.status);
+        setBackendDown(true);
+        return;
+      }
       const sessions = asArray(await sessionResponse.json());
       setSessionCount(sessions.length);
       const robots = robotResponse.ok ? asArray(await robotResponse.json()) as unknown as CloudRobot[] : [];
@@ -1018,6 +1024,14 @@ export default function App() {
   useEffect(() => {
     void loadCloudData();
   }, [loadCloudData]);
+
+  // 배너가 뜬 뒤의 복구 경로. 최초 로드는 1회뿐이라, 이 재시도가 없으면
+  // 백엔드가 살아나도 배너가 영영 남습니다. 정상일 때는 아무것도 안 합니다.
+  useEffect(() => {
+    if (!backendDown) return;
+    const interval = window.setInterval(() => void loadCloudData(), 30_000);
+    return () => window.clearInterval(interval);
+  }, [backendDown, loadCloudData]);
 
   useEffect(() => {
     void loadAgentData();

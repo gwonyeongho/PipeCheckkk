@@ -84,7 +84,13 @@ export default function PriorityMap({ active }: { active: boolean }) {
   const [tooltip, setTooltip] = useState<{ x: number; y: number } | null>(null);
   const [recalc, setRecalc] = useState<RecalcState | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
+  const [detailError, setDetailError] = useState<string | null>(null);
+  const [dongError, setDongError] = useState<string | null>(null);
   const loadedRef = useRef(false);
+  // state 가드는 POST 응답 후에야 세워져 비행 중 더블클릭이 통과합니다.
+  // ref 는 동기라 두 번째 클릭을 바로 막습니다.
+  const recalcBusyRef = useRef(false);
+  const pollTimerRef = useRef<number | null>(null);
 
   const mapBoxRef = useRef<HTMLDivElement | null>(null);
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
@@ -104,6 +110,11 @@ export default function PriorityMap({ active }: { active: boolean }) {
     aliveRef.current = true;
     return () => {
       aliveRef.current = false;
+      // 언마운트 후 남은 폴링 타이머를 회수합니다.
+      if (pollTimerRef.current != null) {
+        window.clearTimeout(pollTimerRef.current);
+        pollTimerRef.current = null;
+      }
     };
   }, []);
 
@@ -116,7 +127,9 @@ export default function PriorityMap({ active }: { active: boolean }) {
       try {
         const [geo, districts, sido] = await Promise.all([
           geojson ? Promise.resolve(geojson) : getPriorityGeojson(controller.signal),
-          getPriorityDistricts({ limit: 229 }, controller.signal),
+          // limit 은 api 쪽 기본값(서버 상한)에 맡깁니다. 229 를 박으면
+          // 행정구역이 늘었을 때 초과분이 조용히 잘립니다.
+          getPriorityDistricts(undefined, controller.signal),
           getPrioritySido(controller.signal),
         ]);
         setGeojson(geo);
@@ -145,19 +158,31 @@ export default function PriorityMap({ active }: { active: boolean }) {
     if (!selectedCode) {
       setDetail(null);
       setDongInfo(null);
+      setHistory(null);
+      setDetailError(null);
       return;
     }
     const controller = new AbortController();
     setDetailLoading(true);
+    setDetailError(null);
+    // 직전 선택의 상세·이력을 비웁니다. 남겨두면 빠르게 연타할 때 새 구역
+    // 이름 아래 이전 구역의 데이터가 응답 도착까지 그대로 보입니다.
+    setDetail(null);
+    setHistory(null);
     getPriorityDistrictDetail(selectedCode, controller.signal)
       .then((data) => setDetail(data))
       .catch((caught) => {
         if (!controller.signal.aborted) {
           console.error('[priority] 상세 조회 실패:', caught);
           setDetail(null);
+          setDetailError('상세 정보를 불러오지 못했습니다 — 다시 선택해 보세요.');
         }
       })
-      .finally(() => setDetailLoading(false));
+      .finally(() => {
+        // 연타로 취소된 요청의 finally 는 마이크로태스크라 **다음** 선택의
+        // 로딩 표시를 끕니다. 취소된 쪽은 손대지 않아야 합니다.
+        if (!controller.signal.aborted) setDetailLoading(false);
+      });
     // 읍면동 목록 (전국 구축 완료 — 모든 시군구에서 옵니다).
     getDistrictDongs(selectedCode, controller.signal)
       .then((data) => setDongInfo(data))
@@ -175,7 +200,9 @@ export default function PriorityMap({ active }: { active: boolean }) {
 
   // 동 경계는 시군구 단위로 처음 필요할 때 받아 캐시합니다 (전국 파일이 6.2 MB).
   useEffect(() => {
-    if (!dongSgg || dongCacheRef.current.has(dongSgg)) return;
+    if (!dongSgg) return;
+    setDongError(null);
+    if (dongCacheRef.current.has(dongSgg)) return;
     const controller = new AbortController();
     getDongGeojson(dongSgg, controller.signal)
       .then((geo) => {
@@ -185,7 +212,9 @@ export default function PriorityMap({ active }: { active: boolean }) {
       .catch((caught) => {
         if (!controller.signal.aborted) {
           console.error('[priority] 읍면동 경계 조회 실패:', caught);
+          // 조용히 시군구 뷰로 돌아가면 사용자는 버튼이 고장난 것으로 압니다.
           setDongSgg(null);
+          setDongError('읍면동 경계를 불러오지 못했습니다 — 다시 시도해 주세요.');
         }
       });
     return () => controller.abort();
@@ -413,7 +442,9 @@ export default function PriorityMap({ active }: { active: boolean }) {
 
       mapReadyRef.current = true;
       setMapReady(true);
-      applyLevel(map, null);
+      // load 전에 우측 패널로 드릴다운했을 수 있으므로 현재 뷰를 적용합니다.
+      // null 을 박으면 UI 는 시도 뷰인데 지도만 전국으로 남습니다.
+      applyLevel(map, viewSidoRef.current);
 
       // 개발 모드 전용: 헤드리스 브라우저 테스트가 좌표→픽셀 변환에 씁니다.
       if (import.meta.env.DEV) {
@@ -426,6 +457,10 @@ export default function PriorityMap({ active }: { active: boolean }) {
       setMapReady(false);
       map.remove();
       mapRef.current = null;
+      // remove() 된 지도가 전역 참조로 GC 를 못 받지 않게 정리합니다.
+      if (import.meta.env.DEV) {
+        delete (window as unknown as Record<string, unknown>).__priorityMap;
+      }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [enriched === null]);
@@ -509,6 +544,8 @@ export default function PriorityMap({ active }: { active: boolean }) {
       const element = document.createElement('button');
       element.textContent = String(row.sido_rank ?? index + 1);
       element.title = `${row.full_name} — 전국 ${row.rank}위`;
+      // title 은 접근 가능한 이름이 아닙니다. 이것이 없으면 버튼 이름이 "1"뿐입니다.
+      element.setAttribute('aria-label', `${row.full_name} — 전국 ${row.rank}위, 상세 보기`);
       element.style.cssText =
         'width:24px;height:24px;border-radius:9999px;background:#0d366b;color:#fff;' +
         'font-size:11px;font-weight:700;display:flex;align-items:center;justify-content:center;' +
@@ -626,7 +663,9 @@ export default function PriorityMap({ active }: { active: boolean }) {
   };
 
   const handleRecalculate = async () => {
+    if (recalcBusyRef.current) return;
     if (recalc && (recalc.status === 'QUEUED' || recalc.status === 'RUNNING')) return;
+    recalcBusyRef.current = true;
     try {
       const accepted = await recalculatePriority(false, '대시보드 재산정');
       setRecalc({
@@ -640,6 +679,7 @@ export default function PriorityMap({ active }: { active: boolean }) {
       const poll = async () => {
         if (!aliveRef.current) return;
         if (Date.now() - startedAt > 120_000) {
+          recalcBusyRef.current = false;
           setRecalc((prev) =>
             prev ? { ...prev, status: 'FAILED', message: '폴링 시간 초과 (120초)' } : prev,
           );
@@ -657,6 +697,7 @@ export default function PriorityMap({ active }: { active: boolean }) {
                 : batch.changed_ranks != null
                   ? `순위 변동 ${batch.changed_ranks}개 (최대 ${batch.max_rank_shift ?? 0}계단)`
                   : '적재 완료 (첫 산정)';
+            recalcBusyRef.current = false;
             setRecalc({
               batchId: batch.batch_id,
               status: batch.status,
@@ -666,6 +707,7 @@ export default function PriorityMap({ active }: { active: boolean }) {
             return;
           }
           if (batch.status === 'FAILED') {
+            recalcBusyRef.current = false;
             setRecalc({
               batchId: batch.batch_id,
               status: batch.status,
@@ -678,13 +720,14 @@ export default function PriorityMap({ active }: { active: boolean }) {
             status: batch.status,
             message: batch.status === 'RUNNING' ? '재산정 실행 중…' : '재산정 대기 중…',
           });
-          window.setTimeout(() => void poll(), 1500);
+          pollTimerRef.current = window.setTimeout(() => void poll(), 1500);
         } catch {
-          window.setTimeout(() => void poll(), 1500);
+          pollTimerRef.current = window.setTimeout(() => void poll(), 1500);
         }
       };
-      window.setTimeout(() => void poll(), 800);
+      pollTimerRef.current = window.setTimeout(() => void poll(), 800);
     } catch (caught) {
+      recalcBusyRef.current = false;
       setRecalc({
         batchId: '-',
         status: 'FAILED',
@@ -718,7 +761,9 @@ export default function PriorityMap({ active }: { active: boolean }) {
         </h2>
         <div className="flex items-center gap-3">
           {recalc && (
+            // role="status" (aria-live): 완료·실패가 스크린리더에도 들리게.
             <span
+              role="status"
               className={`text-xs font-medium px-2.5 py-1 rounded-full ${
                 recalc.status === 'COMPLETED'
                   ? 'bg-[#e3efe3] text-[#006300]'
@@ -743,7 +788,16 @@ export default function PriorityMap({ active }: { active: boolean }) {
 
       {loadError && (
         <div className="mb-4 px-4 py-3 text-sm text-[#d03b3b] bg-[#fbe9e9] border border-[#f2c9c9] rounded-lg">
-          <div>{loadError}</div>
+          <div className="flex items-center justify-between gap-3">
+            <span>{loadError}</span>
+            {/* 재시도 경로가 없으면 유일한 복구가 탭 이탈 후 재진입입니다. */}
+            <button
+              onClick={() => setReloadKey((prev) => prev + 1)}
+              className="shrink-0 px-3 py-1 text-xs font-semibold text-[#d03b3b] border border-[#f2c9c9] rounded-md hover:bg-[#f7dcdc] cursor-pointer"
+            >
+              다시 시도
+            </button>
+          </div>
           {/* 개발 서버 프록시는 대상이 연결을 거부하면 502 가 아니라 500 을
               돌려줍니다. 그래서 500 은 대개 "백엔드 에러"가 아니라
               "백엔드가 안 떠 있음"입니다. 그 구분을 문구에 넣습니다. */}
@@ -758,6 +812,8 @@ export default function PriorityMap({ active }: { active: boolean }) {
       <div className="flex items-center gap-1 mb-3 text-sm">
         <button
           onClick={backToNation}
+          disabled={!viewSido}
+          aria-current={viewSido ? undefined : 'page'}
           className={`px-2 py-1 rounded-md cursor-pointer transition-colors ${
             viewSido
               ? 'font-medium text-[#0f458f] hover:bg-[#eef3fd]'
@@ -771,6 +827,8 @@ export default function PriorityMap({ active }: { active: boolean }) {
             <ChevronRight className="w-4 h-4 text-[#c3c2b7]" />
             <button
               onClick={backToSido}
+              disabled={!dongSgg}
+              aria-current={dongSgg ? undefined : 'page'}
               className={`px-2 py-1 rounded-md transition-colors ${
                 dongSgg
                   ? 'font-medium text-[#0f458f] hover:bg-[#eef3fd] cursor-pointer'
@@ -800,6 +858,11 @@ export default function PriorityMap({ active }: { active: boolean }) {
         {!viewSido && (
           <span className="ml-1 text-xs text-[#898781]">
             시도를 클릭하면 시군구 단위로 들어갑니다
+          </span>
+        )}
+        {(detailError || dongError) && (
+          <span role="alert" className="ml-2 text-xs text-[#d03b3b]">
+            {detailError ?? dongError}
           </span>
         )}
       </div>

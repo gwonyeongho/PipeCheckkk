@@ -117,7 +117,9 @@ export function getPriorityDistricts(
   const query = new URLSearchParams();
   if (params?.sido) query.set('sido', params.sido);
   if (params?.grade != null) query.set('grade', String(params.grade));
-  query.set('limit', String(params?.limit ?? 229));
+  // 기본값을 229 로 박지 않습니다 — 행정구역 수는 데이터의 사실이지 코드의
+  // 상수가 아닙니다. 서버 상한(1000)만큼 요청해 잘림을 피합니다.
+  query.set('limit', String(params?.limit ?? 1000));
   return apiRequest(`/priority/districts?${query.toString()}`, { signal });
 }
 
@@ -134,15 +136,22 @@ export function getPriorityDistrictDetail(
   return apiRequest(`/priority/districts/${district}`, { signal });
 }
 
+// 경계 1.28 MB 는 배치가 바뀌어도 불변이라 모듈 수명 동안 캐시합니다.
+// 컴포넌트 캐시(state)는 탭을 떠나 언마운트되면 사라져 재방문마다 다시 받습니다.
+let municipalityGeojsonCache: MunicipalityGeojson | null = null;
+
 export async function getPriorityGeojson(
   signal?: AbortSignal,
 ): Promise<MunicipalityGeojson> {
+  if (municipalityGeojsonCache) return municipalityGeojsonCache;
   // Content-Type 이 application/geo+json 이라 apiRequest 가 text 로 돌려줍니다.
   const response = await apiRequest<string | MunicipalityGeojson>(
     '/priority/districts/geojson',
     { signal },
   );
-  return typeof response === 'string' ? JSON.parse(response) : response;
+  municipalityGeojsonCache =
+    typeof response === 'string' ? JSON.parse(response) : response;
+  return municipalityGeojsonCache as MunicipalityGeojson;
 }
 
 export interface AdminDong {
