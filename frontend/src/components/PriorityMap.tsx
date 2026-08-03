@@ -99,7 +99,6 @@ export default function PriorityMap({ active }: { active: boolean }) {
   // 탭이 처음 열릴 때 한 번만 로드합니다 (GeoJSON 1.28 MB).
   useEffect(() => {
     if (!active || (loadedRef.current && reloadKey === 0)) return;
-    loadedRef.current = true;
 
     const controller = new AbortController();
     const load = async () => {
@@ -113,6 +112,11 @@ export default function PriorityMap({ active }: { active: boolean }) {
         setList(districts);
         setSidoList(sido);
         setLoadError(null);
+        // 성공한 뒤에만 세웁니다. 시작할 때 세우면 StrictMode 가 이펙트를
+        // 두 번 돌릴 때(마운트→정리→재실행) 첫 요청이 취소된 채로 플래그만
+        // 남아서 두 번째 실행이 가드에 걸리고, 화면이 "불러오는 중"에서
+        // 영영 멈춥니다. active=true 로 처음부터 마운트되는 셸에서 발생합니다.
+        loadedRef.current = true;
       } catch (caught) {
         if (controller.signal.aborted) return;
         setLoadError(
@@ -688,7 +692,9 @@ export default function PriorityMap({ active }: { active: boolean }) {
     recalc != null && (recalc.status === 'QUEUED' || recalc.status === 'RUNNING');
 
   return (
-    <main className="flex-1 p-6 max-w-[1400px] w-full mx-auto">
+    // section 입니다. 셸이 이미 <main> 을 두고 있어서 여기서 또 열면
+    // 문서에 main 이 두 개가 됩니다.
+    <section className="flex-1 p-6 max-w-[1400px] w-full mx-auto">
       {/* 상단: 제목 + 재산정 */}
       <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
         <h2 className="text-lg font-bold text-[#1a1b20] flex items-center gap-2">
@@ -932,6 +938,6 @@ export default function PriorityMap({ active }: { active: boolean }) {
           )}
         </div>
       </div>
-    </main>
+    </section>
   );
 }

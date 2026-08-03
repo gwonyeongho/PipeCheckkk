@@ -27,7 +27,8 @@ const errors = [];
 page.on('pageerror', (err) => errors.push(String(err)));
 
 await page.goto(BASE, { waitUntil: 'domcontentloaded' });
-await page.getByRole('button', { name: '우선순위 지도' }).click();
+// 셸에 따라 메뉴 이름이 다릅니다 (탭 헤더는 "우선순위 지도", 사이드바는 "우선순위").
+await page.getByRole('button', { name: /우선순위/ }).first().click();
 await page.waitForFunction(() => {
   const map = window.__priorityMap;
   return map && map.isStyleLoaded() && map.getSource('districts');
@@ -63,9 +64,9 @@ check(
 
 // 중구 상세 → 읍면동
 await clickLngLat(126.997, 37.56);
-await page.waitForSelector('text=발생확률 기여도', { timeout: 8000 });
+await page.waitForSelector('text=이 구역이 위험한 이유', { timeout: 8000 });
 check('시군구 상세 패널', true);
-check('산정 이력 표기', (await page.textContent('body')).includes('산정 이력'));
+check('순위 변화 표기', (await page.textContent('body')).includes('순위 변화'));
 const dongButton = page.getByRole('button', { name: /읍면동 \d+개 보기/ });
 await dongButton.waitFor({ timeout: 8000 });
 await dongButton.click();
