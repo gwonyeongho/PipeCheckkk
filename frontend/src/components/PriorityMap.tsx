@@ -688,7 +688,7 @@ export default function PriorityMap({ active }: { active: boolean }) {
     recalc != null && (recalc.status === 'QUEUED' || recalc.status === 'RUNNING');
 
   return (
-    <main className="flex-1 p-6 max-w-[1400px] w-full mx-auto">
+    <section className="priority-workspace flex-1 p-6 max-w-[1400px] w-full mx-auto">
       {/* 상단: 제목 + 재산정 */}
       <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
         <h2 className="text-lg font-bold text-[#1a1b20] flex items-center gap-2">
@@ -932,6 +932,6 @@ export default function PriorityMap({ active }: { active: boolean }) {
           )}
         </div>
       </div>
-    </main>
+    </section>
   );
 }

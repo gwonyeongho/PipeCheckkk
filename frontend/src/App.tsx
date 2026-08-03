@@ -1,282 +1,1084 @@
-import { useEffect, useState } from 'react';
-import Header from './components/Header';
-import RealTimeMonitor from './components/RealTimeMonitor';
-import InspectionReport from './components/InspectionReport';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import PriorityMap from './components/PriorityMap';
-import DetailModal from './components/DetailModal';
-import { AppTab, InspectionItem, ReportMeta } from './types';
-import { MOCK_INSPECTIONS, MOCK_REPORTS } from './data';
-import { USE_MOCK } from './api/client';
-import { getSessions } from './api/sessions';
-import { getDefectsBySession, updateDefectReview } from './api/defects';
-import { getReports } from './api/reports';
-import { getOperators, getRobots } from './api/resources';
-import { getSessionLogs } from './api/sessions';
 import {
-  apiDefectToInspectionItem,
-  apiReportToReportMeta,
-  apiSessionToReportMeta,
-  uiStatusToDefectUpdate,
-} from './api/adapters';
-import type { ApiOperator, ApiRobot } from './types/api';
+  Activity, ArrowDown, ArrowLeft, ArrowRight, ArrowUp,
+  CalendarDays, CircleStop, Clock3, FileBarChart, Home, LayoutDashboard, MapPin,
+  Menu, Pause, Play, RotateCcw, Settings, ShieldCheck,
+  SlidersHorizontal, Wifi, X,
+} from 'lucide-react';
 
-export default function App() {
-  const [activeTab, setActiveTab] = useState<AppTab>('report'); // Default to Report tab to showcase the main report layout
-  const [selectedItem, setSelectedItem] = useState<InspectionItem | null>(null);
+type Page = 'dashboard' | 'monitoring' | 'report' | 'priority';
+type RobotState = 'ready' | 'running' | 'paused' | 'returning' | 'emergency';
+type Severity = 'Critical' | 'Warning' | 'Normal';
 
-  // Unread notifications count displayed in the header badge
-  const [unreadNotifications, setUnreadNotifications] = useState<number>(3);
+interface Defect {
+  id: string;
+  type: string;
+  severity: Severity;
+  distance: string;
+  time: string;
+  confidence?: number;
+  status: string;
+  image: string;
+}
 
-  // Lifted States
-  const [reports, setReports] = useState<ReportMeta[]>(
-    USE_MOCK ? MOCK_REPORTS : [],
-  );
-  const [inspections, setInspections] = useState<InspectionItem[]>(
-    USE_MOCK ? MOCK_INSPECTIONS : [],
-  );
-  const [operators, setOperators] = useState<ApiOperator[]>([]);
-  const [robots, setRobots] = useState<ApiRobot[]>([]);
-  const [selectedDate, setSelectedDate] = useState<string>(
-    USE_MOCK ? '2026-07-21' : '',
-  );
-  const [selectedReportId, setSelectedReportId] = useState<string>(
-    USE_MOCK ? 'REP-20260721-001' : '',
-  );
-  const [newInspectionTrigger, setNewInspectionTrigger] = useState<number>(0);
+interface LiveData {
+  battery?: number;
+  speed?: number;
+  tilt?: number;
+  roll?: number;
+  pitch?: number;
+  yaw?: number;
+  distance?: number;
+  cpu?: number;
+  temperature?: number;
+  latency?: number;
+  voltage?: number;
+  operatingMinutes?: number;
+  missionState?: string;
+  inspectionMode?: string;
+  section?: string;
+  detectionConfidence?: number;
+  inspectionProgress?: number;
+  robotStatus?: string;
+}
 
+interface RobotEvent {
+  id: string;
+  time: string;
+  category: string;
+  message: string;
+  level: string;
+}
+
+interface AiSummaryData {
+  message: string;
+  time: string;
+  model: string;
+  tone: 'idle' | 'pending' | 'ready' | 'error';
+}
+
+interface CloudSession {
+  id: string | number;
+  area?: string;
+  region?: string;
+  status?: string;
+  started_at?: string;
+  ended_at?: string;
+  robot_id?: string | number;
+  approved_by?: string | number;
+  district_id?: string | number;
+  mode?: string;
+  direction?: string;
+  inspection_direction?: string;
+  start_point?: string;
+  startPoint?: string;
+  manhole?: string;
+  defect_summary?: {
+    total?: number;
+    critical?: number;
+    warning?: number;
+    normal?: number;
+  };
+}
+
+interface CloudReport {
+  id: string | number;
+  report_no?: string;
+  session_id: string | number;
+  region?: string;
+  survey_location?: string;
+  robot_name?: string;
+  robot_model?: string;
+  operator_name?: string;
+  operator_role?: string;
+  inspection_date?: string;
+  duration?: string;
+  total_defect_count?: number;
+  critical_defect_count?: number;
+  summary?: string;
+  generated_at?: string;
+}
+
+interface CloudRobot {
+  id: string | number;
+  name?: string;
+  model?: string;
+  status?: string;
+}
+
+interface CloudOperator {
+  id: string | number;
+  name?: string;
+  role?: string;
+}
+
+interface InspectionSetupValues {
+  sectionName: string;
+  robotId: string;
+  operatorId: string;
+  direction: string;
+  configuredAt: string;
+}
+
+const API_BASE_URL = String(import.meta.env.VITE_API_BASE_URL ?? '/api').replace(/\/$/, '');
+const API_ORIGIN = String(import.meta.env.VITE_API_ORIGIN ?? window.location.origin).replace(/\/$/, '');
+const AGENT_API_URL = String(import.meta.env.VITE_AGENT_API_URL ?? 'http://127.0.0.1:8000').replace(/\/$/, '');
+const AGENT_WS_URL = String(import.meta.env.VITE_AGENT_WS_URL ?? AGENT_API_URL.replace(/^http/, 'ws') + '/ws/events');
+
+const createInspectionSetupValues = (): InspectionSetupValues => ({
+  sectionName: '',
+  robotId: '',
+  operatorId: '',
+  direction: '',
+  configuredAt: new Date().toISOString(),
+});
+
+const inspectionDirectionLabel = (direction?: string) => {
+  if (!direction) return undefined;
+  const normalized = direction.toUpperCase();
+  if (normalized === 'FORWARD') return '정방향 (→)';
+  if (normalized === 'REVERSE') return '역방향 (←)';
+  if (normalized === 'BOTH') return '양방향 (↔)';
+  return direction;
+};
+
+const inspectionDateTimeLabel = (value?: string) => {
+  if (!value) return undefined;
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? value : date.toLocaleString('ko-KR', { hour12: false });
+};
+
+const inspectionElapsedLabel = (startedAt?: string, endedAt?: string) => {
+  if (!startedAt) return undefined;
+  const started = new Date(startedAt).getTime();
+  if (!Number.isFinite(started)) return undefined;
+  const ended = endedAt ? new Date(endedAt).getTime() : Date.now();
+  if (!Number.isFinite(ended)) return undefined;
+  const elapsedSeconds = Math.max(0, Math.floor((ended - started) / 1000));
+  const hours = Math.floor(elapsedSeconds / 3600);
+  const minutes = Math.floor((elapsedSeconds % 3600) / 60);
+  const seconds = elapsedSeconds % 60;
+  return `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
+};
+
+const numericValue = (...values: unknown[]) => {
+  const value = values.find((candidate) => typeof candidate === 'number' && Number.isFinite(candidate));
+  return typeof value === 'number' ? value : undefined;
+};
+
+const textValue = (...values: unknown[]) => {
+  const value = values.find((candidate) => typeof candidate === 'string' && candidate.trim());
+  return typeof value === 'string' ? value : undefined;
+};
+
+const asRecord = (value: unknown): Record<string, any> =>
+  value && typeof value === 'object' ? value as Record<string, any> : {};
+
+const asArray = (value: unknown): Array<Record<string, any>> => {
+  if (Array.isArray(value)) return value.map(asRecord);
+  const record = asRecord(value);
+  const candidate = record.content ?? record.items ?? record.data ?? record.results;
+  return Array.isArray(candidate) ? candidate.map(asRecord) : [];
+};
+
+const normalizeSeverity = (value: unknown): Severity => {
+  const normalized = String(value ?? '').toLowerCase();
+  if (normalized.includes('critical') || normalized.includes('high') || normalized === '1') return 'Critical';
+  if (normalized.includes('warning') || normalized.includes('medium') || normalized === '2') return 'Warning';
+  return 'Normal';
+};
+
+const formatNumber = (value: number | undefined, digits = 1) =>
+  value === undefined ? '--' : value.toFixed(digits);
+
+const toPercent = (value: number | undefined) => {
+  if (value === undefined) return undefined;
+  return value <= 1 ? value * 100 : value;
+};
+
+const navItems: Array<{ id: Page; label: string; icon: typeof LayoutDashboard }> = [
+  { id: 'dashboard', label: '대시보드', icon: LayoutDashboard },
+  { id: 'monitoring', label: '모니터링', icon: Activity },
+  { id: 'report', label: '보고서', icon: FileBarChart },
+  { id: 'priority', label: '우선순위', icon: MapPin },
+];
+
+const severityStyle: Record<Severity, string> = {
+  Critical: 'badge badge-critical',
+  Warning: 'badge badge-warning',
+  Normal: 'badge badge-normal',
+};
+
+const severityLabel: Record<Severity, string> = {
+  Critical: '심각',
+  Warning: '주의',
+  Normal: '정상',
+};
+
+const missionStateLabel = (state?: string) => {
+  const labels: Record<string, string> = {
+    IDLE: '대기',
+    READY: '준비',
+    RUNNING: '검사 중',
+    PAUSED: '일시정지',
+    RETURNING: '복귀 중',
+    COMPLETED: '검사 완료',
+    FAILED_BLOCKED: '주행 차단',
+    EMERGENCY_STOP: '긴급 정지',
+    EMERGENCY: '긴급 정지',
+    ERROR: '오류',
+    AUTO: '자율 검사',
+    MANUAL: '수동 검사',
+    DRIVING: '주행 중',
+    MAINTENANCE: '정비 중',
+  };
+  return state ? labels[state] ?? state : '--';
+};
+
+const resolveServerMediaUrl = (path?: string) => {
+  if (!path) return '';
+  if (/^https?:\/\//i.test(path) || path.startsWith('data:') || path.startsWith('blob:')) return path;
+  return `${API_ORIGIN}/${path.replace(/^\//, '')}`;
+};
+
+const mapDefectRows = (payload: unknown): Defect[] => asArray(payload).map((row, index) => {
+  const detectedAt = textValue(row.detected_at, row.detection_time, row.created_at);
+  const rawConfidence = numericValue(row.confidence, row.detection_confidence, row.score);
+  const rawDistance = numericValue(row.approx_position_m, row.distance_m, row.location_m, row.distance);
+  const image = textValue(row.snapshot_url, row.image_url, row.media_url, row.snapshot_path) ?? '';
+  return {
+    id: String(row.id ?? `defect-${index + 1}`),
+    type: textValue(row.defect_type, row.type, row.category) ?? '미분류',
+    severity: normalizeSeverity(row.severity ?? row.grade),
+    distance: rawDistance === undefined ? '--' : `${rawDistance.toFixed(1)} m`,
+    time: detectedAt ? new Date(detectedAt).toLocaleTimeString('en-GB', { hour12: false }) : '--',
+    confidence: toPercent(rawConfidence),
+    status: textValue(row.repair_status, row.status, row.review_status) ?? '--',
+    image: resolveServerMediaUrl(image),
+  };
+});
+
+const mapDriveLogRows = (payload: unknown): RobotEvent[] => asArray(payload).map((log, index) => {
+  const timestamp = textValue(log.logged_at, log.timestamp);
+  return {
+    id: String(log.id ?? `drive-log-${index}`),
+    time: timestamp ? new Date(timestamp).toLocaleTimeString('en-GB', { hour12: false }) : '--',
+    category: textValue(log.command_source) ?? '주행 제어',
+    message: textValue(log.note, log.command, log.agent_state) ?? '--',
+    level: textValue(log.level, log.severity) ?? 'info',
+  };
+});
+
+const operatorRoleLabel = (role?: string) => {
+  if (!role) return '운영자';
+  const labels: Record<string, string> = {
+    OPERATOR: '운영자',
+    SUPERVISOR: '관리 감독자',
+    ADMIN: '관리자',
+  };
+  return labels[role.toUpperCase()] ?? role;
+};
+
+const defectTypeLabel = (type: string) => {
+  const labels: Record<string, string> = {
+    crack: '균열',
+    'joint defect': '이음부 결함',
+    corrosion: '부식',
+    blockage: '막힘',
+    'surface damage': '표면 손상',
+    unknown: '미분류',
+  };
+  return labels[type.toLowerCase().replaceAll('_', ' ')] ?? type;
+};
+
+const inspectionModeLabel = (mode?: string) => {
+  if (!mode) return '--';
+  const labels: Record<string, string> = {
+    auto: '자율 검사',
+    autonomous: '자율 검사',
+    'simulation-no-motor': '시뮬레이션',
+    simulation: '시뮬레이션',
+    'real-motor': '실제 모터 제어',
+    manual: '수동 제어',
+  };
+  return labels[mode.toLowerCase()] ?? mode;
+};
+
+const defectStatusLabel = (status: string) => {
+  const labels: Record<string, string> = {
+    detected: '탐지됨',
+    monitoring: '관찰 중',
+    recorded: '기록됨',
+    'review required': '검토 필요',
+    pending: '대기',
+    reviewed: '검토 완료',
+    repaired: '보수 완료',
+    before: '보수 전',
+    in_progress: '보수 중',
+    completed: '보수 완료',
+    not_needed: '보수 보류',
+  };
+  return labels[status.toLowerCase()] ?? status;
+};
+
+const eventCategoryLabel = (category: string) => {
+  const labels: Record<string, string> = {
+    system: '시스템',
+    navigation: '주행 제어',
+    perception: 'AI 인식',
+    detection: '결함 탐지',
+    mission: '검사 임무',
+    safety: '안전 제어',
+    agent: 'AI Agent',
+  };
+  return labels[category.toLowerCase()] ?? category;
+};
+
+const reportSummaryLabel = (summary?: string) => {
+  if (!summary) return undefined;
+  const replacements: Record<string, string> = {
+    BLOCKAGE: '막힘',
+    CRACK: '균열',
+    SURFACE_DAMAGE: '표면 손상',
+    DEBRIS: '퇴적물',
+    ROOT: '뿌리 침입',
+    OTHER: '기타',
+    CRITICAL: '심각',
+    WARNING: '주의',
+    NORMAL: '정상',
+  };
+  return Object.entries(replacements).reduce(
+    (text, [source, target]) => text.replaceAll(source, target),
+    summary,
+  );
+};
+
+function StatusDot({ online = true }: { online?: boolean }) {
+  return <span className={`status-dot ${online ? 'online' : 'offline'}`} />;
+}
+
+function Sidebar({ page, setPage, open, setOpen, live, robotName }: { page: Page; setPage: (page: Page) => void; open: boolean; setOpen: (value: boolean) => void; live: LiveData; robotName?: string }) {
+  return (
+    <>
+      {open && <button className="sidebar-backdrop" aria-label="메뉴 닫기" onClick={() => setOpen(false)} />}
+      <aside className={`sidebar ${open ? 'is-open' : ''}`}>
+        <div className="nav-caption">주요 메뉴</div>
+        <nav className="sidebar-nav">
+          {navItems.map(({ id, label, icon: Icon }) => (
+            <button key={id} className={page === id ? 'active' : ''} onClick={() => { setPage(id); setOpen(false); }}>
+              <Icon size={20} /><span>{label}</span>
+            </button>
+          ))}
+        </nav>
+        <div className="sidebar-spacer" />
+        <div className="robot-mini">
+          <div className="robot-mini-head"><span><StatusDot online={Boolean(live.missionState)} /> {live.missionState ? '로봇 연결됨' : '연결 대기 중'}</span><Wifi size={15} /></div>
+          <strong>{robotName ?? '로봇 --'}</strong><small>{live.latency === undefined ? '서버 데이터 연결' : `연결됨 · ${Math.round(live.latency)} ms`}</small>
+          <div className="mini-progress"><i style={{ width: `${live.battery ?? 0}%` }} /></div>
+          <div className="mini-battery"><span>배터리</span><b>{live.battery === undefined ? '--' : `${Math.round(live.battery)}%`}</b></div>
+        </div>
+        <button className="sidebar-setting"><Settings size={19} /><span>시스템 설정</span></button>
+        <div className="sidebar-version">PipeVision OS · v2.4.1</div>
+      </aside>
+    </>
+  );
+}
+
+function Header({ page, onMenu, operator }: { page: Page; onMenu: () => void; operator?: CloudOperator | null }) {
+  const [now, setNow] = useState(new Date());
   useEffect(() => {
-    if (USE_MOCK) {
-      console.info('[FastAPI] Mock 모드로 실행 중입니다.');
-      return;
-    }
-
-    const controller = new AbortController();
-    const loadFastApiData = async () => {
-      console.info('[FastAPI] 연결 확인 중...');
-      try {
-        const [sessionsResult, reportsResult, operatorsResult, robotsResult] =
-          await Promise.allSettled([
-            getSessions(controller.signal),
-            getReports(controller.signal),
-            getOperators(controller.signal),
-            getRobots(controller.signal),
-          ]);
-
-        if (sessionsResult.status === 'rejected') {
-          throw sessionsResult.reason;
-        }
-
-        const apiSessions = sessionsResult.value;
-        const apiReports =
-          reportsResult.status === 'fulfilled' ? reportsResult.value : [];
-        const apiOperators =
-          operatorsResult.status === 'fulfilled' ? operatorsResult.value : [];
-        const apiRobots =
-          robotsResult.status === 'fulfilled' ? robotsResult.value : [];
-
-        if (reportsResult.status === 'rejected') {
-          console.warn('[FastAPI] 보고서 조회 실패: 세션 기반 목록을 표시합니다.', reportsResult.reason);
-        }
-        if (operatorsResult.status === 'rejected') {
-          console.warn('[FastAPI] 운영자 조회 실패: 운영자 ID로 표시합니다.', operatorsResult.reason);
-        }
-        if (robotsResult.status === 'rejected') {
-          console.warn('[FastAPI] 로봇 조회 실패: 로봇 ID로 표시합니다.', robotsResult.reason);
-        }
-
-        const sessionData = await Promise.all(
-          apiSessions.map(async (session) => {
-            const [defectsResult, logsResult] = await Promise.allSettled([
-              getDefectsBySession(session.id, controller.signal),
-              getSessionLogs(session.id, controller.signal),
-            ]);
-            if (defectsResult.status === 'rejected') {
-              console.warn(`[FastAPI] 세션 ${session.id} 결함 조회 실패`, defectsResult.reason);
-            }
-            if (logsResult.status === 'rejected') {
-              console.warn(`[FastAPI] 세션 ${session.id} 로그 조회 실패`, logsResult.reason);
-            }
-            return {
-              session,
-              defects: defectsResult.status === 'fulfilled' ? defectsResult.value : [],
-              logs: logsResult.status === 'fulfilled' ? logsResult.value : [],
-            };
-          }),
-        );
-
-        const bySessionId = new Map(
-          sessionData.map((entry) => [entry.session.id, entry]),
-        );
-        const reportIdBySessionId = new Map(
-          apiReports.map((report) => [report.session_id, String(report.id)]),
-        );
-        const robotNameById = new Map(
-          apiRobots.map((robot) => [robot.id, `${robot.name} (${robot.model})`]),
-        );
-        const operatorNameById = new Map(
-          apiOperators.map((operator) => [
-            operator.id,
-            `${operator.name} (${operator.role})`,
-          ]),
-        );
-        const nextReports = apiReports.length > 0
-          ? apiReports.map((report) => {
-              const entry = bySessionId.get(report.session_id);
-              return apiReportToReportMeta(
-                report,
-                entry?.session,
-                entry?.defects ?? [],
-                entry?.logs ?? [],
-                entry
-                  ? robotNameById.get(entry.session.robot_id)
-                  : undefined,
-                entry?.session.approved_by == null
-                  ? undefined
-                  : operatorNameById.get(entry.session.approved_by),
-              );
-            })
-          : sessionData.map((entry) =>
-              apiSessionToReportMeta(
-                entry.session,
-                robotNameById.get(entry.session.robot_id),
-                entry.session.approved_by == null
-                  ? undefined
-                  : operatorNameById.get(entry.session.approved_by),
-              ),
-            );
-        const nextInspections = sessionData.flatMap((entry) =>
-          entry.defects.map((defect) =>
-            apiDefectToInspectionItem(
-              defect,
-              reportIdBySessionId.get(entry.session.id) ?? String(entry.session.id),
-            ),
-          ),
-        );
-
-        setReports(nextReports);
-        setInspections(nextInspections);
-        setOperators(apiOperators);
-        setRobots(apiRobots);
-        if (nextReports.length > 0) {
-          setSelectedDate(nextReports[0].date);
-          setSelectedReportId(nextReports[0].id);
-        }
-        console.info('[FastAPI] 연결됨');
-      } catch (caught) {
-        if (controller.signal.aborted) return;
-        const message =
-          caught instanceof Error ? caught.message : 'FastAPI 연결에 실패했습니다.';
-        console.error('[FastAPI] 데이터 조회 실패:', message);
-      }
-    };
-
-    void loadFastApiData();
-    return () => controller.abort();
+    const timer = window.setInterval(() => setNow(new Date()), 1000);
+    return () => window.clearInterval(timer);
   }, []);
+  const pageTitle = page === 'dashboard'
+    ? '검사 현황'
+    : page === 'monitoring'
+      ? '실시간 모니터링'
+      : page === 'report'
+        ? '검사 보고서'
+        : '점검 우선순위';
+  return (
+    <header className="top-header">
+      <div className="header-title">
+        <button className="mobile-menu" onClick={onMenu}><Menu size={22} /></button>
+        <div><div className="breadcrumb"><Home size={12} /> 하수관로 관리 <span>/</span> {pageTitle}</div><h1>{pageTitle}</h1></div>
+      </div>
+      <div className="header-right">
+        <div className="datetime"><Clock3 size={16} /><div><strong>{now.toLocaleTimeString('en-GB', { hour12: false })}</strong><span>{now.toLocaleDateString('en-US', { month: 'short', day: '2-digit', year: 'numeric' })}</span></div></div>
+        <div className="profile"><div className="avatar">{operator?.name?.slice(0, 1) ?? '운'}</div><div><strong>{operator?.name ?? '운영자'}</strong><span>{operatorRoleLabel(operator?.role)}</span></div></div>
+      </div>
+    </header>
+  );
+}
 
-  // Direct selection of the inspection item for detail modal
-  const handleViewDefectDetail = (item: InspectionItem) => {
-    setSelectedItem(item);
-  };
+function TopCards({ live, session, inspection }: { live: LiveData; session: CloudSession | null; inspection: InspectionSetupValues | null }) {
+  const missionState = textValue(live.missionState, session?.status)?.toUpperCase();
+  const inspectionActive = Boolean(missionState && ['RUNNING', 'PAUSED', 'RETURNING', 'DRIVING'].includes(missionState));
+  const startedAt = inspectionActive ? textValue(inspection?.configuredAt, session?.started_at) : undefined;
+  const details = [
+    ['점검 구간', inspectionActive ? textValue(inspection?.sectionName, live.section, session?.area, session?.region, session?.district_id === undefined ? undefined : `검사 구역 ${session.district_id}`) : undefined],
+    ['점검 방향', inspectionActive ? inspectionDirectionLabel(textValue(inspection?.direction, session?.direction, session?.inspection_direction)) : undefined],
+    ['시작 지점', inspectionActive ? textValue(session?.start_point, session?.startPoint, session?.manhole) : undefined],
+    ['실행 시간', inspectionActive ? inspectionElapsedLabel(startedAt) : undefined],
+    ['점검 시작', inspectionDateTimeLabel(startedAt)],
+    ['점검 진행률', !inspectionActive || live.inspectionProgress === undefined ? undefined : `${Math.round(live.inspectionProgress)}%`],
+  ] as const;
+  return (
+    <section className="top-cards">
+      <article className="card info-card inspection-info-card">
+        <div className="card-heading"><div><h3>점검 정보</h3></div></div>
+        <div className="inspection-info-list">
+          {details.map(([label, value]) => <div key={label}><span>{label}</span><strong>{value ?? '정보 없음'}</strong></div>)}
+        </div>
+      </article>
+      <article className="card info-card robot-card">
+        <div className="card-heading"><div><h3>로봇 정보</h3></div><span className="online-chip"><StatusDot online={Boolean(live.robotStatus || live.missionState)} /> {live.robotStatus || live.missionState ? '서버 연결' : '연결 대기'}</span></div>
+        <div className="robot-info-grid"><div><span>로봇 상태</span><strong className="green-text">{missionStateLabel(live.robotStatus ?? live.missionState)}</strong></div><div><span>검사 모드</span><strong>{inspectionModeLabel(live.inspectionMode)}</strong></div><div><span>통신 상태</span><strong>{live.latency === undefined ? '서버 데이터' : `${Math.round(live.latency)} ms`}</strong></div><div><span>CPU 사용률</span><strong>{live.cpu === undefined ? '--' : `${Math.round(live.cpu)}%`}</strong></div><div><span>속도</span><strong>{formatNumber(live.speed, 2)} <small>m/s</small></strong></div><div><span>기울기</span><strong>{formatNumber(live.tilt)} <small>%</small></strong></div></div>
+      </article>
+    </section>
+  );
+}
 
-  const handleUpdateInspection = (id: string, changes: Partial<InspectionItem>) => {
-    const current = inspections.find((item) => item.id === id) ?? selectedItem;
-    const nextStatus = changes.status ?? current?.status ?? '검토 필요';
-    const nextActionType =
-      changes.actionType ?? current?.actionType ?? '추가 정밀 관측';
+function CameraFeed({ live }: { selectedDefect?: Defect | null; monitoring?: boolean; live: LiveData }) {
+  const [streamFailed, setStreamFailed] = useState(false);
+  const missionState = live.missionState?.toUpperCase();
+  const inspectionActive = missionState !== undefined && ['RUNNING', 'PAUSED', 'RETURNING', 'DRIVING'].includes(missionState);
+  const streamUrl = import.meta.env.VITE_YOLO_STREAM_URL || `${String(import.meta.env.VITE_AGENT_API_URL || 'http://127.0.0.1:8000').replace(/\/$/, '')}/api/vision/yolo-stream.mjpg`;
+  return (
+    <article className="card camera-card">
+      <div className="section-header"><div><h2>관로 검사 카메라</h2></div></div>
+      <div className="camera-viewport">
+        {inspectionActive && !streamFailed && <img src={streamUrl} alt="AI 관로 검사 카메라 영상" onError={() => setStreamFailed(true)} />}
+      </div>
+    </article>
+  );
+}
 
-    setInspections((prev) => {
-      const exists = prev.some((item) => item.id === id);
-      if (exists) return prev.map((item) => item.id === id ? { ...item, ...changes } : item);
-      if (selectedItem?.id === id) return [{ ...selectedItem, ...changes }, ...prev];
-      return prev;
-    });
-    setSelectedItem((prev) => prev?.id === id ? { ...prev, ...changes } : prev);
+function DetectionSummary({ summary }: { summary: AiSummaryData }) {
+  return (
+    <article className="card detection-summary">
+      <div className="ai-summary-header">
+        <div><h3>진행 상황 요약</h3></div>
+        <span className={`ai-model-state ${summary.tone}`}><i />{summary.model}</span>
+      </div>
+      <div className={`ai-summary-message ${summary.tone}`}><Activity size={19} /><p>{summary.message}</p></div>
+      <time className="ai-summary-time">최근 업데이트&nbsp; {summary.time}</time>
+    </article>
+  );
+}
 
-    if (!USE_MOCK && /^\d+$/.test(id)) {
-      const statusUpdate = uiStatusToDefectUpdate(nextStatus);
-      void updateDefectReview(Number(id), {
-        ...statusUpdate,
-        action_type: nextActionType,
-      }).catch((caught) => {
-        console.error(
-          '[FastAPI] 결함 정보 저장 실패:',
-          caught instanceof Error ? caught.message : '알 수 없는 오류',
-        );
-      });
-    }
-  };
-
-  const handleAddReport = (newReport: ReportMeta, newInsps: InspectionItem[]) => {
-    setReports((prev) => [newReport, ...prev]);
-    setInspections((prev) => [...newInsps, ...prev.filter((item) => item.reportId !== 'REP-LIVE-PENDING')]);
-    setSelectedReportId(newReport.id);
-    setSelectedDate(newReport.date);
-    setActiveTab('report');
-  };
-
-  const handleStartNewInspection = () => {
-    setNewInspectionTrigger((prev) => prev + 1);
-    setActiveTab('realtime');
-  };
+function InspectionSetupModal({
+  values,
+  robots,
+  operators,
+  onChange,
+  onClose,
+  onSubmit,
+}: {
+  values: InspectionSetupValues;
+  robots: CloudRobot[];
+  operators: CloudOperator[];
+  onChange: (field: keyof InspectionSetupValues, value: string) => void;
+  onClose: () => void;
+  onSubmit: () => void;
+}) {
+  const isComplete = Boolean(
+    values.sectionName
+    && values.robotId
+    && values.operatorId
+    && values.direction
+  );
 
   return (
-    <div className="min-h-screen bg-[#f9f9ff] flex flex-col font-sans select-none antialiased">
-      {/* Global Header */}
-      <Header
-        activeTab={activeTab}
-        setActiveTab={setActiveTab}
-        unreadNotificationsCount={unreadNotifications}
-      />
+    <div className="inspection-setup-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
+      <section className="inspection-setup-modal" role="dialog" aria-modal="true" aria-labelledby="inspection-setup-title">
+        <header className="inspection-setup-header">
+          <div><span className="inspection-setup-icon"><SlidersHorizontal size={22} /></span><h2 id="inspection-setup-title">점검 기본 설정</h2></div>
+          <button type="button" className="inspection-setup-close" onClick={onClose} aria-label="팝업 닫기"><X size={22} /></button>
+        </header>
 
-      {/* Main Content Area based on selected Tab */}
-      <div className="flex-1 flex flex-col">
-        <div className={activeTab === 'realtime' ? 'flex-1 flex flex-col' : 'hidden'}>
-          <RealTimeMonitor 
-            onViewDefect={handleViewDefectDetail} 
-            onNavigateToReport={() => setActiveTab('report')}
-            newInspectionTrigger={newInspectionTrigger}
-            onAddReport={handleAddReport}
-            reportsCount={reports.length}
-            inspectionsCount={inspections.length}
-            inspections={inspections}
-            onUpdateInspection={handleUpdateInspection}
-            activeTab={activeTab}
-            operators={operators}
-            robots={robots}
-          />
-        </div>
-        <div className={activeTab === 'priority' ? 'flex-1 flex flex-col' : 'hidden'}>
-          <PriorityMap active={activeTab === 'priority'} />
-        </div>
-        <div className={activeTab === 'report' ? 'flex-1 flex flex-col' : 'hidden'}>
-          <InspectionReport
-            reports={reports}
-            inspections={inspections}
-            onUpdateInspection={handleUpdateInspection}
-            selectedDate={selectedDate}
-            setSelectedDate={setSelectedDate}
-            selectedReportId={selectedReportId}
-            setSelectedReportId={setSelectedReportId}
-            onStartNewInspection={handleStartNewInspection}
-          />
-        </div>
-      </div>
+        <form className="inspection-setup-form" onSubmit={(event) => { event.preventDefault(); if (isComplete) onSubmit(); }}>
+          <label className="inspection-field inspection-field-full">
+            <span>점검 구간명</span>
+            <input value={values.sectionName} onChange={(event) => onChange('sectionName', event.target.value)} placeholder="점검 구간명 작성" autoFocus />
+          </label>
 
-      {/* Pop-up AI Diagnostic Detail Modal */}
-      {selectedItem && (
-        <DetailModal
-          key={selectedItem.id}
-          item={selectedItem}
-          onClose={() => setSelectedItem(null)}
-          onActionSubmit={(id, action, status) => {
-            // Decrease notification count when an action is taken
-            setUnreadNotifications((prev) => Math.max(0, prev - 1));
-            // Update the status and actionType of the item in inspections state!
-            handleUpdateInspection(id, { status, actionType: action });
-          }}
-        />
-      )}
+          <label className="inspection-field">
+            <span>점검 로봇</span>
+            <select value={values.robotId} onChange={(event) => onChange('robotId', event.target.value)}>
+              <option value="" disabled>선택</option>
+              {robots.map((item) => <option key={String(item.id)} value={String(item.id)}>{item.name ?? `로봇 ${item.id}`}{item.model ? ` (${item.model})` : ''}</option>)}
+            </select>
+          </label>
+
+          <label className="inspection-field">
+            <span>승인 운영자</span>
+            <select value={values.operatorId} onChange={(event) => onChange('operatorId', event.target.value)}>
+              <option value="" disabled>선택</option>
+              {operators.map((item) => <option key={String(item.id)} value={String(item.id)}>{item.name ?? `운영자 ${item.id}`}{item.role ? ` (${item.role})` : ''}</option>)}
+            </select>
+          </label>
+
+          <label className="inspection-field">
+            <span>점검 방향</span>
+            <select value={values.direction} onChange={(event) => onChange('direction', event.target.value)}>
+              <option value="" disabled>선택</option>
+              <option value="FORWARD">정방향 (→)</option>
+              <option value="REVERSE">역방향 (←)</option>
+              <option value="BOTH">양방향 (↔)</option>
+            </select>
+          </label>
+
+          <label className="inspection-field">
+            <span>설정 시간 (자동)</span>
+            <input value={inspectionDateTimeLabel(values.configuredAt) ?? values.configuredAt} readOnly aria-readonly="true" />
+          </label>
+
+          <footer className="inspection-setup-actions">
+            <button type="button" className="inspection-cancel" onClick={onClose}>취소</button>
+            <button type="submit" className="inspection-submit" disabled={!isComplete}>설정 완료 및 Agent 점검 시작</button>
+          </footer>
+        </form>
+      </section>
     </div>
   );
+}
+
+function ControlPanel({ state, inspectionRound, onAction, onStartRequest }: { state: RobotState; inspectionRound?: number; onAction: (state: RobotState) => void; onStartRequest: () => void }) {
+  const running = state === 'running';
+  const paused = state === 'paused';
+  return (
+    <article className="card control-panel">
+      <div className="section-header exploration-round"><strong>{inspectionRound ? `${inspectionRound}차시 탐사` : '탐사 대기'}</strong></div>
+      <div className="control-grid">
+        <button className={`control-btn ${paused ? 'resume' : 'start'}`} disabled={running} onClick={() => paused ? onAction('running') : onStartRequest()}><Play size={20} fill="currentColor" /><span>{paused ? '검사 재개' : '검사 시작'}</span></button>
+        <button className="control-btn emergency" onClick={() => onAction('emergency')}><CircleStop size={20} /><span>긴급 정지</span></button>
+        <button className="control-btn return" onClick={() => onAction('returning')}><RotateCcw size={20} /><span>로봇 복귀</span></button>
+      </div>
+      <div className="direction-control" aria-label="로봇 방향 제어">
+        <span>방향 제어</span>
+        <div className="direction-pad">
+          <button type="button" className="direction-up" aria-label="전진"><ArrowUp size={18} /></button>
+          <button type="button" className="direction-left" aria-label="왼쪽 이동"><ArrowLeft size={18} /></button>
+          <button type="button" className="direction-center" aria-label="일시정지" disabled={!running} onClick={() => onAction('paused')}><Pause size={16} fill="currentColor" /></button>
+          <button type="button" className="direction-right" aria-label="오른쪽 이동"><ArrowRight size={18} /></button>
+          <button type="button" className="direction-down" aria-label="후진"><ArrowDown size={18} /></button>
+        </div>
+      </div>
+    </article>
+  );
+}
+
+function DonutChart({ segments, total }: { segments: Array<{ value: number; color: string }>; total: number }) {
+  let offset = 0;
+  return (
+    <svg className="donut" viewBox="0 0 42 42">
+      <circle cx="21" cy="21" r="15.9" fill="transparent" stroke="#EEF1F7" strokeWidth="5" />
+      {segments.map((segment) => { const currentOffset = offset; offset += segment.value; return <circle key={segment.color} cx="21" cy="21" r="15.9" fill="transparent" stroke={segment.color} strokeWidth="5" strokeDasharray={`${segment.value} ${100 - segment.value}`} strokeDashoffset={25 - currentOffset} />; })}
+      <text x="21" y="19.5" textAnchor="middle" className="donut-number">{total}</text><text x="21" y="24" textAnchor="middle" className="donut-label">결함</text>
+    </svg>
+  );
+}
+
+function DefectStatistics({ defects }: { defects: Defect[] }) {
+  const categoryDefinitions = [['Crack', '균열', '#4F7CF7'], ['Joint Defect', '이음부 결함', '#8B5CF6'], ['Corrosion', '부식', '#F39C12'], ['Blockage', '막힘', '#E74C3C'], ['Surface Damage', '표면 손상', '#2ECC71']] as const;
+  const categories = categoryDefinitions.map(([name, label, color]) => {
+    const count = defects.filter((item) =>
+      item.type.toLowerCase().includes(name.toLowerCase().split(' ')[0])
+      || item.type.includes(label.split(' ')[0]),
+    ).length;
+    return { name, label, color, count, value: defects.length ? count / defects.length * 100 : 0 };
+  });
+  const severityCounts = {
+    Critical: defects.filter((item) => item.severity === 'Critical').length,
+    Warning: defects.filter((item) => item.severity === 'Warning').length,
+    Normal: defects.filter((item) => item.severity === 'Normal').length,
+  };
+  const severityWidth = (count: number) => defects.length ? `${count / defects.length * 100}%` : '0%';
+  return (
+    <article className="card statistics-card">
+      <div className="section-header"><div><h2>결함 통계</h2></div></div>
+      <div className="statistics-body"><div className="donut-wrap"><DonutChart total={defects.length} segments={categories.map(({ value, color }) => ({ value, color }))} /></div><div className="legend-list">{categories.map(({ name, label, count, color }) => <div key={name}><span><i style={{ background: color }} />{label}</span><b>{count}</b></div>)}</div></div>
+      <div className="severity-chart"><div className="chart-title"><span>심각도별 결함</span><small>총 {defects.length}건</small></div><div className="bar-row"><span>심각</span><div><i className="critical-bar" style={{ width: severityWidth(severityCounts.Critical) }} /></div><b>{severityCounts.Critical}</b></div><div className="bar-row"><span>주의</span><div><i className="warning-bar" style={{ width: severityWidth(severityCounts.Warning) }} /></div><b>{severityCounts.Warning}</b></div><div className="bar-row"><span>정상</span><div><i className="normal-bar" style={{ width: severityWidth(severityCounts.Normal) }} /></div><b>{severityCounts.Normal}</b></div></div>
+    </article>
+  );
+}
+
+function DashboardPage({ defects, robotState, inspectionRound, onRobotAction, onStartRequest, setPage, live, aiSummary, session, inspection }: { defects: Defect[]; robotState: RobotState; inspectionRound?: number; onRobotAction: (state: RobotState) => void; onStartRequest: () => void; setPage: (page: Page) => void; live: LiveData; aiSummary: AiSummaryData; session: CloudSession | null; inspection: InspectionSetupValues | null }) {
+  return <><TopCards live={live} session={session} inspection={inspection} /><section className="dashboard-grid"><div className="left-column"><CameraFeed live={live} /><DetectionSummary summary={aiSummary} /></div><div className="right-column"><ControlPanel state={robotState} inspectionRound={inspectionRound} onAction={onRobotAction} onStartRequest={onStartRequest} /><DefectStatistics defects={defects} /></div></section><button className="floating-monitor" onClick={() => setPage('monitoring')}><Activity size={17} /> 상세 모니터링 열기</button></>;
+}
+
+function RobotLog({ events, active }: { events: RobotEvent[]; active: boolean }) {
+  return <article className="card log-card"><div className="section-header"><div><h2>로봇 로그</h2></div><span className="log-count">{events.length}건</span></div><div className="log-list">{events.length === 0 ? <div className="empty-state">{active ? '수신된 로봇 이벤트가 없습니다.' : '검사 시작 후 실시간 로그가 표시됩니다.'}</div> : events.slice(0, 6).map((event) => <div className={`log-item ${event.level}`} key={event.id}><time>{event.time}</time><i /><div><strong>{eventCategoryLabel(event.category)}</strong><span>{event.message}</span></div></div>)}</div></article>;
+}
+
+function DefectTable({ defects, selected, setSelected }: { defects: Defect[]; selected: Defect | null; setSelected: (defect: Defect) => void }) {
+  return (
+    <article className="card defect-table-card">
+      <div className="section-header"><div><h2>탐지 결함 목록</h2></div><button className="outline-button">전체 보기 <span>→</span></button></div>
+      <div className="table-scroll"><table className="defect-table"><thead><tr><th>결함 이미지</th><th>결함 유형</th><th>심각도</th><th>거리</th><th>탐지 시각</th><th>신뢰도</th><th>상태</th></tr></thead><tbody>
+        {defects.length === 0
+          ? <tr><td colSpan={7}><div className="empty-state">현재 세션에서 조회된 결함이 없습니다.</div></td></tr>
+          : defects.map((defect) => <tr key={defect.id} className={selected?.id === defect.id ? 'selected' : ''} onClick={() => setSelected(defect)}><td><div className="defect-thumb">{defect.image && <img src={defect.image} alt="" onError={(event) => { event.currentTarget.style.display = 'none'; }} />}<span>{defect.id}</span></div></td><td><strong>{defectTypeLabel(defect.type)}</strong></td><td><span className={severityStyle[defect.severity]}>{severityLabel[defect.severity]}</span></td><td>{defect.distance}</td><td>{defect.time}</td><td><div className="confidence-cell"><strong>{defect.confidence === undefined ? '--' : `${defect.confidence.toFixed(1)}%`}</strong><div><i style={{ width: `${defect.confidence ?? 0}%` }} /></div></div></td><td><span className="status-text"><StatusDot online={defect.severity !== 'Critical'} />{defectStatusLabel(defect.status)}</span></td></tr>)}
+      </tbody></table></div>
+    </article>
+  );
+}
+
+function ReportDefectList({ defects, report, events, onDefectUpdate }: { defects: Defect[]; report: CloudReport | null; events: RobotEvent[]; onDefectUpdate: (defect: Defect) => void }) {
+  const severityGrade: Record<Severity, string> = { Critical: '1등급 (심각)', Warning: '2등급 (주의)', Normal: '3등급 (정상)' };
+  const [updatingDefectId, setUpdatingDefectId] = useState<string | null>(null);
+  const [page, setPage] = useState(1);
+  const itemsPerPage = 1;
+  const totalPages = Math.max(1, Math.ceil(defects.length / itemsPerPage));
+  const pageStart = defects.length === 0 ? 0 : (page - 1) * itemsPerPage + 1;
+  const pageEnd = Math.min(page * itemsPerPage, defects.length);
+  const visibleDefects = defects.slice((page - 1) * itemsPerPage, page * itemsPerPage);
+  useEffect(() => {
+    setPage((current) => Math.min(current, totalPages));
+  }, [totalPages]);
+  useEffect(() => {
+    setPage(1);
+  }, [report?.id]);
+  const repairAction = (status: string) => {
+    const normalized = status.toUpperCase();
+    if (normalized === 'IN_PROGRESS') return { button: '보수 완료', status: '보수 중', next: 'COMPLETED', disabled: false };
+    if (normalized === 'NOT_NEEDED') return { button: '요청 취소', status: '보수 보류', next: 'BEFORE', disabled: false };
+    if (normalized === 'COMPLETED') return { button: '보수 완료', status: '보수 완료', next: 'COMPLETED', disabled: true };
+    return { button: '보수 요청', status: '보수 전', next: 'IN_PROGRESS', disabled: false };
+  };
+  const updateRepairStatus = async (defect: Defect) => {
+    const action = repairAction(defect.status);
+    if (action.disabled || updatingDefectId) return;
+    setUpdatingDefectId(defect.id);
+    try {
+      const response = await fetch(`${API_BASE_URL}/defects/${defect.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ repair_status: action.next, action_type: action.button, review_status: 'REVIEWED' }),
+      });
+      if (!response.ok) throw new Error();
+      const updated = mapDefectRows([await response.json()])[0];
+      if (updated) onDefectUpdate(updated);
+    } catch {
+      // 서버 상태를 유지하고 버튼을 다시 활성화합니다.
+    } finally {
+      setUpdatingDefectId(null);
+    }
+  };
+  return (
+    <section className="card report-defect-list">
+      <div className="section-header"><div><h2>탐지 결함 목록</h2></div></div>
+      <div className="report-defect-list-body">
+        {defects.length === 0
+          ? <div className="empty-state">선택한 보고서에서 조회된 결함이 없습니다.</div>
+          : visibleDefects.map((defect) => (
+            <article className="report-defect-detail" key={defect.id}>
+              <div className="report-defect-visual">
+                {defect.image ? <img src={defect.image} alt={`${defectTypeLabel(defect.type)} 결함`} onError={(event) => { event.currentTarget.style.display = 'none'; }} /> : <div className="report-defect-image-empty">결함 이미지 없음</div>}
+              </div>
+              <div className="report-defect-info">
+                <div className="report-defect-title"><h3>{defectTypeLabel(defect.type)}</h3><span className={severityStyle[defect.severity]}>{severityGrade[defect.severity]}</span><span className="report-defect-status">{repairAction(defect.status).status}</span></div>
+                <div className="report-defect-meta"><div><span>날짜</span><strong>{report?.inspection_date ?? '정보 없음'}</strong></div><div><span>시간</span><strong>{defect.time}</strong></div><div><span>위치 구간</span><strong>{defect.distance === '--' ? '정보 없음' : `출발점 기준 ${defect.distance}`}</strong></div><div><span>결함 내역</span><strong>{defectTypeLabel(defect.type)}</strong></div></div>
+                <div className="report-defect-actions"><button type="button" disabled={repairAction(defect.status).disabled || updatingDefectId === defect.id} onClick={() => void updateRepairStatus(defect)}>{updatingDefectId === defect.id ? '처리 중' : repairAction(defect.status).button}</button><button type="button" disabled>3D 분석</button></div>
+              </div>
+              <div className="report-defect-timeline">
+                <div className="report-timeline-header"><strong>점검 로그 타임라인</strong><span>이상 징후 탐지 이력</span></div>
+                <div className="report-timeline-events">{events.length === 0 ? <div className="report-timeline-empty">조회된 점검 로그가 없습니다.</div> : events.slice(0, 5).map((event) => <div className="report-timeline-event" key={event.id}><time>{event.time}</time><i /><div><strong>{eventCategoryLabel(event.category)}</strong><p>{event.message}</p></div></div>)}</div>
+              </div>
+            </article>
+          ))}
+      </div>
+      <div className="report-defect-pagination">
+        <span>전체 {defects.length}건 중 {pageStart}-{pageEnd}건 표시 중</span>
+        <div>
+          <button type="button" aria-label="이전 페이지" disabled={page <= 1 || defects.length === 0} onClick={() => setPage((current) => Math.max(1, current - 1))}><ArrowLeft size={16} /></button>
+          <strong>{page}</strong>
+          <button type="button" aria-label="다음 페이지" disabled={page >= totalPages || defects.length === 0} onClick={() => setPage((current) => Math.min(totalPages, current + 1))}><ArrowRight size={16} /></button>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function MonitoringPage({ defects, live, events, session, inspection, robotState }: { defects: Defect[]; live: LiveData; events: RobotEvent[]; session: CloudSession | null; inspection: InspectionSetupValues | null; robotState: RobotState }) {
+  const inspectionActive = robotState === 'running' || robotState === 'paused' || robotState === 'returning';
+  const visibleDefects = inspectionActive ? defects : [];
+  const visibleEvents = inspectionActive ? events : [];
+  const [selected, setSelected] = useState<Defect | null>(null);
+  return <><TopCards live={live} session={session} inspection={inspection} /><section className="monitoring-grid"><div className="monitoring-left"><CameraFeed selectedDefect={selected} monitoring live={live} /><RobotLog events={visibleEvents} active={inspectionActive} /></div><div className="monitoring-right"><DefectTable defects={visibleDefects} selected={selected} setSelected={setSelected} /></div></section></>;
+}
+
+function ReportPage({ session, report: initialReport, reports }: { session: CloudSession | null; report: CloudReport | null; reports: CloudReport[] }) {
+  const defaultDate = initialReport?.inspection_date ?? session?.started_at?.slice(0, 10) ?? '';
+  const [selectedDate, setSelectedDate] = useState(defaultDate);
+  const [selectedReportId, setSelectedReportId] = useState(initialReport ? String(initialReport.id) : '');
+  const [calendarOpen, setCalendarOpen] = useState(false);
+  const [shareMenuOpen, setShareMenuOpen] = useState(false);
+  const [downloadingPdf, setDownloadingPdf] = useState(false);
+  const [calendarMonth, setCalendarMonth] = useState(() => {
+    const date = defaultDate ? new Date(`${defaultDate}T00:00:00`) : new Date();
+    return new Date(date.getFullYear(), date.getMonth(), 1);
+  });
+  useEffect(() => {
+    setSelectedDate(defaultDate);
+    setSelectedReportId(initialReport ? String(initialReport.id) : '');
+    const date = defaultDate ? new Date(`${defaultDate}T00:00:00`) : new Date();
+    setCalendarMonth(new Date(date.getFullYear(), date.getMonth(), 1));
+  }, [defaultDate, initialReport]);
+  const reportsForDate = reports.filter((item) => item.inspection_date === selectedDate);
+  const report = reports.find((item) => String(item.id) === selectedReportId) ?? null;
+  const [reportDefects, setReportDefects] = useState<Defect[]>([]);
+  const [reportEvents, setReportEvents] = useState<RobotEvent[]>([]);
+  useEffect(() => {
+    if (!report) {
+      setReportDefects([]);
+      setReportEvents([]);
+      return;
+    }
+    const controller = new AbortController();
+    Promise.allSettled([
+      fetch(`${API_BASE_URL}/sessions/${String(report.session_id)}/defects`, { cache: 'no-store', signal: controller.signal }).then((response) => response.ok ? response.json() : Promise.reject()),
+      fetch(`${API_BASE_URL}/sessions/${String(report.session_id)}/drive-logs`, { cache: 'no-store', signal: controller.signal }).then((response) => response.ok ? response.json() : Promise.reject()),
+    ]).then(([defectResult, eventResult]) => {
+      if (controller.signal.aborted) return;
+      setReportDefects(defectResult.status === 'fulfilled' ? mapDefectRows(defectResult.value) : []);
+      setReportEvents(eventResult.status === 'fulfilled' ? mapDriveLogRows(eventResult.value) : []);
+    });
+    return () => controller.abort();
+  }, [report]);
+  const reportDates = new Set(reports.flatMap((item) => item.inspection_date ? [item.inspection_date] : []));
+  const calendarYear = calendarMonth.getFullYear();
+  const calendarMonthIndex = calendarMonth.getMonth();
+  const leadingDays = new Date(calendarYear, calendarMonthIndex, 1).getDay();
+  const daysInMonth = new Date(calendarYear, calendarMonthIndex + 1, 0).getDate();
+  const calendarDays = Array.from({ length: leadingDays + daysInMonth }, (_, index) => index < leadingDays ? null : index - leadingDays + 1);
+  const calendarDateKey = (day: number) => `${calendarYear}-${String(calendarMonthIndex + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+  const shareByEmail = () => {
+    if (!report) return;
+    const subject = `${report.report_no ?? `보고서 ${report.id}`} 공유`;
+    const body = [`보고서 번호: ${report.report_no ?? report.id}`, `검사 날짜: ${report.inspection_date}`, `검사 구역: ${report.region ?? '정보 없음'}`, '', window.location.href].join('\n');
+    window.location.href = `mailto:?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+    setShareMenuOpen(false);
+  };
+  const downloadReportPdf = async () => {
+    if (!report || downloadingPdf) return;
+    setDownloadingPdf(true);
+    try {
+      const response = await fetch(`${API_BASE_URL}/reports/${report.id}/document.pdf`);
+      if (!response.ok) throw new Error();
+      const blobUrl = URL.createObjectURL(await response.blob());
+      const link = document.createElement('a');
+      link.href = blobUrl;
+      link.download = `${report.report_no ?? `report-${report.id}`}.pdf`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(blobUrl);
+      setShareMenuOpen(false);
+    } catch {
+      setShareMenuOpen(false);
+    } finally {
+      setDownloadingPdf(false);
+    }
+  };
+  const critical = reportDefects.filter((item) => item.severity === 'Critical').length;
+  const duration = session?.started_at && session?.ended_at
+    ? Math.max(0, new Date(session.ended_at).getTime() - new Date(session.started_at).getTime())
+    : undefined;
+  const durationLabel = report?.duration ?? (duration === undefined ? '--' : new Date(duration).toISOString().slice(11, 19));
+  const inspectedDistance = reportDefects.reduce((maximum, defect) => {
+    const value = Number.parseFloat(defect.distance);
+    return Number.isFinite(value) ? Math.max(maximum, value) : maximum;
+  }, 0);
+  return (
+    <section className="report-page">
+      <div className="report-toolbar">
+        <div className="report-filters">
+          <div className="report-filter"><span>날짜</span><div className="report-date-control"><input type="text" value={selectedDate || '날짜 선택'} readOnly /><button type="button" aria-label="달력 열기" onClick={() => setCalendarOpen((open) => !open)}><CalendarDays size={18} /></button>{calendarOpen && <div className="report-calendar"><div className="report-calendar-header"><button type="button" aria-label="이전 달" onClick={() => setCalendarMonth(new Date(calendarYear, calendarMonthIndex - 1, 1))}><ArrowLeft size={16} /></button><strong>{calendarYear}년 {calendarMonthIndex + 1}월</strong><button type="button" aria-label="다음 달" onClick={() => setCalendarMonth(new Date(calendarYear, calendarMonthIndex + 1, 1))}><ArrowRight size={16} /></button></div><div className="report-calendar-weekdays">{['일', '월', '화', '수', '목', '금', '토'].map((day) => <span key={day}>{day}</span>)}</div><div className="report-calendar-days">{calendarDays.map((day, index) => day === null ? <i key={`blank-${index}`} /> : (() => { const dateKey = calendarDateKey(day); const hasReport = reportDates.has(dateKey); return <button type="button" key={dateKey} className={`${hasReport ? 'has-report' : ''} ${selectedDate === dateKey ? 'selected' : ''}`} onClick={() => { setSelectedDate(dateKey); setSelectedReportId(''); setCalendarOpen(false); }}>{day}</button>; })())}</div></div>}</div></div>
+          <label className="report-filter"><span>보고서 선택</span><select value={selectedReportId} onChange={(event) => setSelectedReportId(event.target.value)}><option value="">선택</option>{reportsForDate.map((item) => <option key={String(item.id)} value={String(item.id)}>{item.report_no ?? `보고서 ${item.id}`} · {item.region ?? `세션 ${item.session_id}`}</option>)}</select></label>
+        </div>
+        <div className="report-actions report-share"><button className="primary-button" disabled={!report} onClick={() => setShareMenuOpen((open) => !open)}>보고서 공유</button>{shareMenuOpen && report && <div className="report-share-menu"><button type="button" onClick={shareByEmail}>이메일로 공유</button><button type="button" disabled={downloadingPdf} onClick={() => void downloadReportPdf()}>{downloadingPdf ? 'PDF 생성 중' : 'PDF 내보내기'}</button></div>}</div>
+      </div>
+      <div className="report-kpis"><article className="card"><span>관로 건전도 점수</span><strong className="blue-text">--</strong><small>서버 보고서에 점수 필드 없음</small></article><article className="card"><span>검사 거리</span><strong>{inspectedDistance > 0 ? inspectedDistance.toFixed(1) : '--'} <small>m</small></strong><small>결함 최종 위치 기준</small></article><article className="card"><span>전체 결함</span><strong>{report?.total_defect_count ?? reportDefects.length}</strong><small>심각 결함 {report?.critical_defect_count ?? critical}건</small></article><article className="card"><span>검사 시간</span><strong>{durationLabel}</strong><small>{missionStateLabel(session?.status)}</small></article></div>
+      <ReportDefectList defects={reportDefects} report={report} events={reportEvents} onDefectUpdate={(updatedDefect) => setReportDefects((current) => current.map((item) => item.id === updatedDefect.id ? updatedDefect : item))} />
+    </section>
+  );
+}
+
+export default function App() {
+  const [page, setPage] = useState<Page>('dashboard');
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [defects, setDefects] = useState<Defect[]>([]);
+  const [session, setSession] = useState<CloudSession | null>(null);
+  const [sessionCount, setSessionCount] = useState(0);
+  const [report, setReport] = useState<CloudReport | null>(null);
+  const [reports, setReports] = useState<CloudReport[]>([]);
+  const [robot, setRobot] = useState<CloudRobot | null>(null);
+  const [operator, setOperator] = useState<CloudOperator | null>(null);
+  const [availableRobots, setAvailableRobots] = useState<CloudRobot[]>([]);
+  const [availableOperators, setAvailableOperators] = useState<CloudOperator[]>([]);
+  const [inspectionSetupOpen, setInspectionSetupOpen] = useState(false);
+  const [inspectionSetup, setInspectionSetup] = useState<InspectionSetupValues>(createInspectionSetupValues);
+  const [configuredInspection, setConfiguredInspection] = useState<InspectionSetupValues | null>(null);
+  const [serverLive, setServerLive] = useState<LiveData>({});
+  const [agentLive, setAgentLive] = useState<LiveData>({});
+  const [serverEvents, setServerEvents] = useState<RobotEvent[]>([]);
+  const [agentEvents, setAgentEvents] = useState<RobotEvent[]>([]);
+  const [aiSummary, setAiSummary] = useState<AiSummaryData>({
+    message: 'AI 요약을 기다리고 있습니다.',
+    time: '--:--:--',
+    model: 'Qwen2.5-VL',
+    tone: 'idle',
+  });
+  const [notice, setNotice] = useState<string | null>(null);
+
+  const live = useMemo(() => {
+    const merged: LiveData = { ...serverLive };
+    for (const [key, value] of Object.entries(agentLive)) {
+      if (value !== undefined && value !== null && value !== '') {
+        (merged as Record<string, unknown>)[key] = value;
+      }
+    }
+    return merged;
+  }, [serverLive, agentLive]);
+  const events = agentEvents.length > 0 ? agentEvents : serverEvents;
+
+  const loadCloudData = useCallback(async () => {
+    try {
+      const [sessionResponse, robotResponse, operatorResponse, reportResponse] = await Promise.all([
+        fetch(`${API_BASE_URL}/sessions`, { cache: 'no-store' }),
+        fetch(`${API_BASE_URL}/robots`, { cache: 'no-store' }),
+        fetch(`${API_BASE_URL}/operators`, { cache: 'no-store' }),
+        fetch(`${API_BASE_URL}/reports`, { cache: 'no-store' }),
+      ]);
+      if (!sessionResponse.ok) return;
+      const sessions = asArray(await sessionResponse.json());
+      setSessionCount(sessions.length);
+      const robots = robotResponse.ok ? asArray(await robotResponse.json()) as unknown as CloudRobot[] : [];
+      const operators = operatorResponse.ok ? asArray(await operatorResponse.json()) as unknown as CloudOperator[] : [];
+      const availableReports = reportResponse.ok ? asArray(await reportResponse.json()) as unknown as CloudReport[] : [];
+      setAvailableRobots(robots);
+      setAvailableOperators(operators);
+      setReports(availableReports);
+      const current = sessions[0] as CloudSession | undefined;
+      setSession(current ?? null);
+      if (!current) {
+        setDefects([]);
+        setReport(null);
+        setRobot(null);
+        setOperator(null);
+        setServerLive({});
+        setServerEvents([]);
+        return;
+      }
+
+      const [defectResult, driveLogResult] = await Promise.allSettled([
+        fetch(`${API_BASE_URL}/sessions/${String(current.id)}/defects`, { cache: 'no-store' }).then((response) => response.ok ? response.json() : Promise.reject()),
+        fetch(`${API_BASE_URL}/sessions/${String(current.id)}/drive-logs`, { cache: 'no-store' }).then((response) => response.ok ? response.json() : Promise.reject()),
+      ]);
+
+      const rows = asArray(defectResult.status === 'fulfilled' ? defectResult.value : []);
+      const mappedDefects = mapDefectRows(rows);
+      setDefects(mappedDefects);
+
+      setReport(availableReports.find((item) => String(item.session_id) === String(current.id)) ?? null);
+
+      const currentRobot = robots.find((item) => String(item.id) === String(current.robot_id)) ?? null;
+      setRobot(currentRobot);
+
+      setOperator(operators.find((item) => String(item.id) === String(current.approved_by)) ?? null);
+
+      const driveLogs = asArray(driveLogResult.status === 'fulfilled' ? driveLogResult.value : []);
+      const latestLog = driveLogs[0] ?? {};
+      const imu = asRecord(latestLog.imu_reading ?? latestLog.imuReading);
+      const confidenceValues = mappedDefects.flatMap((item) => item.confidence === undefined ? [] : [item.confidence]);
+      const finalPosition = rows.reduce((maximum, row) => Math.max(maximum, numericValue(row.approx_position_m, row.distance_m) ?? 0), 0);
+      setServerLive({
+        roll: numericValue(imu.roll),
+        pitch: numericValue(imu.pitch),
+        yaw: numericValue(imu.yaw),
+        tilt: numericValue(imu.pitch),
+        distance: finalPosition || undefined,
+        missionState: textValue(current.status, latestLog.agent_state),
+        inspectionMode: textValue(current.mode),
+        section: current.district_id === undefined ? `세션 ${current.id}` : `검사 구역 ${current.district_id}`,
+        detectionConfidence: confidenceValues.length ? confidenceValues.reduce((sum, value) => sum + value, 0) / confidenceValues.length : undefined,
+        robotStatus: textValue(currentRobot?.status),
+      });
+      setServerEvents(driveLogs.map((log, index) => {
+        const timestamp = textValue(log.logged_at, log.timestamp);
+        return {
+          id: String(log.id ?? `drive-log-${index}`),
+          time: timestamp ? new Date(timestamp).toLocaleTimeString('en-GB', { hour12: false }) : '--',
+          category: textValue(log.command_source) ?? '주행 제어',
+          message: textValue(log.note, log.command, log.agent_state) ?? '--',
+          level: 'info',
+        };
+      }));
+    } catch {
+      // 서버 연결 실패 시 임의 데이터를 생성하지 않는다.
+    }
+  }, []);
+
+  const loadAgentData = useCallback(async () => {
+    try {
+      const [missionResult, driveResult, yoloResult, logsResult, summaryResult] = await Promise.allSettled([
+        fetch(`${AGENT_API_URL}/api/mission`, { cache: 'no-store' }).then((response) => response.ok ? response.json() : Promise.reject()),
+        fetch(`${AGENT_API_URL}/api/drive`, { cache: 'no-store' }).then((response) => response.ok ? response.json() : Promise.reject()),
+        fetch(`${AGENT_API_URL}/api/vision/yolo`, { cache: 'no-store' }).then((response) => response.ok ? response.json() : Promise.reject()),
+        fetch(`${AGENT_API_URL}/api/logs`, { cache: 'no-store' }).then((response) => response.ok ? response.json() : Promise.reject()),
+        fetch(`${AGENT_API_URL}/api/progress-summary`, { cache: 'no-store' }).then((response) => response.ok ? response.json() : Promise.reject()),
+      ]);
+      const mission = asRecord(missionResult.status === 'fulfilled' ? missionResult.value : {});
+      const drive = asRecord(driveResult.status === 'fulfilled' ? driveResult.value : {});
+      const yolo = asRecord(yoloResult.status === 'fulfilled' ? yoloResult.value : {});
+      const observation = asRecord(drive.latestObservation ?? drive.latest_observation);
+      const command = asRecord(drive.latestCommand ?? drive.latest_command);
+      const imu = asRecord(observation.imuReading ?? observation.imu_reading ?? drive.imu);
+      const result = asRecord(yolo.latestResult ?? yolo.latest_result);
+      if (summaryResult.status === 'fulfilled') {
+        const summary = asRecord(summaryResult.value);
+        const status = textValue(summary.status)?.toLowerCase();
+        const generatedAt = textValue(summary.generatedAt, summary.generated_at, summary.updatedAt, summary.updated_at);
+        const message = textValue(summary.message, summary.summary);
+        const tone: AiSummaryData['tone'] = status === 'ready'
+          ? 'ready'
+          : status === 'pending'
+            ? 'pending'
+            : status === 'error' || status === 'unavailable'
+              ? 'error'
+              : message
+                ? 'ready'
+                : 'idle';
+        setAiSummary({
+          message: message ?? (tone === 'pending' ? 'AI 요약을 생성하고 있습니다.' : tone === 'error' ? 'AI 요약을 불러오지 못했습니다.' : 'AI 요약을 기다리고 있습니다.'),
+          time: generatedAt ? new Date(generatedAt).toLocaleTimeString('en-GB', { hour12: false }) : '--:--:--',
+          model: textValue(summary.model, summary.modelName, summary.model_name) ?? 'Qwen2.5-VL',
+          tone,
+        });
+      } else {
+        setAiSummary((current) => ({ ...current, message: 'Qwen 안내 멘트 상태를 불러오지 못했습니다.', tone: 'error' }));
+      }
+      setAgentLive({
+        battery: numericValue(mission.batteryPercent, mission.battery_percent, drive.batteryPercent),
+        speed: numericValue(drive.speedMps, drive.speed_mps, command.speed, mission.speedMps),
+        tilt: numericValue(observation.inclineDegrees, observation.pitchDegrees, imu.pitch),
+        roll: numericValue(observation.roll, imu.roll),
+        pitch: numericValue(observation.pitchDegrees, observation.pitch, imu.pitch),
+        yaw: numericValue(observation.yaw, imu.yaw),
+        distance: numericValue(mission.distanceM, mission.distance_m, drive.distanceM),
+        cpu: numericValue(drive.cpuPercent, drive.cpu_usage, mission.cpuPercent),
+        temperature: numericValue(drive.temperatureC, drive.temperature_c, mission.temperatureC),
+        latency: numericValue(drive.latencyMs, drive.latency_ms, result.latencyMs, result.latency_ms),
+        voltage: numericValue(drive.voltage, mission.voltage),
+        operatingMinutes: numericValue(mission.remainingOperatingMinutes, mission.remaining_minutes),
+        missionState: textValue(mission.state),
+        inspectionMode: textValue(mission.controlMode, mission.control_mode, drive.controlMode, drive.control_mode),
+        section: textValue(mission.area, session?.area, session?.region, session?.district_id === undefined ? undefined : `검사 구역 ${session.district_id}`),
+        detectionConfidence: toPercent(numericValue(result.confidence, yolo.confidence)),
+        inspectionProgress: toPercent(numericValue(mission.progress, mission.progressPercent, mission.progress_percent)),
+      });
+      if (logsResult.status === 'fulfilled') {
+        setAgentEvents(asArray(logsResult.value).map((event, index) => {
+          const timestamp = textValue(event.timestamp, event.created_at);
+          return {
+            id: String(event.id ?? `${timestamp ?? 'event'}-${index}`),
+            time: timestamp ? new Date(timestamp).toLocaleTimeString('en-GB', { hour12: false }) : '--',
+            category: textValue(event.category, event.type) ?? '시스템',
+            message: textValue(event.message, event.text) ?? '--',
+            level: textValue(event.level, event.severity) ?? 'info',
+          };
+        }).reverse());
+      } else {
+        setAgentEvents([]);
+      }
+    } catch {
+      // Connection loss is represented by unavailable fields.
+    }
+  }, [session?.area, session?.region, session?.district_id]);
+
+  useEffect(() => {
+    void loadCloudData();
+  }, [loadCloudData]);
+
+  useEffect(() => {
+    void loadAgentData();
+    const interval = window.setInterval(() => void loadAgentData(), 2000);
+    let socket: WebSocket | undefined;
+    try {
+      socket = new WebSocket(AGENT_WS_URL);
+      socket.addEventListener('message', () => void loadAgentData());
+    } catch {
+      socket = undefined;
+    }
+    return () => {
+      window.clearInterval(interval);
+      socket?.close();
+    };
+  }, [loadAgentData]);
+
+  const robotState: RobotState = live.missionState === 'RUNNING'
+    ? 'running'
+    : live.missionState === 'PAUSED'
+      ? 'paused'
+      : live.missionState === 'RETURNING'
+        ? 'returning'
+        : live.missionState === 'EMERGENCY_STOP'
+          ? 'emergency'
+          : 'ready';
+
+  const handleRobotAction = useCallback(async (requestedState: RobotState, inspectionArea?: string) => {
+    if (requestedState !== 'running') {
+      setNotice('현재 AI Agent API에서 지원하지 않는 명령입니다.');
+      return false;
+    }
+    try {
+      const response = await fetch(`${AGENT_API_URL}/api/mission/start`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ area: textValue(inspectionArea, session?.area, session?.region) ?? null }),
+      });
+      if (!response.ok) throw new Error();
+      setNotice('검사 시작 요청이 접수되었습니다.');
+      void loadAgentData();
+      return true;
+    } catch {
+      setNotice('검사 시작 요청에 실패했습니다.');
+      return false;
+    }
+  }, [loadAgentData, session?.area, session?.region]);
+
+  const openInspectionSetup = useCallback(() => {
+    setInspectionSetup(createInspectionSetupValues());
+    setInspectionSetupOpen(true);
+  }, []);
+
+  const updateInspectionSetup = useCallback((field: keyof InspectionSetupValues, value: string) => {
+    setInspectionSetup((current) => ({ ...current, [field]: value }));
+  }, []);
+
+  const submitInspectionSetup = useCallback(() => {
+    const submittedInspection = inspectionSetup;
+    setInspectionSetupOpen(false);
+    setConfiguredInspection(null);
+    void handleRobotAction('running', submittedInspection.sectionName).then((started) => {
+      if (started) {
+        setConfiguredInspection({ ...submittedInspection, configuredAt: new Date().toISOString() });
+      }
+    });
+  }, [handleRobotAction, inspectionSetup]);
+
+  useEffect(() => { if (!notice) return; const timer = window.setTimeout(() => setNotice(null), 2800); return () => window.clearTimeout(timer); }, [notice]);
+  const inspectionRound = configuredInspection ? sessionCount + 1 : session ? Math.max(sessionCount, 1) : undefined;
+  const pageContent = useMemo(() => {
+    if (page === 'monitoring') return <MonitoringPage defects={defects} live={live} events={events} session={session} inspection={configuredInspection} robotState={robotState} />;
+    if (page === 'report') return <ReportPage session={session} report={report} reports={reports} />;
+    if (page === 'priority') return <PriorityMap active />;
+    return <DashboardPage defects={defects} robotState={robotState} inspectionRound={inspectionRound} onRobotAction={handleRobotAction} onStartRequest={openInspectionSetup} setPage={setPage} live={live} aiSummary={aiSummary} session={session} inspection={configuredInspection} />;
+  }, [page, defects, robotState, inspectionRound, live, events, session, report, reports, aiSummary, configuredInspection, handleRobotAction, openInspectionSetup]);
+  const selectedRobot = availableRobots.find((item) => String(item.id) === configuredInspection?.robotId) ?? robot;
+  const selectedOperator = availableOperators.find((item) => String(item.id) === configuredInspection?.operatorId) ?? operator;
+  return <div className="app-shell"><Sidebar page={page} setPage={setPage} open={sidebarOpen} setOpen={setSidebarOpen} live={live} robotName={selectedRobot?.name} /><div className="app-main"><Header page={page} onMenu={() => setSidebarOpen(true)} operator={selectedOperator} /><main className={`page-content ${page === 'priority' ? 'priority-page-content' : ''}`}>{pageContent}</main></div>{inspectionSetupOpen && <InspectionSetupModal values={inspectionSetup} robots={availableRobots} operators={availableOperators} onChange={updateInspectionSetup} onClose={() => setInspectionSetupOpen(false)} onSubmit={submitInspectionSetup} />}{notice && <div className={`toast ${robotState === 'emergency' ? 'danger' : ''}`}><ShieldCheck size={18} />{notice}</div>}</div>;
 }
