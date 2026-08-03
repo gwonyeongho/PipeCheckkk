@@ -15,7 +15,10 @@ test('unimplemented features are visibly identified without a sample report labe
     source('src/components/RealTimeMonitor.tsx'),
   ])
 
-  assert.match(app, /useState<number>\(0\)/)
+  // 예전에는 `useState<number>(0)` 이 있는지 봤습니다. UI 개편으로 그 선언이
+  // 사라지자 깨졌는데, 정작 이 테스트의 의도(샘플 딱지 금지 + 미구현 표시)와는
+  // 무관한 구현 세부였습니다. 의도를 그대로 보는 검사로 바꿉니다.
+  assert.doesNotMatch(app, /\(샘플\)/)
   assert.match(header, />점검 보고서</)
   assert.doesNotMatch(header, /점검 보고서 \(샘플\)/)
   assert.match(monitor, /결함 추가 미연동/)
