@@ -1,4 +1,4 @@
-import { ChevronRight, X } from 'lucide-react';
+import { ChevronRight, CloudRain, X } from 'lucide-react';
 import type {
   AdminDong,
   DongListResponse,
@@ -8,6 +8,20 @@ import type {
   PrioritySidoSummary,
 } from '../../api/priority';
 import { GRADE_COLORS, MISSING_BAR, sidoColor } from './geo';
+
+// 지표 이름은 API(`display_names`)가 주지만, "그게 무슨 뜻인가"는 화면에서 읽는
+// 사람을 위한 문구라 여기 둡니다. 용어를 그대로 쓰지 말고 뜻을 풀어 씁니다 —
+// 이름만 보고는 무슨 값인지 알 수 없다는 지적이 있었습니다.
+const INDICATOR_HELP: Record<string, string> = {
+  combined_sewer_ratio: '빗물과 생활하수가 한 관으로 흐르는 구간의 비율 (비 올 때 물살이 급해져 관 손상)',
+  aged_ratio_25y: '땅에 묻은 지 25년이 넘은 관로의 비율',
+  subsidence_per_km: '관로 1km당 실제로 일어난 땅 꺼짐 사고 건수',
+  concrete_ratio: '콘크리트로 만든 관로의 비율 (하수 가스에 부식되기 쉬움)',
+  heavy_rain_zone_ratio: '지자체가 집중호우 위험 구역으로 지정한 곳의 맨홀 비율',
+  large_diameter_ratio: '지름 500mm 이상 굵은 관로의 비율 (굵을수록 터질 때 피해가 큼)',
+  population: '이 구역의 주민등록 인구',
+  unconnected_ratio: '건물 배수설비가 하수관에 연결되지 않은 비율',
+};
 
 export function SidoListPanel({
   rows,
@@ -22,7 +36,7 @@ export function SidoListPanel({
       <div className="px-4 py-3 border-b border-[#eeeef2]">
         <h3 className="text-sm font-bold text-[#1a1b20]">시도 순위</h3>
         <p className="text-[11px] text-[#898781] mt-0.5">
-          관로 연장 가중 평균 · 클릭하면 시군구 단위로 들어갑니다
+          관로가 긴 시군구에 비중을 둔 평균 · 누르면 시군구로 이동
         </p>
       </div>
       <ul className="max-h-[620px] overflow-y-auto divide-y divide-[#f4f4f7]">
@@ -44,7 +58,7 @@ export function SidoListPanel({
                   {row.sido_name}
                 </span>
                 <span className="block text-[11px] text-[#898781] tabular-nums">
-                  가중 위험도 {row.weighted_score.toFixed(3)} · 최우선{' '}
+                  평균 위험도 {row.weighted_score.toFixed(3)} · 최우선{' '}
                   {row.grade_counts['5'] ?? 0}/{row.district_count}곳
                 </span>
               </span>
@@ -245,8 +259,10 @@ export function DetailPanel({
               : '—'
           }
         />
-        <Stat label="위험도" value={detail.score.toFixed(3)} />
+        <Stat label="전국 상위" value={topShare(detail.percentile)} />
       </div>
+
+      <RainTrigger features={detail.features} />
 
       {dongTotal > 0 && onShowDongs && (
         <div className="px-4 py-2.5 border-b border-[#eeeef2]">
@@ -261,9 +277,9 @@ export function DetailPanel({
       )}
 
       <div className="px-4 py-3">
-        <div className="flex items-center justify-between mb-2">
+        <div className="flex items-center justify-between mb-1">
           <h4 className="text-xs font-bold text-[#52514e]">
-            발생확률 기여도 (지표별)
+            이 구역이 위험한 이유
           </h4>
           <span
             className="text-[11px] font-semibold px-2 py-0.5 rounded-full text-white"
@@ -272,24 +288,32 @@ export function DetailPanel({
             {detail.grade}등급 {detail.grade_label}
           </span>
         </div>
+        <p className="text-[11px] text-[#898781] mb-2.5">
+          위험도 {detail.score.toFixed(3)} 을 항목별로 쪼갠 비율
+        </p>
         <ul className="space-y-2.5">
           {shares.map(([key, share]) => {
             const isMissing = missing.has(key);
             return (
               <li key={key}>
-                <div className="flex items-baseline justify-between text-xs">
+                <div className="flex items-baseline justify-between text-xs gap-2">
                   <span className="text-[#1a1b20]">
                     {label(key)}
                     {isMissing && (
                       <span className="ml-1.5 text-[10px] text-[#898781] border border-[#e1e0d9] rounded px-1 py-px">
-                        결측 · 중앙값 패딩
+                        자료 없음 · 중간값으로 대체
                       </span>
                     )}
                   </span>
-                  <span className="tabular-nums text-[#52514e] font-medium">
+                  <span className="tabular-nums text-[#52514e] font-medium shrink-0">
                     {(share * 100).toFixed(1)}%
                   </span>
                 </div>
+                {INDICATOR_HELP[key] && (
+                  <p className="text-[10px] leading-snug text-[#898781] mt-0.5">
+                    {INDICATOR_HELP[key]}
+                  </p>
+                )}
                 <div className="mt-1 h-2 rounded-full bg-[#f0f0f4] overflow-hidden">
                   <div
                     className="h-full rounded-full"
@@ -304,47 +328,58 @@ export function DetailPanel({
           })}
         </ul>
 
-        {/* 산정 이력 — 배치가 쌓이면 순위 흐름이 그려집니다. */}
+        {/* 산정 이력 — 재산정을 돌린 횟수만큼 점이 찍힙니다. */}
         {history && history.points.length > 0 && (
           <div className="mt-3 pt-3 border-t border-[#eeeef2]">
-            <h4 className="text-xs font-bold text-[#52514e] mb-1.5">
-              산정 이력 {history.points.length}건
+            <h4 className="text-xs font-bold text-[#52514e]">
+              순위 변화
             </h4>
+            <p className="text-[11px] text-[#898781] mb-1.5">
+              지금까지 새로 계산한 {history.points.length}번의 전국 순위
+            </p>
             {history.points.length === 1 ? (
               <p className="text-[11px] text-[#898781]">
-                첫 배치입니다 — 재산정이 쌓이면 순위 변화가 여기에 그려집니다.
+                계산 1번 — 다시 계산할 때마다 점이 하나씩 추가
               </p>
             ) : (
               <HistorySparkline points={history.points} />
             )}
-            {/* 실측 비교 — 기획서 Ⅶ: 산정 결과 옆에 실제 점검 결과 */}
-            <p className="mt-1.5 text-[11px] text-[#52514e]">
-              {history.inspections.length > 0 ? (
-                <>
-                  실측: 점검{' '}
-                  <span className="font-semibold tabular-nums">
-                    {history.inspections.length}회
-                  </span>{' '}
-                  · 발견 결함{' '}
-                  <span className="font-semibold tabular-nums">
-                    {history.inspections.reduce(
-                      (sum, item) => sum + item.defect_count,
-                      0,
-                    )}
-                    건
-                  </span>
-                </>
-              ) : (
-                <span className="text-[#898781]">
-                  실측: 이 구역 점검 이력 없음 — 세션이 생기면 산정과 나란히 비교됩니다.
+            {/* 실제 점검 결과. 점검 이력이 없을 때는 아무것도 띄우지 않습니다 —
+                "없음"이라고 알리는 줄이 화면 대부분에서 소음이었습니다. */}
+            {history.inspections.length > 0 && (
+              <p className="mt-1.5 text-[11px] text-[#52514e]">
+                실제 점검{' '}
+                <span className="font-semibold tabular-nums">
+                  {history.inspections.length}회
+                </span>{' '}
+                · 발견한 결함{' '}
+                <span className="font-semibold tabular-nums">
+                  {history.inspections.reduce(
+                    (sum, item) => sum + item.defect_count,
+                    0,
+                  )}
+                  건
                 </span>
-              )}
-            </p>
+              </p>
+            )}
           </div>
         )}
       </div>
     </div>
   );
+}
+
+// 위험도 원값(0~1.5)은 절대적인 뜻이 없어 읽히지 않습니다. 백분위를 "상위 몇 %"로
+// 바꿔 보여줍니다 — 1% 미만은 소수 한 자리까지 살립니다.
+function topShare(percentile: number): string {
+  const share = Math.max((1 - percentile) * 100, 0);
+  return share < 1 ? `${share.toFixed(1)}%` : `${Math.round(share)}%`;
+}
+
+function shortDate(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '';
+  return `${date.getMonth() + 1}/${date.getDate()}`;
 }
 
 function HistorySparkline({
@@ -387,16 +422,61 @@ function HistorySparkline({
           />
         ))}
       </svg>
-      <p className="text-[11px] text-[#52514e] tabular-nums">
-        {previous.rank}위 → <span className="font-semibold">{latest.rank}위</span>
+      {/* 점만 찍혀 있으면 가로축이 뭔지 알 수 없어서 양 끝 날짜를 적습니다. */}
+      <div className="flex justify-between text-[10px] text-[#898781] tabular-nums -mt-1">
+        <span>{shortDate(ordered[0].calculated_at)}</span>
+        <span>{shortDate(latest.calculated_at)}</span>
+      </div>
+      <p className="mt-1 text-[11px] text-[#52514e] tabular-nums">
+        전국 {previous.rank}위 →{' '}
+        <span className="font-semibold">{latest.rank}위</span>
         {delta !== 0 && (
           <span className={delta > 0 ? 'text-[#d03b3b]' : 'text-[#006300]'}>
             {' '}
-            ({delta > 0 ? '▲' : '▼'}
-            {Math.abs(delta)})
+            ({delta > 0 ? '위험해짐' : '나아짐'} {Math.abs(delta)}칸)
           </span>
         )}
       </p>
+    </div>
+  );
+}
+
+// 최근 강수. 순위에 안 들어가는 값이라 설명 문장을 길게 붙였더니 오히려 읽히지
+// 않았습니다. 문장을 지우고 **백분위 한 마디**로 뜻이 통하게 바꿨습니다.
+function RainTrigger({ features }: { features: Record<string, number | null> }) {
+  const rainfall = features.rainfall_30d_mm;
+  const nationalMean = features.rainfall_national_mean_mm;
+
+  if (rainfall == null) return null;
+
+  // 전국 평균과 나란히 놓으면 상대 표현을 따로 붙일 필요가 없습니다.
+  const ratio = nationalMean ? rainfall / nationalMean : null;
+  const gapText =
+    ratio == null
+      ? null
+      : ratio >= 1.15
+        ? '평균보다 많음'
+        : ratio <= 0.85
+          ? '평균보다 적음'
+          : '평균 수준';
+
+  return (
+    <div className="px-4 py-2.5 border-b border-[#eeeef2] flex items-center justify-between gap-2">
+      <div className="flex items-center gap-1.5 min-w-0">
+        <CloudRain className="w-3.5 h-3.5 text-[#737782] shrink-0" />
+        <span className="text-[11px] text-[#737782] truncate">
+          최근 30일 비 <span className="tabular-nums">{rainfall.toFixed(0)}</span>mm
+          {nationalMean != null && (
+            <span className="text-[#a5a3a0]">
+              {' '}
+              · 전국 평균 <span className="tabular-nums">{nationalMean.toFixed(0)}</span>mm
+            </span>
+          )}
+        </span>
+      </div>
+      {gapText && (
+        <span className="text-[11px] text-[#898781] shrink-0">{gapText}</span>
+      )}
     </div>
   );
 }
