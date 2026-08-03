@@ -1,0 +1,118 @@
+pipeline {
+  agent any
+
+  options {
+    disableConcurrentBuilds()
+    buildDiscarder(logRotator(daysToKeepStr: '14', numToKeepStr: '30'))
+    timestamps()
+  }
+
+  stages {
+    stage('Checkout') {
+      steps {
+        checkout scm
+      }
+    }
+
+    stage('Frontend Verify') {
+      steps {
+        dir('frontend') {
+          sh '''
+            set -e
+            npm ci
+            npm run lint
+            npm run test
+          '''
+        }
+      }
+    }
+
+    stage('Setup Python') {
+      steps {
+        dir('backend/cloud_api') {
+          sh '''
+            set -e
+            python3 --version
+            python3 -m venv .venv
+            . .venv/bin/activate
+            pip install --upgrade pip
+            pip install -r requirements.txt
+          '''
+        }
+      }
+    }
+
+    stage('Backend Sanity Check') {
+      steps {
+        dir('backend/cloud_api') {
+          sh '''
+            set -e
+            . .venv/bin/activate
+            python -m compileall app
+            MONGODB_URL='mongodb://localhost:27017' python -c "import app.main; print('backend import ok')"
+          '''
+        }
+      }
+    }
+
+    stage('Deploy') {
+      when {
+        branch 'develop'
+      }
+      steps {
+        // Jenkins Credentials(Secret file, ID: cloud-api-env-file)에 등록된
+        // backend/cloud_api/.env 전체 내용을 배포 시점에 파일로 생성한다.
+        // .env.example의 키(MONGODB_URL, MONGODB_DB_NAME, LLM_* 등)를 채운 실제 값이어야 한다.
+        withCredentials([file(credentialsId: 'cloud-api-env-file', variable: 'CLOUD_API_ENV_FILE')]) {
+          sh '''
+            set -e
+            cp "$CLOUD_API_ENV_FILE" backend/cloud_api/.env
+
+            # 기존 Jenkinsfile과 동일하게 docker-compose(v1, 하이픈) 존재를 확인한다.
+            # EC2에 docker compose(v2) 플러그인만 있는지 여부는 미검증 상태다 (README 참고).
+            if ! command -v docker-compose >/dev/null 2>&1; then
+              echo "docker-compose is not available"
+              exit 1
+            fi
+
+            docker-compose -f infra/docker/docker-compose.prod.yml up -d --build --remove-orphans
+
+            echo "Health check: frontend"
+            for i in $(seq 1 10); do
+              if curl -fsS http://127.0.0.1:3000/ >/dev/null; then
+                echo "frontend OK"
+                break
+              fi
+              if [ "$i" -eq 10 ]; then
+                echo "frontend health check failed"
+                exit 1
+              fi
+              sleep 3
+            done
+
+            echo "Health check: cloud-api"
+            for i in $(seq 1 10); do
+              if curl -fsS http://127.0.0.1:8001/api/health >/dev/null; then
+                echo "cloud-api OK"
+                break
+              fi
+              if [ "$i" -eq 10 ]; then
+                echo "cloud-api health check failed"
+                exit 1
+              fi
+              sleep 3
+            done
+
+            docker-compose -f infra/docker/docker-compose.prod.yml ps
+          '''
+        }
+      }
+    }
+  }
+
+  post {
+    always {
+      cleanWs()
+    }
+  }
+}
