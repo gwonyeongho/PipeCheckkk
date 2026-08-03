@@ -20,12 +20,12 @@ SHEET_MATERIAL = "2-3. 관종별현황"
 SHEET_DIAMETER = "2-4. 관경별현황"
 
 # 통계 기준연도. 파일명의 2024와 일치시킵니다.
-BASE_YEAR = 2024
+BASE_YEAR = 2025
 
 # 연도 그룹 시작 컬럼과 간격 (계/매설연장/철거연장 3칸)
 YEAR_START_COL = 7
 YEAR_STRIDE = 3
-YEAR_COUNT = 30  # 1996년이전 + 1996~2024
+YEAR_COUNT = 31  # 1996년이전 + 1996~2025
 
 # 첫 그룹('1996년이전')을 대표하는 연도. 실제로는 1995년 이전 전체입니다.
 PRE_YEAR = 1995
@@ -33,7 +33,7 @@ PRE_YEAR = 1995
 TOTAL_COL = 4
 
 # 통계 전국 총계 (교차 검증용). 하수관로 CSV 집계값과 일치하는 것을 확인했습니다.
-NATIONAL_TOTAL_M = 173_717_492
+NATIONAL_TOTAL_M = 177_522_909
 
 # 집계행 표시. 시군구 단위가 아니므로 배제합니다.
 AGGREGATE_LABELS = {"합계", "소계", "시부", "군부", ""}
