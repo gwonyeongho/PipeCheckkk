@@ -412,11 +412,11 @@ function Header({ page, onMenu, operator }: { page: Page; onMenu: () => void; op
   );
 }
 
-function TopCards({ live, session, inspection }: { live: LiveData; session: CloudSession | null; inspection: InspectionSetupValues | null }) {
+function TopCards({ live, session, inspection, summary }: { live: LiveData; session: CloudSession | null; inspection: InspectionSetupValues | null; summary?: AiSummaryData }) {
   const missionState = textValue(live.missionState, session?.status)?.toUpperCase();
   const inspectionActive = Boolean(missionState && ['RUNNING', 'PAUSED', 'RETURNING', 'DRIVING'].includes(missionState));
   const startedAt = inspectionActive ? textValue(inspection?.configuredAt, session?.started_at) : undefined;
-  const details = [
+  const allDetails = [
     ['점검 구간', inspectionActive ? textValue(inspection?.sectionName, live.section, session?.area, session?.region, session?.district_id === undefined ? undefined : `검사 구역 ${session.district_id}`) : undefined],
     ['점검 방향', inspectionActive ? inspectionDirectionLabel(textValue(inspection?.direction, session?.direction, session?.inspection_direction)) : undefined],
     ['시작 지점', inspectionActive ? textValue(session?.start_point, session?.startPoint, session?.manhole) : undefined],
@@ -424,6 +424,11 @@ function TopCards({ live, session, inspection }: { live: LiveData; session: Clou
     ['점검 시작', inspectionDateTimeLabel(startedAt)],
     ['점검 진행률', !inspectionActive || live.inspectionProgress === undefined ? undefined : `${Math.round(live.inspectionProgress)}%`],
   ] as const;
+  // 대시보드(summary 를 받는 배치)는 점검 구간·실행 시간만 요약해 보여주고,
+  // 로봇 정보 자리에는 진행 상황 요약을 둡니다. 모니터링은 전체를 유지합니다.
+  const details = summary
+    ? allDetails.filter(([label]) => label === '점검 구간' || label === '실행 시간')
+    : allDetails;
   return (
     <section className="top-cards">
       <article className="card info-card inspection-info-card">
@@ -432,22 +437,32 @@ function TopCards({ live, session, inspection }: { live: LiveData; session: Clou
           {details.map(([label, value]) => <div key={label}><span>{label}</span><strong>{value ?? '정보 없음'}</strong></div>)}
         </div>
       </article>
-      <article className="card info-card robot-card">
-        <div className="card-heading"><div><h3>로봇 정보</h3></div><span className="online-chip"><StatusDot online={Boolean(live.robotStatus || live.missionState)} /> {live.robotStatus || live.missionState ? '서버 연결' : '연결 대기'}</span></div>
-        <div className="robot-info-grid"><div><span>로봇 상태</span><strong className="green-text">{missionStateLabel(live.robotStatus ?? live.missionState)}</strong></div><div><span>검사 모드</span><strong>{inspectionModeLabel(live.inspectionMode)}</strong></div><div><span>통신 상태</span><strong>{live.latency === undefined ? '서버 데이터' : `${Math.round(live.latency)} ms`}</strong></div><div><span>CPU 사용률</span><strong>{live.cpu === undefined ? '--' : `${Math.round(live.cpu)}%`}</strong></div><div><span>속도</span><strong>{formatNumber(live.speed, 2)} <small>m/s</small></strong></div><div><span>기울기</span><strong>{formatNumber(live.tilt)} <small>%</small></strong></div></div>
-      </article>
+      {summary ? <DetectionSummary summary={summary} /> : (
+        <article className="card info-card robot-card">
+          <div className="card-heading"><div><h3>로봇 정보</h3></div><span className="online-chip"><StatusDot online={Boolean(live.robotStatus || live.missionState)} /> {live.robotStatus || live.missionState ? '서버 연결' : '연결 대기'}</span></div>
+          <div className="robot-info-grid"><div><span>로봇 상태</span><strong className="green-text">{missionStateLabel(live.robotStatus ?? live.missionState)}</strong></div><div><span>검사 모드</span><strong>{inspectionModeLabel(live.inspectionMode)}</strong></div><div><span>통신 상태</span><strong>{live.latency === undefined ? '서버 데이터' : `${Math.round(live.latency)} ms`}</strong></div><div><span>CPU 사용률</span><strong>{live.cpu === undefined ? '--' : `${Math.round(live.cpu)}%`}</strong></div><div><span>속도</span><strong>{formatNumber(live.speed, 2)} <small>m/s</small></strong></div><div><span>기울기</span><strong>{formatNumber(live.tilt)} <small>%</small></strong></div></div>
+        </article>
+      )}
     </section>
   );
 }
 
-function CameraFeed({ live }: { selectedDefect?: Defect | null; monitoring?: boolean; live: LiveData }) {
+function CameraFeed({ live, onOpenMonitoring, onEmergency }: { selectedDefect?: Defect | null; monitoring?: boolean; live: LiveData; onOpenMonitoring?: () => void; onEmergency?: () => void }) {
   const [streamFailed, setStreamFailed] = useState(false);
   const missionState = live.missionState?.toUpperCase();
   const inspectionActive = missionState !== undefined && ['RUNNING', 'PAUSED', 'RETURNING', 'DRIVING'].includes(missionState);
   const streamUrl = import.meta.env.VITE_YOLO_STREAM_URL || `${String(import.meta.env.VITE_AGENT_API_URL || 'http://127.0.0.1:8000').replace(/\/$/, '')}/api/vision/yolo-stream.mjpg`;
   return (
     <article className="card camera-card">
-      <div className="section-header"><div><h2>관로 검사 카메라</h2></div></div>
+      <div className="section-header">
+        <div><h2>관로 검사 카메라</h2></div>
+        {onOpenMonitoring && <button className="outline-button" onClick={onOpenMonitoring}>모니터링 <span>→</span></button>}
+        {onEmergency && (
+          <button className="control-btn emergency" style={{ minHeight: 38, padding: '6px 14px' }} onClick={onEmergency}>
+            <CircleStop size={17} /><span>긴급 정지</span>
+          </button>
+        )}
+      </div>
       <div className="camera-viewport">
         {inspectionActive && !streamFailed && <img src={streamUrl} alt="AI 관로 검사 카메라 영상" onError={() => setStreamFailed(true)} />}
       </div>
@@ -552,8 +567,8 @@ function ControlPanel({ state, inspectionRound, onAction, onStartRequest }: { st
     <article className="card control-panel">
       <div className="section-header exploration-round"><strong>{inspectionRound ? `${inspectionRound}차시 탐사` : '탐사 대기'}</strong></div>
       <div className="control-grid">
-        <button className={`control-btn ${paused ? 'resume' : 'start'}`} disabled={running} onClick={() => paused ? onAction('running') : onStartRequest()}><Play size={20} fill="currentColor" /><span>{paused ? '검사 재개' : '검사 시작'}</span></button>
-        <button className="control-btn emergency" onClick={() => onAction('emergency')}><CircleStop size={20} /><span>긴급 정지</span></button>
+        {/* 긴급 정지는 모니터링 페이지(카메라 헤더)로 옮겼습니다 — 로봇을 보면서 눌러야 하는 버튼입니다. */}
+        <button className={`control-btn ${paused ? 'resume' : 'start'}`} style={{ gridColumn: 'span 2' }} disabled={running} onClick={() => paused ? onAction('running') : onStartRequest()}><Play size={20} fill="currentColor" /><span>{paused ? '검사 재개' : '검사 시작'}</span></button>
         <button className="control-btn return" onClick={() => onAction('returning')}><RotateCcw size={20} /><span>로봇 복귀</span></button>
       </div>
       <div className="direction-control" aria-label="로봇 방향 제어">
@@ -606,7 +621,7 @@ function DefectStatistics({ defects }: { defects: Defect[] }) {
 }
 
 function DashboardPage({ defects, robotState, inspectionRound, onRobotAction, onStartRequest, setPage, live, aiSummary, session, inspection }: { defects: Defect[]; robotState: RobotState; inspectionRound?: number; onRobotAction: (state: RobotState) => void; onStartRequest: () => void; setPage: (page: Page) => void; live: LiveData; aiSummary: AiSummaryData; session: CloudSession | null; inspection: InspectionSetupValues | null }) {
-  return <><TopCards live={live} session={session} inspection={inspection} /><section className="dashboard-grid"><div className="left-column"><CameraFeed live={live} /><DetectionSummary summary={aiSummary} /></div><div className="right-column"><ControlPanel state={robotState} inspectionRound={inspectionRound} onAction={onRobotAction} onStartRequest={onStartRequest} /><DefectStatistics defects={defects} /></div></section><button className="floating-monitor" onClick={() => setPage('monitoring')}><Activity size={17} /> 상세 모니터링 열기</button></>;
+  return <><TopCards live={live} session={session} inspection={inspection} summary={aiSummary} /><section className="dashboard-grid"><div className="left-column"><CameraFeed live={live} onOpenMonitoring={() => setPage('monitoring')} /></div><div className="right-column"><ControlPanel state={robotState} inspectionRound={inspectionRound} onAction={onRobotAction} onStartRequest={onStartRequest} /><DefectStatistics defects={defects} /></div></section><button className="floating-monitor" onClick={() => setPage('monitoring')}><Activity size={17} /> 상세 모니터링 열기</button></>;
 }
 
 function RobotLog({ events, active }: { events: RobotEvent[]; active: boolean }) {
@@ -702,12 +717,12 @@ function ReportDefectList({ defects, report, events, onDefectUpdate }: { defects
   );
 }
 
-function MonitoringPage({ defects, live, events, session, inspection, robotState }: { defects: Defect[]; live: LiveData; events: RobotEvent[]; session: CloudSession | null; inspection: InspectionSetupValues | null; robotState: RobotState }) {
+function MonitoringPage({ defects, live, events, session, inspection, robotState, onRobotAction }: { defects: Defect[]; live: LiveData; events: RobotEvent[]; session: CloudSession | null; inspection: InspectionSetupValues | null; robotState: RobotState; onRobotAction: (state: RobotState) => void }) {
   const inspectionActive = robotState === 'running' || robotState === 'paused' || robotState === 'returning';
   const visibleDefects = inspectionActive ? defects : [];
   const visibleEvents = inspectionActive ? events : [];
   const [selected, setSelected] = useState<Defect | null>(null);
-  return <><TopCards live={live} session={session} inspection={inspection} /><section className="monitoring-grid"><div className="monitoring-left"><CameraFeed selectedDefect={selected} monitoring live={live} /><RobotLog events={visibleEvents} active={inspectionActive} /></div><div className="monitoring-right"><DefectTable defects={visibleDefects} selected={selected} setSelected={setSelected} /></div></section></>;
+  return <><TopCards live={live} session={session} inspection={inspection} /><section className="monitoring-grid"><div className="monitoring-left"><CameraFeed selectedDefect={selected} monitoring live={live} onEmergency={() => onRobotAction('emergency')} /><RobotLog events={visibleEvents} active={inspectionActive} /></div><div className="monitoring-right"><DefectTable defects={visibleDefects} selected={selected} setSelected={setSelected} /></div></section></>;
 }
 
 function ReportPage({ session, report: initialReport, reports }: { session: CloudSession | null; report: CloudReport | null; reports: CloudReport[] }) {
@@ -1114,7 +1129,7 @@ export default function App() {
   useEffect(() => { if (!notice) return; const timer = window.setTimeout(() => setNotice(null), 2800); return () => window.clearTimeout(timer); }, [notice]);
   const inspectionRound = configuredInspection ? sessionCount + 1 : session ? Math.max(sessionCount, 1) : undefined;
   const pageContent = useMemo(() => {
-    if (page === 'monitoring') return <MonitoringPage defects={defects} live={live} events={events} session={session} inspection={configuredInspection} robotState={robotState} />;
+    if (page === 'monitoring') return <MonitoringPage defects={defects} live={live} events={events} session={session} inspection={configuredInspection} robotState={robotState} onRobotAction={handleRobotAction} />;
     if (page === 'report') return <ReportPage session={session} report={report} reports={reports} />;
     if (page === 'priority') return <PriorityMap active />;
     return <DashboardPage defects={defects} robotState={robotState} inspectionRound={inspectionRound} onRobotAction={handleRobotAction} onStartRequest={openInspectionSetup} setPage={setPage} live={live} aiSummary={aiSummary} session={session} inspection={configuredInspection} />;
