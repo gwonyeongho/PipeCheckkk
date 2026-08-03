@@ -49,6 +49,22 @@ services:
     networks:
       - sewer-cloud
 
+  web:
+    build:
+      context: ../frontend
+      args:
+        # CI가 배포 커밋을 넘긴다. 비어 있으면 build-info.json 이 unknown 으로 찍혀
+        # 스모크 테스트에서 걸린다.
+        GIT_COMMIT: ${GIT_COMMIT:-unknown}
+    container_name: sewer-frontend
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8002:80"
+    depends_on:
+      - cloud-api
+    networks:
+      - sewer-cloud
+
 volumes:
   mongodb_data:
   media_data:
