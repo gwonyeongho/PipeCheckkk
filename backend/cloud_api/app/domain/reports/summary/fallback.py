@@ -83,37 +83,50 @@ def render_fallback_narrative(facts: SessionFacts, grades: StateGrades) -> Repor
     return ReportNarrative(assessment=" ".join(sentences), recommendations=recommendations)
 
 
+def render_detection_description(defect: DefectFact) -> str:
+    """탐지 결과(JSON) 기반 서술. 모델이 관여하지 않는 결정적 문장이다.
+
+    사진을 읽었든 못 읽었든 항상 이 문장이 들어간다. 사진 묘사와 나란히 놓고
+    읽는 쪽이 둘을 비교할 수 있게 하려는 것이다.
+    """
+    kind = DEFECT_TYPE_LABELS[defect.defect_type.value]
+    level = SEVERITY_LABELS[defect.severity.value]
+
+    parts = [f"{defect.position_m:g}m 지점에서 {kind} 탐지됨. 심각도 {level} 등급으로 분류됨."]
+    if defect.blockage_ratio is not None:
+        parts.append(f"단면 폐색률 {defect.blockage_ratio * 100:.0f}%로 측정됨.")
+    parts.append(f"탐지 신뢰도 {defect.confidence * 100:.0f}%.")
+    return " ".join(parts)
+
+
+def describe_photo_failure(
+    failure_code: ObservationFailure, failure_detail: str | None = None
+) -> str:
+    """사진을 읽지 못한 이유를 사람이 읽을 문장으로.
+
+    JSON이 아니라 렌더된 보고서만 보는 검토자도 왜 묘사가 비었는지 알아야 한다.
+    """
+    reason = FAILURE_LABELS.get(failure_code.value, "판독 미수행")
+    text = f"사진 판독 미수행({failure_code.value}: {reason})"
+    if failure_detail:
+        text += f" — {failure_detail.strip()[:120]}"
+    return f"{text}."
+
+
 def render_fallback_observation(
     defect: DefectFact,
     *,
     failure_code: ObservationFailure = ObservationFailure.MODEL_UNAVAILABLE,
     failure_detail: str | None = None,
 ) -> DefectObservation:
-    """사진이 없거나 판독이 실패했을 때의 메타데이터 기준 소견.
-
-    실패 사유를 소견 문장 안에 써 둔다. JSON이 아니라 렌더된 보고서만 보는
-    검토자도 사진을 왜 읽지 못했는지 알 수 있어야 한다.
-    """
-    kind = DEFECT_TYPE_LABELS[defect.defect_type.value]
-    level = SEVERITY_LABELS[defect.severity.value]
-
-    parts = [f"{defect.position_m:g}m 지점에서 {kind} 확인됨. 심각도 {level} 등급으로 분류됨."]
-    if defect.blockage_ratio is not None:
-        parts.append(f"단면 폐색률 {defect.blockage_ratio * 100:.0f}%로 측정됨.")
-    parts.append(f"탐지 신뢰도 {defect.confidence * 100:.0f}%.")
-
-    reason = FAILURE_LABELS.get(failure_code.value, "판독 미수행")
-    trailer = f"사진 판독 미수행({failure_code.value}: {reason})"
-    if failure_detail:
-        trailer += f" — {failure_detail.strip()[:120]}"
-    parts.append(f"{trailer}. 메타데이터 기준 소견임.")
-
+    """사진이 없거나 판독이 실패했을 때 — 탐지 기반 서술만 남는다."""
     return DefectObservation(
         defect_id=defect.defect_id,
         position_m=defect.position_m,
         defect_type=defect.defect_type,
         severity=defect.severity,
-        description=" ".join(parts),
+        description=render_detection_description(defect),
+        photo_description=None,
         source="metadata",
         failure_code=failure_code,
     )

@@ -206,6 +206,17 @@
   .src-vision { background: #e6edf7; color: var(--accent); }
   .src-metadata { background: #f7eee9; color: #9a3412; }
 
+  /* 탐지 결과 / 사진 판독을 구분하는 소제목. 둘이 어긋나는 걸 보이게 하는 장치다. */
+  .reading-label {
+    font-size: 7.5pt;
+    font-weight: 700;
+    color: #6b7280;
+    letter-spacing: 0.2pt;
+    margin: 1.6mm 0 0.4mm;
+  }
+  .reading-label:first-of-type { margin-top: 1mm; }
+  .reading-note { font-weight: 400; color: #9ca3af; }
+
   .reading-facts {
     display: flex;
     flex-wrap: wrap;
@@ -442,7 +453,12 @@
             {%- if row.confidence_label %}<span>신뢰도 <b>{{ row.confidence_label }}</b></span>{% endif %}
             {%- if row.blockage_label %}<span>폐색률 <b>{{ row.blockage_label }}</b></span>{% endif %}
           </div>
+          {#- 두 서술을 나란히 싣는다. 합치면 모델이 탐지 라벨에 맞춰 사진 묘사를
+              지어내므로, 어긋남이 드러나도록 출처를 나눠 표시한다. #}
+          <p class="reading-label">탐지 결과</p>
           <p class="reading-body">{{ row.description }}</p>
+          <p class="reading-label">사진 판독 <span class="reading-note">(탐지 결과를 주지 않고 사진만 보고 작성)</span></p>
+          <p class="reading-body">{{ row.photo_description }}</p>
           {%- if row.failure_code %}
           <p class="fail">{{ row.failure_code }}</p>
           {%- endif %}

@@ -9,6 +9,7 @@ coverage
 # 로컬 전용 설정. .env.production 은 빌드에 필요하므로 남긴다.
 .env
 .env.local
+.env.development
 
 # 개발 중에만 쓰는 산출물
 tests

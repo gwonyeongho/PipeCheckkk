@@ -85,10 +85,15 @@ class ReportNarrative(BaseModel):
 
 
 class DefectObservation(BaseModel):
-    """결함별 판독 소견.
+    """결함 1건에 대한 두 갈래 서술.
 
-    `source`로 사진을 실제로 읽었는지(`vision`) 메타데이터만 썼는지(`metadata`)를
-    구분한다. `metadata`일 때 `failure_code`가 사진을 읽지 못한 이유를 담는다.
+    둘을 합치지 않고 나란히 둔다. 합치면 모델이 탐지 라벨에 맞춰 사진 묘사를
+    지어내기 때문이다(같은 사진에 라벨만 바꿔 주면 균열도 뿌리 침투도 "관찰됨"으로
+    나왔다). 비교는 보고서를 읽는 사람이 한다.
+
+    - `description` — 탐지 결과(JSON) 기반. 코드가 만들며 모델이 관여하지 않는다.
+    - `photo_description` — 사진만 보고 쓴 묘사. 탐지 결과를 주지 않고 받는다.
+      사진을 못 읽었으면 `None`이고 `failure_code`에 이유가 담긴다.
     """
 
     defect_id: int | None = None
@@ -96,6 +101,7 @@ class DefectObservation(BaseModel):
     defect_type: DefectType
     severity: Severity
     description: str
+    photo_description: str | None = None
     source: Literal["vision", "metadata"]
     failure_code: ObservationFailure | None = None
 

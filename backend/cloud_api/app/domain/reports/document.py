@@ -123,9 +123,15 @@ def build_rows(
         if not description:
             description = (
                 f"{position:g}m 지점에서 "
-                f"{DEFECT_TYPE_LABELS.get(defect_type, '기타 결함')} 확인됨. "
+                f"{DEFECT_TYPE_LABELS.get(defect_type, '기타 결함')} 탐지됨. "
                 "판독 소견 미생성."
             )
+
+        # 사진 묘사는 탐지 결과를 주지 않고 받은 문장이라 위 서술과 어긋날 수 있다.
+        # 어긋나는 것 자체가 검수 신호이므로 합치지 않고 따로 싣는다.
+        photo_description = observation.get("photo_description")
+        if not photo_description:
+            photo_description = failure_note and "사진 판독 미수행." or "사진 묘사 미생성."
 
         rows.append(
             {
@@ -138,6 +144,7 @@ def build_rows(
                 # 상대 경로를 쓰면 호스트가 바뀌어도 사진이 깨지지 않는다.
                 "image_path": snapshot_path,
                 "description": description,
+                "photo_description": photo_description,
                 "source": observation.get("source") or "metadata",
                 "failure_code": failure_note,
             }

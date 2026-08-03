@@ -16,7 +16,12 @@ from app.core.config import get_settings
 from app.domain.reports.document import resolve_media_file
 
 from .facts import build_session_facts, compute_grades
-from .fallback import render_fallback_narrative, render_fallback_observation
+from .fallback import (
+    describe_photo_failure,
+    render_detection_description,
+    render_fallback_narrative,
+    render_fallback_observation,
+)
 from .models import (
     DefectFact,
     DefectObservation,
@@ -27,12 +32,12 @@ from .models import (
     StateGrades,
 )
 from .prompts import (
-    DEFECT_SYSTEM_PROMPT,
     NARRATIVE_SYSTEM_PROMPT,
-    build_defect_payload,
+    PHOTO_SYSTEM_PROMPT,
     build_narrative_payload,
-    parse_defect_description_text,
+    build_photo_payload,
     parse_narrative_text,
+    parse_photo_description_text,
 )
 from .provider import ChatProvider, build_provider
 
@@ -121,6 +126,7 @@ def to_update_payload(summary: ReportSummary) -> dict[str, Any]:
                 "defect_type": observation.defect_type.value,
                 "severity": observation.severity.value,
                 "description": observation.description,
+                "photo_description": observation.photo_description,
                 "source": observation.source,
                 "failure_code": (
                     observation.failure_code.value if observation.failure_code else None
@@ -211,7 +217,9 @@ class ReportSummaryService:
             response = self.provider.complete(
                 system_prompt=NARRATIVE_SYSTEM_PROMPT,
                 user_payload=build_narrative_payload(facts, grades),
-                max_tokens=1024,
+                # 사진 판독과 같은 이유로 넉넉히 준다. 추론 모델은 이 한도를
+                # 추론 토큰과 나눠 쓰기 때문에 빠듯하면 본문이 잘려 온다.
+                max_tokens=2000,
             )
             narrative = parse_narrative_text(response, facts=facts)
         except Exception as error:
@@ -274,24 +282,37 @@ class ReportSummaryService:
             started = time.perf_counter()
             try:
                 response = self.provider.complete(
-                    system_prompt=DEFECT_SYSTEM_PROMPT,
-                    user_payload=build_defect_payload(defect),
+                    system_prompt=PHOTO_SYSTEM_PROMPT,
+                    user_payload=build_photo_payload(),
                     image=image,
-                    max_tokens=512,
+                    # 추론 모델(gpt-5.x)은 이 한도에 추론 토큰까지 포함시킨다.
+                    # 512로 두면 추론에 다 쓰고 본문이 비어 오는 경우가 생긴다.
+                    max_tokens=1500,
                 )
             except Exception as error:
                 degrade(ObservationFailure.INFERENCE_FAILED, f"{type(error).__name__}: {error}")
                 continue
 
             try:
-                observation = parse_defect_description_text(response, defect=defect)
+                photo_description = parse_photo_description_text(response, defect=defect)
             except ValueError as error:
                 degrade(ObservationFailure.VALIDATION_REJECTED, str(error))
                 continue
 
             vision_budget -= 1
             total_latency += (time.perf_counter() - started) * 1000.0
-            observations.append(observation)
+            observations.append(
+                DefectObservation(
+                    defect_id=defect.defect_id,
+                    position_m=defect.position_m,
+                    defect_type=defect.defect_type,
+                    severity=defect.severity,
+                    # 탐지 기반 서술과 사진 묘사를 나란히 담는다. 합치지 않는다.
+                    description=render_detection_description(defect),
+                    photo_description=photo_description,
+                    source="vision",
+                )
+            )
 
         if skipped_for_budget:
             reason = (
