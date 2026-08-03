@@ -11,6 +11,7 @@ from scoring.weighted import (
     MISSING_PERCENTILE,
     ScoredDistrict,
     assign_ranks,
+    contribution_shares,  # noqa: F401  (v1과 같은 구현을 재수출)
     percentiles,
 )
 
@@ -195,15 +196,6 @@ def score_districts(
 
     assign_ranks(scored)
     return scored
-
-
-def contribution_shares(item: ScoredDistrict) -> dict[str, float]:
-    total = sum(item.contributions.values())
-    if total <= 0:
-        return {name: 0.0 for name in item.contributions}
-    return {
-        name: round(value / total, 4) for name, value in item.contributions.items()
-    }
 
 
 def _self_test() -> int:

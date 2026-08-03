@@ -13,12 +13,13 @@ from dataclasses import dataclass, field
 from scoring import risk  # noqa: E402
 from scoring.weighted import percentiles  # noqa: E402
 
-# 최종 점수는 발생확률(가중합) × 영향배율 × 중점관리배율입니다. 영향배율은
-# 영향도 백분위의 증가함수이고 중점관리배율은 지정 여부의 증가함수이므로,
-# 세 축 전부에서 우세할 때만 "어떤 가중치에서도 우세하다"가 성립합니다.
-# 발생확률 지표만 비교하면 영향도가 낮은 구역을 잘못 지배 판정합니다.
+# 최종 점수는 발생확률(가중합) × 영향배율입니다. 영향배율은 영향도 백분위의
+# 증가함수이므로, 두 축 전부에서 우세할 때만 "어떤 가중치에서도 우세하다"가
+# 성립합니다. 발생확률 지표만 비교하면 영향도가 낮은 구역을 잘못 지배 판정합니다.
+# 중점관리대상은 점수에 반영되지 않지만(배율 제거, 2026-08-03) 지배 판정에는
+# 축으로 남깁니다 — 지정 구역을 미지정 구역이 지배했다고 판정하지 않는 보수적
+# 선택이고, 이 축을 빼면 배제가 늘어나는 방향이라 결론이 과감해집니다.
 OCCURRENCE_FEATURES = tuple(risk.OCCURRENCE_WEIGHTS)
-IMPACT_FEATURES = risk.IMPACT_FEATURES
 IMPACT_FEATURES = risk.IMPACT_FEATURES
 TARGET_FLAG = "is_priority_target"
 
@@ -247,11 +248,11 @@ def _synthetic(count: int, seed: int = 20260731) -> list[dict]:
                 "full_name": f"테스트시 {index}구",
                 "aged_ratio_25y": nxt(),
                 "concrete_ratio": nxt(),
-                "sewer_subsidence_per_km": nxt() * 0.5,
+                "subsidence_per_km": nxt() * 0.5,
                 "combined_sewer_ratio": nxt(),
-                "unconnected_ratio": nxt() * 0.3,
                 "heavy_rain_zone_ratio": nxt() * 0.4,
                 "large_diameter_ratio": nxt(),
+                "population": nxt() * 500_000,
             }
         )
     return districts
@@ -265,10 +266,11 @@ def _flat(count: int, varying: str | None = None) -> list[dict]:
             "full_name": f"F{index}",
             "aged_ratio_25y": 0.5,
             "concrete_ratio": 0.5,
-            "sewer_subsidence_per_km": 0.2,
+            "subsidence_per_km": 0.2,
             "combined_sewer_ratio": 0.5,
-            "unconnected_ratio": 0.1,
+            "heavy_rain_zone_ratio": 0.3,
             "large_diameter_ratio": 0.4,
+            "population": 100_000,
         }
         if varying:
             row[varying] = index / count
@@ -486,11 +488,15 @@ def _self_test() -> int:
         f"{missing_result.padding_dependent} vs {len(missing_result.excluded)}",
     )
 
-    # 전 구역 결측 지표는 모두 같은 값을 받아 지배 판정을 바꾸지 않으므로
-    # 패딩 의존으로 세면 안 됩니다. 침하가 현재 그 상태입니다.
+    # 전 구역 결측 지표는 모두 같은 0.5 패딩을 받아 어느 쌍의 우열도 못 가리므로
+    # 패딩 의존으로 세면 안 되고, 전 구역이 같은 값으로 관측된 경우와 지배 결과가
+    # 같아야 합니다 (패딩이 중립이라는 뜻). 예전 이 검사는 지표명이 3차 개정 전
+    # 이름이라 존재하지 않는 키를 None 으로 바꿔 아무것도 검증하지 않았습니다.
     all_missing = _synthetic(30)
-    for row in all_missing:
-        row["sewer_subsidence_per_km"] = None
+    uniform = _synthetic(30)
+    for row_missing, row_uniform in zip(all_missing, uniform):
+        row_missing["subsidence_per_km"] = None
+        row_uniform["subsidence_per_km"] = 0.3
     whole = analyze(all_missing)
     check(
         "전 구역 결측 지표는 패딩 의존으로 세지 않음",
@@ -498,9 +504,9 @@ def _self_test() -> int:
         str(whole.padding_dependent),
     )
     check(
-        "전 구역 결측 지표는 지배 관계를 바꾸지 않음",
-        analyze(_synthetic(30)).excluded == whole.excluded,
-        f"{len(analyze(_synthetic(30)).excluded)} vs {len(whole.excluded)}",
+        "전 구역 결측은 전 구역 동일 관측과 같은 지배 결과",
+        analyze(uniform).excluded == whole.excluded,
+        f"{len(analyze(uniform).excluded)} vs {len(whole.excluded)}",
     )
 
     print()
