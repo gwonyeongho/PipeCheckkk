@@ -10,6 +10,7 @@ from starlette.concurrency import run_in_threadpool
 from app.db.sequence import get_next_sequence
 from app.domain.reports.document import render_report_document, render_report_pdf
 from app.domain.reports.schema import (
+    DEFAULT_PIPE_FIELDS,
     DEFAULT_SURVEY_PURPOSE,
     ReportResponse,
     ReportSummaryUpdateRequest,
@@ -30,6 +31,11 @@ def convert_report(document: dict) -> ReportResponse:
         generated_at = document.get("generated_at")
         day = generated_at.strftime("%Y%m%d") if isinstance(generated_at, datetime) else "00000000"
         document["report_no"] = f"R-{day}-{int(document.get('id', 0)):03d}"
+
+    # 세션에 관로 제원이 없어 비어 있는 칸만 메운다. 저장된 값이 있으면 손대지 않는다.
+    for field, default in DEFAULT_PIPE_FIELDS.items():
+        if document.get(field) is None:
+            document[field] = default
 
     return ReportResponse.model_validate(document)
 

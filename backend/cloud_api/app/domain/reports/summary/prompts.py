@@ -13,13 +13,7 @@ from typing import Any
 from app.domain.reports.document import DEFECT_TYPE_LABELS, SEVERITY_LABELS
 
 from .facts import allowed_distances
-from .models import (
-    DefectFact,
-    DefectObservation,
-    ReportNarrative,
-    SessionFacts,
-    StateGrades,
-)
+from .models import DefectFact, ReportNarrative, SessionFacts, StateGrades
 
 # 개조식(명사형 종결) — 관공서 조사보고서 문체.
 _STYLE_RULE = (
@@ -39,23 +33,28 @@ NARRATIVE_SYSTEM_PROMPT = (
     '반드시 {"assessment":"평가 문단","recommendations":["권고1","권고2"]} JSON만 출력한다.'
 )
 
-DEFECT_SYSTEM_PROMPT = (
-    "너는 하수관로 내부 CCTV 결함 사진의 판독 소견 작성기다. "
-    "첨부된 사진을 보고 관찰되는 상태를 한국어 2~4문장으로 기술한다. "
-    "결함의 종류·위치·심각도는 입력 JSON에 확정된 값으로 주어지므로 그것을 전제로 기술하고, "
-    "다른 종류의 결함으로 판정하지 않는다. "
+# 사진 묘사에는 탐지 결과를 **일부러 주지 않는다.**
+#
+# 라벨을 주면 모델이 사진과 무관하게 그 라벨을 정당화한다. 같은 사진에 '균열'을
+# 주면 "관 상부 12시 방향에 균열 관찰됨", '뿌리 침투'를 주면 "관 하부 6시 방향에
+# 뿌리 침투 관찰됨"이 나왔다. 라벨 없이 물으면 같은 사진에 "큰 결함은 보이지 않으며
+# 결함이나 막힘은 없다"고 답한다.
+#
+# 그래서 이 프롬프트에는 결함 종류·심각도·폐색률을 넣지 않는다. 탐지 결과와의
+# 비교는 보고서를 읽는 사람이 두 섹션을 나란히 보고 판단한다.
+PHOTO_SYSTEM_PROMPT = (
+    "너는 하수관로 내부 CCTV 사진을 판독한다. "
+    "첨부된 사진에 실제로 보이는 것만 한국어 2~4문장으로 기술한다. "
+    "관 내부 상태, 눈에 띄는 결함이나 이물질, 물의 상태를 본 대로 쓴다. "
+    "결함이 보이면 종류와 위치를 '관 상부 12시 방향', '화면 하부 좌측'처럼 "
+    "구체적으로 쓰고, 보이지 않으면 보이지 않는다고 쓴다. "
+    "추정한 것은 '육안 추정'이라고 밝힌다. "
     + _STYLE_RULE
-    + "결함이 화면에서 차지하는 면적 비율을 반드시 정수 퍼센트로 명시하고 "
-    "'화면 면적의 40%(육안 추정)'처럼 육안 추정임을 함께 표기한다. "
-    "결함의 위치도 '화면 하부 좌측', '관 상부 12시 방향'처럼 구체적으로 기술한다. "
-    "'상당 부분', '대부분', '다수', '약간', '조금' 같은 모호한 표현을 쓰지 않고 "
-    "수치나 구체적 위치로 대신한다. "
-    "사진에서 실제로 보이는 것만 기술한다. 관 규격, 관종, 맨홀 정보, 거리 수치는 "
-    "입력에 있는 것 외에 만들지 않는다. "
-    "입력에 폐색률이 주어졌다면 그 값은 측정값이므로 화면 면적 추정치와 구분해 인용한다. "
+    + "'상당 부분', '대부분', '다수' 같은 표현으로 수치를 대신하지 않는다. "
+    "사진에서 확인할 수 없는 관 규격, 관종, 맨홀 정보, 거리 수치를 만들지 않는다. "
     "보수 공법을 단정하지 않고 관찰 소견만 남긴다. "
     "이모지나 마크다운 기호를 쓰지 않는다. "
-    '반드시 {"description":"판독 소견"} JSON만 출력한다.'
+    '반드시 {"description":"사진 묘사"} JSON만 출력한다.'
 )
 
 _FORBIDDEN_PHRASES = ("하세요", "하십시오", "해주세요", "바랍니다")
@@ -65,9 +64,9 @@ _DISTANCE_PATTERN = re.compile(r"(\d+(?:\.\d+)?)\s*m\b")
 # 평서형 종결("~다." / 문장 끝 "~다") 탐지 — 개조식 위반 신호.
 _DECLARATIVE_PATTERN = re.compile(r"다\s*[.!?]|다\s*$")
 # 판독 소견은 면적 비율을 수치로 남겨야 한다.
-_PERCENT_PATTERN = re.compile(r"\d+\s*%")
-# 정량 표현을 대체해 버리는 모호어. "약 40%"의 '약'과 충돌하지 않도록 '약간'만 잡는다.
-_VAGUE_QUANTIFIERS = ("상당", "대부분", "다수", "약간", "조금", "많은 양")
+# 수치 대신 쓰이는 모호어. '약간'/'조금'은 결함이 안 보인다고 쓸 때 정직한 표현이라
+# 뺐다 — 모델이 반대 의견을 낼 수 있어야 하는데 그 문장을 거부하면 안 된다.
+_VAGUE_QUANTIFIERS = ("상당 부분", "대부분", "다수", "많은 양")
 
 MIN_ASSESSMENT_CHARS = 30
 MAX_ASSESSMENT_CHARS = 1200
@@ -140,17 +139,13 @@ def build_narrative_payload(facts: SessionFacts, grades: StateGrades) -> dict[st
     return payload
 
 
-def build_defect_payload(defect: DefectFact) -> dict[str, Any]:
-    """사진 1장을 판독할 때 전제로 깔아 주는 확정값."""
-    payload: dict[str, Any] = {
-        "positionM": defect.position_m,
-        "type": DEFECT_TYPE_LABELS[defect.defect_type.value],
-        "severity": SEVERITY_LABELS[defect.severity.value],
-        "confidence": defect.confidence,
-    }
-    if defect.blockage_ratio is not None:
-        payload["blockageRatio"] = defect.blockage_ratio
-    return payload
+def build_photo_payload() -> dict[str, Any]:
+    """사진 묘사 호출에 딸려 보내는 입력.
+
+    **비어 있는 게 핵심이다.** 결함 종류든 위치든 무엇을 주더라도 모델이 그쪽으로
+    끌려간다. 사진만 보고 쓴 문장이어야 탐지 결과와 비교하는 의미가 있다.
+    """
+    return {}
 
 
 def parse_narrative_text(text: str, *, facts: SessionFacts) -> ReportNarrative:
@@ -184,41 +179,34 @@ def parse_narrative_text(text: str, *, facts: SessionFacts) -> ReportNarrative:
     return ReportNarrative(assessment=assessment, recommendations=recommendations)
 
 
-def parse_defect_description_text(text: str, *, defect: DefectFact) -> DefectObservation:
-    """사진 판독 1건을 꺼내 검증한다.
+def parse_photo_description_text(text: str, *, defect: DefectFact) -> str:
+    """사진 묘사 1건을 꺼내 검증하고 문장만 돌려준다.
 
-    공통 문체 검사에 더해, 소견이 주어진 결함 종류를 반드시 언급해야 한다. 다른
-    결함으로 흘러가는 것이 이 경로의 주된 실패 유형이고, 종류 언급 여부가 가장 싼
-    검사다. 거리는 해당 결함 자신의 위치만 허용한다.
+    **결함 종류를 언급하라는 검사는 일부러 없다.** 예전에는 소견이 탐지된 결함 종류를
+    포함하지 않으면 거부했는데, 그러면 "사진에서 그 결함은 확인되지 않음"이라는
+    정직한 답이 걷어차이고 규칙 기반으로 강등된다. 환각을 막으려던 장치가 오히려
+    탐지기 오탐을 정당화하도록 강제하고 있었다.
+
+    면적 퍼센트 강제도 뺐다. 같은 사진에서 30%/15%/5%로 흔들려 신호가 아니라
+    노이즈였다.
+
+    남긴 검사는 문체와 **거리 환각**이다. 프롬프트에 거리를 주지 않으므로 원칙적으로
+    거리가 나올 이유가 없지만, 나온다면 이 결함의 위치와 같을 때만 통과시킨다.
     """
     payload = first_json_object(text)
     if payload is None:
-        raise ValueError("응답에서 JSON 소견을 찾지 못함")
+        raise ValueError("응답에서 JSON 묘사를 찾지 못함")
 
     description = str(payload.get("description", "")).strip()
     if len(description) < MIN_DESCRIPTION_CHARS:
-        raise ValueError("판독 소견이 비었거나 너무 짧음")
+        raise ValueError("사진 묘사가 비었거나 너무 짧음")
     if len(description) > MAX_DESCRIPTION_CHARS:
-        raise ValueError("판독 소견이 길이 제한을 넘음")
-
-    expected_label = DEFECT_TYPE_LABELS[defect.defect_type.value]
-    if expected_label not in description:
-        raise ValueError(f"소견이 확정된 결함 종류를 언급하지 않음: {expected_label}")
+        raise ValueError("사진 묘사가 길이 제한을 넘음")
 
     vague = [word for word in _VAGUE_QUANTIFIERS if word in description]
     if vague:
-        raise ValueError(f"소견에 모호한 표현이 있음: {vague}")
-    if not _PERCENT_PATTERN.search(description):
-        raise ValueError("소견이 결함 면적 비율을 퍼센트로 명시하지 않음")
+        raise ValueError(f"사진 묘사에 모호한 표현이 있음: {vague}")
 
     permitted = {f"{defect.position_m:g}", f"{defect.position_m:.1f}", str(int(defect.position_m))}
     _reject_shared_style_violations(description, permitted)
-
-    return DefectObservation(
-        defect_id=defect.defect_id,
-        position_m=defect.position_m,
-        defect_type=defect.defect_type,
-        severity=defect.severity,
-        description=description,
-        source="vision",
-    )
+    return description

@@ -77,8 +77,14 @@ class OpenAICompatibleProvider:
         self.vision_model = vision_model or model
         self.timeout_s = timeout_s
         self.opener = opener
-        self.name = model
+        # 보고서의 `summary_model`에 남는 값. 문단과 사진에 다른 모델을 쓰면 둘 다
+        # 적는다 — 어느 모델이 무엇을 썼는지 나중에 되짚을 수 있어야 한다.
+        self.name = model if model == self.vision_model else f"{model}+{self.vision_model}"
         self.supports_vision = bool(self.vision_model)
+        # 추론 모델(gpt-5.x)은 `max_tokens`와 `temperature`를 거부한다. 어느 쪽을
+        # 받는지는 모델마다 다르므로 첫 호출에서 알아내고 그 뒤로는 재사용한다.
+        self._token_field = "max_tokens"
+        self._send_temperature = True
 
     def complete(
         self,
@@ -105,19 +111,41 @@ class OpenAICompatibleProvider:
                 {"type": "text", "text": text},
             ]
 
-        body = {
-            "model": self.vision_model if image is not None else self.model,
-            "max_tokens": max_tokens,
-            # 보고서는 매번 같은 입력에 같은 문장이 나오는 편이 검토에 낫다.
-            "temperature": 0,
-            "messages": [
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": content},
-            ],
-        }
+        model = self.vision_model if image is not None else self.model
+        messages = [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": content},
+        ]
 
-        response = self._post("/chat/completions", body)
-        return self._extract_text(response)
+        # 거부당한 파라미터를 하나씩 빼면서 최대 세 번까지 시도한다.
+        for _ in range(3):
+            body: dict[str, Any] = {
+                "model": model,
+                self._token_field: max_tokens,
+                "messages": messages,
+            }
+            if self._send_temperature:
+                # 보고서는 같은 입력에 같은 문장이 나오는 편이 검토에 낫다.
+                body["temperature"] = 0
+
+            try:
+                return self._extract_text(self._post("/chat/completions", body))
+            except RuntimeError as error:
+                message = str(error)
+                if (
+                    "max_completion_tokens" in message
+                    and self._token_field == "max_tokens"
+                ):
+                    logger.info("%s: max_completion_tokens로 전환", model)
+                    self._token_field = "max_completion_tokens"
+                    continue
+                if "temperature" in message and self._send_temperature:
+                    logger.info("%s: temperature 미지원 — 빼고 재시도", model)
+                    self._send_temperature = False
+                    continue
+                raise
+
+        raise RuntimeError(f"{model}: 요청 파라미터를 맞추지 못함")
 
     def _post(self, path: str, body: dict[str, Any]) -> dict[str, Any]:
         request = Request(
@@ -161,19 +189,59 @@ class OpenAICompatibleProvider:
 
     @staticmethod
     def _loads(body: bytes) -> Any:
-        """정상 파싱을 먼저 시도하고, 실패하면 잘린 머리를 붙여 한 번 더 시도한다."""
+        """정상 파싱을 먼저 시도하고, 실패하면 잘린 머리를 붙여 한 번 더 시도한다.
+
+        머리 복구가 안 되면 `{"__salvaged__": ...}`로 감싼 본문만 돌려준다.
+        봉투를 못 살려도 우리가 필요한 건 message.content 하나뿐이다.
+        """
         try:
             return json.loads(body)
-        except json.JSONDecodeError as error:
-            try:
-                payload = json.loads(_TRUNCATED_HEAD + body)
-            except json.JSONDecodeError:
-                raise RuntimeError(f"LLM이 JSON이 아닌 응답을 보냄: {error}") from error
+        except json.JSONDecodeError:
+            pass
+
+        try:
+            payload = json.loads(_TRUNCATED_HEAD + body)
+        except json.JSONDecodeError:
+            pass
+        else:
             logger.warning("게이트웨이가 응답 머리를 잘라 보냄 — 복구해서 진행함")
             return payload
 
+        salvaged = OpenAICompatibleProvider._salvage_content(body)
+        if salvaged is None:
+            raise RuntimeError(f"LLM 응답을 해석하지 못함 (앞 80B: {body[:80]!r})")
+        logger.warning("게이트웨이가 응답을 크게 잘라 보냄 — 본문만 건져서 진행함")
+        return {"__salvaged__": salvaged}
+
+    @staticmethod
+    def _salvage_content(body: bytes) -> str | None:
+        """봉투가 어디서 잘렸든 `content` 값만 직접 꺼낸다.
+
+        잘려 나가는 길이가 모델마다 다르다(gpt-4o는 28바이트, gpt-5 계열은 더 많이).
+        고정 접두사 복구로는 못 잡는 경우가 있어 키를 직접 찾는다.
+        """
+        text = body.decode("utf-8", errors="replace")
+        decoder = json.JSONDecoder()
+        marker = '"content"'
+        index = text.find(marker)
+        while index != -1:
+            quote = text.find('"', index + len(marker))
+            if quote != -1:
+                try:
+                    value, _ = decoder.raw_decode(text[quote:])
+                except json.JSONDecodeError:
+                    value = None
+                if isinstance(value, str) and value.strip():
+                    return value
+            index = text.find(marker, index + 1)
+        return None
+
     @staticmethod
     def _extract_text(payload: dict[str, Any]) -> str:
+        salvaged = payload.get("__salvaged__")
+        if isinstance(salvaged, str):
+            return salvaged.strip()
+
         choices = payload.get("choices")
         if not isinstance(choices, list) or not choices:
             raise RuntimeError("LLM 응답에 choices가 없음")
