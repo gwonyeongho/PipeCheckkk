@@ -26,13 +26,11 @@ from scoring.dominance import bounds_table
 from scoring.objective_weights import compare_weights, critic_weights, entropy_weights
 from scoring.risk import (
     DISPLAY_NAMES,
-    IMPACT_FEATURE,
     IMPACT_FEATURES,
     IMPACT_FLOOR,
     IMPACT_SPAN,
     MODEL_VERSION,
     OCCURRENCE_WEIGHTS,
-    PRIORITY_TARGET_MULTIPLIER,
     TRIGGER_SPAN,
     contribution_shares,
     score_districts,
@@ -123,9 +121,6 @@ def build_meta(merged: list[dict], sources: dict) -> dict:
         "admin_basis": "2026-07-01 개편 전 (광주=29, 전남=46)",
         "occurrence_weights": dict(OCCURRENCE_WEIGHTS),
         "impact": {
-            # feature 는 하위 호환용 단일 값입니다. 실제로 쓰는 목록은 features
-            # 이고, 3차 개정에서 인구가 추가되어 둘이 됐습니다.
-            "feature": IMPACT_FEATURE,
             "features": list(IMPACT_FEATURES),
             "floor": IMPACT_FLOOR,
             "span": IMPACT_SPAN,
@@ -137,7 +132,6 @@ def build_meta(merged: list[dict], sources: dict) -> dict:
             "applies_to_score": False,
             "field": "triggered_score",
         },
-        "priority_target_multiplier": PRIORITY_TARGET_MULTIPLIER,
         "display_names": dict(DISPLAY_NAMES),
         "grades": {
             str(grade): {
@@ -175,13 +169,15 @@ def report_coverage(merged: list[dict], sources: dict) -> None:
             note = "  ← 전부 결측. 순위에 영향 없음(모두 중앙값 처리)"
         print(f"  {feature:26} {present:4d}/{total} ({share:5.1%}) {bar}{note}")
 
-    # 배율 입력 상태. 0개는 '대상 없음'이 아니라 '수집 전'일 수 있어 구분해
-    # 보여줍니다 — 중점관리·강수는 지하안전·기상청 API 키가 있어야 채워집니다.
+    # 0개는 '대상 없음'이 아니라 '수집 전'일 수 있어 구분해 보여줍니다 —
+    # 중점관리·강수는 지하안전·기상청 API 키가 있어야 채워집니다.
+    # 중점관리대상은 점수에 쓰지 않습니다(전국 5건, 시군구 조인 불가). 파레토
+    # 지배의 한 축으로만 쓰이므로 수집 상태만 확인합니다.
     targets = sum(1 for row in merged if row.get("is_priority_target"))
     if targets:
-        print(f"  {'중점관리대상':26} {targets:4d}개 (배율 ×{PRIORITY_TARGET_MULTIPLIER})")
+        print(f"  {'중점관리대상':26} {targets:4d}개 (점수 미반영, 지배 분석에만)")
     else:
-        print(f"  {'중점관리대상':26}    0개  ← 지하안전 API 미수집이면 전 구역 배율 ×1.0")
+        print(f"  {'중점관리대상':26}    0개  ← 지하안전 API 미수집일 수 있음")
     rain = sum(1 for row in merged if row.get("rainfall_30d_mm") is not None)
     if rain == 0:
         print(f"  {'최근 30일 강수':26}    0개  ← collectors/rainfall.py --key 로 수집 (정보용)")

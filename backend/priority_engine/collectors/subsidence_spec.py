@@ -4,9 +4,7 @@ from __future__ import annotations
 #   - 1611000 → NO_OPENAPI_SERVICE_ERROR(12). 더미 키 시절 500 이 온 것을
 #     "라우팅됨"으로 읽었는데 실제로는 서비스가 없습니다
 #   - http:// 는 응답이 없습니다(연결 후 무응답 → 타임아웃). https 만 씁니다
-# 1611000 은 되돌아올 경우를 대비해 fallback 으로만 남깁니다.
 BASE_URL = "https://apis.data.go.kr/1613000/undergroundsafetyinfo01"
-BASE_URL_FALLBACK = "https://apis.data.go.kr/1611000/undergroundsafetyinfo01"
 
 # ---- 오퍼레이션 (가이드 p.2 「상세기능 목록」 18종 전체)
 OPERATIONS = {

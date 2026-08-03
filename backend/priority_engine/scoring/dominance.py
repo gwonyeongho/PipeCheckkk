@@ -19,7 +19,7 @@ from scoring.weighted import percentiles  # noqa: E402
 # 발생확률 지표만 비교하면 영향도가 낮은 구역을 잘못 지배 판정합니다.
 OCCURRENCE_FEATURES = tuple(risk.OCCURRENCE_WEIGHTS)
 IMPACT_FEATURES = risk.IMPACT_FEATURES
-IMPACT_FEATURE = risk.IMPACT_FEATURE
+IMPACT_FEATURES = risk.IMPACT_FEATURES
 TARGET_FLAG = "is_priority_target"
 
 # 상위 몇 %를 선별 대상으로 볼지. 기획서의 "상위 20% 선별"과 맞춥니다.

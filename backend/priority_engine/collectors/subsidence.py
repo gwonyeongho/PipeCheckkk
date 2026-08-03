@@ -126,7 +126,7 @@ class Client:
         if self.base is not None:
             return
 
-        bases = [spec.BASE_URL, spec.BASE_URL_FALLBACK]
+        bases = [spec.BASE_URL]
         formats = [{"type": "json"}, {"_type": "json"}, {"dataType": "JSON"}, {}]
 
         for base in bases:
@@ -151,8 +151,8 @@ class Client:
 
         raise SystemExit(
             "동작하는 조합을 찾지 못했습니다.\n"
-            "  python3 -m collectors.probe --key <KEY> 로 원인을 확인하세요.\n"
-            "  활용신청 승인 여부(data.go.kr 마이페이지)를 먼저 보세요."
+            "  활용신청 승인 여부(data.go.kr 마이페이지)를 먼저 보세요.\n"
+            "  키는 Encoding 형식을 쓰고, 스킴은 https 여야 합니다."
         )
 
     def fetch_page(self, operation: str, params: dict) -> tuple[list[dict], int]:
