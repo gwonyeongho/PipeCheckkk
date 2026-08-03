@@ -7,11 +7,17 @@ from pathlib import Path
 from pymongo import UpdateOne
 from pymongo.asynchronous.database import AsyncDatabase
 
+from app.core.config import get_settings
 from app.db.sequence import get_next_sequence
 
-# 엔진 산출물 위치. cloud_api 와 priority_engine 은 같은 backend/ 아래 형제입니다.
+# 엔진 자체의 위치. 저장소에서는 cloud_api 와 priority_engine 이 같은 backend/
+# 아래 형제입니다. /recalculate 의 run_engine=true 경로만 이 값을 씁니다.
 ENGINE_ROOT = Path(__file__).resolve().parents[4] / "priority_engine"
-ENGINE_DATA = ENGINE_ROOT / "data"
+
+# 산출물 위치. 컨테이너에는 cloud_api 만 들어오므로 위 형제 관계가 성립하지
+# 않습니다. 그래서 PRIORITY_DATA_DIR 로 마운트 지점을 받고, 없으면 저장소
+# 레이아웃으로 떨어집니다 — 로컬에서는 지금까지와 똑같이 동작합니다.
+ENGINE_DATA = Path(get_settings().priority_data_dir or ENGINE_ROOT / "data")
 
 SCORES_FILE = "priority_scores.json"
 SIDO_FILE = "priority_by_sido.json"

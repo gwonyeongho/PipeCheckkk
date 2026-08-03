@@ -21,4 +21,9 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY app ./app
 COPY scripts ./scripts
 
+# 배포된 커밋을 /api/health 로 노출하기 위한 값. 커밋마다 바뀌므로 캐시가 깨져도
+# 손해가 없도록 맨 뒤에 둔다. CI 가 --build-arg GIT_COMMIT=... 로 넘긴다.
+ARG GIT_COMMIT=unknown
+ENV GIT_COMMIT=${GIT_COMMIT}
+
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
