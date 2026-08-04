@@ -27,6 +27,9 @@ DONGS_FILE = "admin_dongs_master.json"
 # 읍면동 뷰의 "침하 N건" 이 이 컬렉션에서 나옵니다.
 SUBSIDENCE_FILE = "subsidence_records.json"
 GEOJSON_FILE = "municipality_boundaries.geojson"
+# 시도 경계선용 폴리곤 17개. 시군구 경계를 이어 붙여 만들 수 없어(단순화가
+# 시군구별 독립이라 인접 폴리곤이 꼭짓점을 공유하지 않음) 엔진이 따로 냅니다.
+SIDO_GEOJSON_FILE = "sido_boundaries.geojson"
 # 읍면동 경계 (전국). 점수 단위는 시군구이므로 동은 경계·이름·침하 이력만.
 DONGS_GEOJSON_FILE = "admin_dongs.geojson"
 
@@ -108,8 +111,6 @@ async def load_admin_dongs(database: AsyncDatabase, directory: Path) -> int:
                         "sgg_code": row.get("sgg_code"),
                         "sgg_name": row.get("sgg_name"),
                         "adm_name": row.get("adm_name"),
-                        "center_lat": row.get("center_lat"),
-                        "center_lng": row.get("center_lng"),
                     },
                     "$setOnInsert": {"adm_code": row["adm_code"]},
                 },
@@ -122,12 +123,10 @@ async def load_admin_dongs(database: AsyncDatabase, directory: Path) -> int:
 
 
 async def load_subsidence_records(database: AsyncDatabase, directory: Path) -> int:
-    """건별 침하 레코드를 적재합니다.
+    """건별 침하 레코드 적재. 파일이 없으면 0 (동 침하 카운트만 0 으로 나옴).
 
-    파일이 없으면 0 을 돌려주고 넘어갑니다 — 그 경우 읍면동 뷰의 침하 카운트만
-    0 으로 나옵니다 (예전에는 적재 경로 자체가 없어 **항상** 0 이었습니다).
-    adm_code 는 법정동→행정동 이름 매칭이 확실한 건에만 있습니다. 매칭 안 된
-    건은 시군구까지만 알므로 동 단위 카운트에 잡히지 않습니다.
+    adm_code 는 행정동이 확정된 건에만 있습니다 — 없는 건은 동 카운트 대신
+    unlocated_count 로 집계됩니다.
     """
     path = directory / SUBSIDENCE_FILE
     if not path.exists():
@@ -260,6 +259,9 @@ async def load_scores(
                 "sido_rank": row.get("sido_rank"),
                 "sido_count": row.get("sido_count"),
                 "pipe_total_length_km": row.get("pipe_total_length_km"),
+                # 강수 트리거 반영 점수. 순위·등급에는 안 들어가지만 목록에서
+                # "비까지 보면 몇 위"를 계산하려면 요약 응답에도 있어야 합니다.
+                "triggered_score": (row.get("features") or {}).get("triggered_score"),
                 "features": row.get("features") or {},
                 "contributions": row.get("contributions") or {},
                 "contribution_shares": row.get("contribution_shares") or {},
@@ -339,11 +341,8 @@ async def load_scores(
 async def register_direct_load(database: AsyncDatabase, result: dict) -> dict:
     """스크립트 직접 적재를 배치 기록으로 남깁니다.
 
-    라우터의 `latest_batch_id()` 는 `priority_batches` 를 먼저 보고, 거기서
-    COMPLETED 를 찾으면 그대로 씁니다. 스크립트 적재가 이 기록을 남기지 않으면
-    과거에 `/recalculate` 로 만든 배치가 계속 최신으로 뽑혀서 **새로 적재한
-    결과가 영구히 무시됩니다** (2026-08-03에 실제로 발생: 8/3 적재본이 있는데
-    API 가 7/31 배치를 계속 반환).
+    안 남기면 latest_batch_id() 가 과거 /recalculate 배치를 계속 최신으로 뽑아
+    새 적재가 무시됩니다 (docs/priority/06-함정.md).
     """
     now = datetime.now(timezone.utc)
     batch_id = result["batch_id"]

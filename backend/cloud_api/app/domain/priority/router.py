@@ -150,7 +150,9 @@ async def list_districts(
     request: Request,
     sido: str | None = Query(default=None, description="시도 코드 2자리 (예: 29 광주)"),
     grade: int | None = Query(default=None, ge=1, le=5, description="우선순위 등급"),
-    limit: int = Query(default=229, ge=1, le=1000),
+    # 기본값을 229 로 박지 않습니다 — 행정구역 수는 데이터의 사실이지 코드의
+    # 상수가 아닙니다. 상한과 같게 두어 기본 호출이 잘리지 않게 합니다.
+    limit: int = Query(default=1000, ge=1, le=1000),
     offset: int = Query(default=0, ge=0),
     batch_id: str | None = Query(default=None, description="생략하면 최신 배치"),
 ) -> DistrictListResponse:
@@ -204,6 +206,27 @@ async def districts_geojson(request: Request) -> Response:
 
     # 6.2 MB 해시는 첫 요청에서 수백 ms 짜리 동기 작업입니다. 이벤트 루프를
     # 세우지 않게 스레드로 뺍니다 (이후에는 mtime 캐시에 걸립니다).
+    etag = await asyncio.to_thread(file_etag, path)
+    if etag_matches(request.headers.get("if-none-match"), etag):
+        return Response(status_code=status.HTTP_304_NOT_MODIFIED, headers={"ETag": etag})
+
+    return FileResponse(
+        path,
+        media_type="application/geo+json",
+        headers={"ETag": etag, "Cache-Control": f"public, max-age={GEOJSON_MAX_AGE}"},
+    )
+
+
+@router.get("/sido/geojson")
+async def sido_geojson(request: Request) -> Response:
+    # 시도 경계선(17개 폴리곤). 지도의 검정 시도 경계가 이걸 그립니다.
+    path = loader.ENGINE_DATA / loader.SIDO_GEOJSON_FILE
+    if not path.exists():
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"{path.name} 이 없습니다. boundary/build_boundaries.py 를 실행하세요.",
+        )
+
     etag = await asyncio.to_thread(file_etag, path)
     if etag_matches(request.headers.get("if-none-match"), etag):
         return Response(status_code=status.HTTP_304_NOT_MODIFIED, headers={"ETag": etag})
@@ -304,12 +327,16 @@ async def get_district_dongs(district: str, request: Request) -> DongListRespons
     # 동 17개짜리 구에서 34쿼리(N+1)가 됩니다.
     total_counts: dict[str, int] = {}
     sewer_counts: dict[str, int] = {}
+    unlocated = 0
     async for record in database.subsidence_records.find(
         {"sgg_code": row["sgg_code"]}, {"adm_code": 1, "cause_is_sewer": 1}
     ):
         adm_code = record.get("adm_code")
         if not adm_code:
-            continue  # 행정동 매칭이 안 된 건은 시군구까지만 압니다
+            # 행정동을 특정하지 못한 건 — 어느 동 카운트에도 안 들어가므로
+            # 별도로 세어 응답에 싣습니다. 숨기면 "이력 없음"이 거짓말이 됩니다.
+            unlocated += 1
+            continue
         total_counts[adm_code] = total_counts.get(adm_code, 0) + 1
         if record.get("cause_is_sewer"):
             sewer_counts[adm_code] = sewer_counts.get(adm_code, 0) + 1
@@ -321,8 +348,6 @@ async def get_district_dongs(district: str, request: Request) -> DongListRespons
                 adm_code=document["adm_code"],
                 adm_name=document.get("adm_name", ""),
                 sgg_code=document.get("sgg_code", row["sgg_code"]),
-                center_lat=document.get("center_lat"),
-                center_lng=document.get("center_lng"),
                 subsidence_count=total_counts.get(document["adm_code"], 0),
                 sewer_cause_count=sewer_counts.get(document["adm_code"], 0),
             )
@@ -331,12 +356,8 @@ async def get_district_dongs(district: str, request: Request) -> DongListRespons
     return DongListResponse(
         sgg_code=row["sgg_code"],
         full_name=row.get("full_name", ""),
-        scored=False,
-        note=(
-            "Level 2 는 점수화하지 않습니다. 읍면동 단위로 확보되는 데이터가 침하 이력 "
-            "하나뿐이라 운영자 판단 대상입니다."
-        ),
         total=len(dongs),
+        unlocated_count=unlocated,
         dongs=dongs,
     )
 
