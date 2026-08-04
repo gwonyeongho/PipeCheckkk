@@ -584,7 +584,7 @@ function ControlPanel({ state, onAction }: { state: RobotState; onAction: (state
       <div className="section-header exploration-round"><strong>로봇 제어</strong></div>
       <div className="control-grid">
         {/* 긴급 정지는 모니터링 페이지(카메라 헤더)로 옮겼습니다 — 로봇을 보면서 눌러야 하는 버튼입니다. */}
-        <button className={`control-btn start ${running ? 'pause' : paused ? 'resume' : ''}`} disabled={!inspectionActive} onClick={handleInspectionToggle}><span>{paused ? '점검 재개' : '점검 중지'}</span></button>
+        <button className={`control-btn start ${running ? 'pause' : paused ? 'resume' : ''}`} disabled={!inspectionActive} onClick={handleInspectionToggle}><i className={paused ? 'control-play-shape' : 'control-stop-shape'} /><span>{paused ? '점검 재개' : '점검 중지'}</span></button>
         <button className="control-btn return" onClick={() => onAction('returning')}><RotateCcw size={20} /><span>로봇 복귀</span></button>
       </div>
       <div className="direction-control" aria-label="로봇 방향 제어">
@@ -628,8 +628,8 @@ function DefectStatistics({ defects }: { defects: Defect[] }) {
   const severityWidth = (count: number) => defects.length ? `${count / defects.length * 100}%` : '0%';
   return (
     <article className="card statistics-card">
-      <section className="category-chart"><div className="chart-title"><span>결함 통계</span><small>총 {defects.length}건</small></div><div className="statistics-body"><div className="donut-wrap"><DonutChart total={defects.length} segments={categories.map(({ value, color }) => ({ value, color }))} /></div><div className="legend-list">{categories.map(({ name, label, count, color }) => <div key={name}><span><i style={{ background: color }} />{label}</span><b>{count}</b></div>)}</div></div></section>
-      <section className="severity-chart"><div className="chart-title"><span>심각도별 결함</span><small>총 {defects.length}건</small></div><div className="bar-row"><span>심각</span><div><i className="critical-bar" style={{ width: severityWidth(severityCounts.Critical) }} /></div><b>{severityCounts.Critical}</b></div><div className="bar-row"><span>주의</span><div><i className="warning-bar" style={{ width: severityWidth(severityCounts.Warning) }} /></div><b>{severityCounts.Warning}</b></div><div className="bar-row"><span>경미</span><div><i className="normal-bar" style={{ width: severityWidth(severityCounts.Normal) }} /></div><b>{severityCounts.Normal}</b></div></section>
+      <section className="category-chart"><div className="chart-title"><span>결함 통계</span><small>총 {defects.length}건</small></div><div className="statistics-body"><div className="donut-wrap"><DonutChart total={defects.length} segments={categories.map(({ value, color }) => ({ value, color }))} /></div><div className="legend-list">{categories.map(({ name, label, count, color, value }) => <div className="category-row" key={name}><span><i style={{ background: color }} />{label}</span><div className="category-bar"><i style={{ width: `${value}%`, background: color }} /></div><b>{count}</b></div>)}</div></div></section>
+      <section className="severity-chart"><div className="chart-title"><span>심각도별 결함</span><small>총 {defects.length}건</small></div><div className="severity-bars"><div className="bar-row"><span>심각</span><div><i className="critical-bar" style={{ width: severityWidth(severityCounts.Critical) }} /></div><b>{severityCounts.Critical}</b></div><div className="bar-row"><span>주의</span><div><i className="warning-bar" style={{ width: severityWidth(severityCounts.Warning) }} /></div><b>{severityCounts.Warning}</b></div><div className="bar-row"><span>경미</span><div><i className="normal-bar" style={{ width: severityWidth(severityCounts.Normal) }} /></div><b>{severityCounts.Normal}</b></div></div></section>
     </article>
   );
 }
@@ -638,8 +638,8 @@ function DashboardPage({ defects, robotState, onRobotAction, setPage, live, aiSu
   return <><TopCards live={live} session={session} inspection={inspection} summary={aiSummary} /><section className="dashboard-grid"><CameraFeed live={live} onOpenMonitoring={() => setPage('monitoring')} /><ControlPanel state={robotState} onAction={onRobotAction} /><DefectStatistics defects={defects} /></section></>;
 }
 
-function RobotLog({ events, active }: { events: RobotEvent[]; active: boolean }) {
-  return <article className="card log-card"><div className="section-header"><div><h2>로봇 로그</h2></div><span className="log-count">{events.length}건</span></div><div className="log-list">{events.length === 0 ? <div className="empty-state">{active ? '수신된 로봇 이벤트가 없습니다.' : '검사 시작 후 실시간 로그가 표시됩니다.'}</div> : events.map((event) => <div className={`log-item ${event.level}`} key={event.id}><time>{event.time}</time><i /><div><strong>{eventCategoryLabel(event.category)}</strong><span>{event.message}</span></div></div>)}</div></article>;
+function RobotLog({ events, active, onForceStop }: { events: RobotEvent[]; active: boolean; onForceStop: () => void }) {
+  return <article className="card log-card"><div className="section-header"><div><h2>로봇 로그</h2></div><button type="button" className="force-stop-button" disabled={!active} onClick={onForceStop}><CircleStop size={17} /><span>강제 중지</span></button></div><div className="log-list">{events.length === 0 ? <div className="empty-state">{active ? '수신된 로봇 이벤트가 없습니다.' : '검사 시작 후 실시간 로그가 표시됩니다.'}</div> : events.map((event) => <div className={`log-item ${event.level}`} key={event.id}><time>{event.time}</time><i /><div><strong>{eventCategoryLabel(event.category)}</strong><span>{event.message}</span></div></div>)}</div></article>;
 }
 
 function DefectTable({ defects, selected, setSelected }: { defects: Defect[]; selected: Defect | null; setSelected: (defect: Defect) => void }) {
@@ -745,12 +745,12 @@ function ReportDefectList({ defects, report, events, onDefectUpdate }: { defects
   );
 }
 
-function MonitoringPage({ defects, live, events, session, inspection, robotState, setPage }: { defects: Defect[]; live: LiveData; events: RobotEvent[]; session: CloudSession | null; inspection: InspectionSetupValues | null; robotState: RobotState; setPage: (page: Page) => void }) {
+function MonitoringPage({ defects, live, events, session, inspection, robotState, setPage, onForceStop }: { defects: Defect[]; live: LiveData; events: RobotEvent[]; session: CloudSession | null; inspection: InspectionSetupValues | null; robotState: RobotState; setPage: (page: Page) => void; onForceStop: () => void }) {
   const inspectionActive = robotState === 'running' || robotState === 'paused' || robotState === 'returning';
   const visibleDefects = inspectionActive ? defects : [];
   const visibleEvents = inspectionActive ? events : [];
   const [selected, setSelected] = useState<Defect | null>(null);
-  return <><TopCards live={live} session={session} inspection={inspection} onOpenDashboard={() => setPage('dashboard')} /><section className="monitoring-grid"><RobotLog events={visibleEvents} active={inspectionActive} /><DefectTable defects={visibleDefects} selected={selected} setSelected={setSelected} /></section></>;
+  return <><TopCards live={live} session={session} inspection={inspection} onOpenDashboard={() => setPage('dashboard')} /><section className="monitoring-grid"><RobotLog events={visibleEvents} active={inspectionActive} onForceStop={onForceStop} /><DefectTable defects={visibleDefects} selected={selected} setSelected={setSelected} /></section></>;
 }
 
 function ReportPage({ session, report: initialReport, reports }: { session: CloudSession | null; report: CloudReport | null; reports: CloudReport[] }) {
@@ -798,13 +798,6 @@ function ReportPage({ session, report: initialReport, reports }: { session: Clou
   const daysInMonth = new Date(calendarYear, calendarMonthIndex + 1, 0).getDate();
   const calendarDays = Array.from({ length: leadingDays + daysInMonth }, (_, index) => index < leadingDays ? null : index - leadingDays + 1);
   const calendarDateKey = (day: number) => `${calendarYear}-${String(calendarMonthIndex + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
-  const shareByEmail = () => {
-    if (!report) return;
-    const subject = `${report.report_no ?? `보고서 ${report.id}`} 공유`;
-    const body = [`보고서 번호: ${report.report_no ?? report.id}`, `검사 날짜: ${report.inspection_date}`, `검사 구역: ${report.region ?? '정보 없음'}`, '', window.location.href].join('\n');
-    window.location.href = `mailto:?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
-    setShareMenuOpen(false);
-  };
   const downloadReportPdf = async () => {
     if (!report || downloadingPdf) return;
     setDownloadingPdf(true);
@@ -842,7 +835,7 @@ function ReportPage({ session, report: initialReport, reports }: { session: Clou
           <div className="report-filter"><span>날짜</span><div className="report-date-control"><input type="text" value={selectedDate || '날짜 선택'} readOnly /><button type="button" aria-label="달력 열기" onClick={() => setCalendarOpen((open) => !open)}><CalendarDays size={18} /></button>{calendarOpen && <div className="report-calendar"><div className="report-calendar-header"><button type="button" aria-label="이전 달" onClick={() => setCalendarMonth(new Date(calendarYear, calendarMonthIndex - 1, 1))}><ArrowLeft size={16} /></button><strong>{calendarYear}년 {calendarMonthIndex + 1}월</strong><button type="button" aria-label="다음 달" onClick={() => setCalendarMonth(new Date(calendarYear, calendarMonthIndex + 1, 1))}><ArrowRight size={16} /></button></div><div className="report-calendar-weekdays">{['일', '월', '화', '수', '목', '금', '토'].map((day) => <span key={day}>{day}</span>)}</div><div className="report-calendar-days">{calendarDays.map((day, index) => day === null ? <i key={`blank-${index}`} /> : (() => { const dateKey = calendarDateKey(day); const hasReport = reportDates.has(dateKey); return <button type="button" key={dateKey} className={`${hasReport ? 'has-report' : ''} ${selectedDate === dateKey ? 'selected' : ''}`} onClick={() => { setSelectedDate(dateKey); setSelectedReportId(''); setCalendarOpen(false); }}>{day}</button>; })())}</div></div>}</div></div>
           <label className="report-filter"><span>보고서 선택</span><select value={selectedReportId} onChange={(event) => setSelectedReportId(event.target.value)}><option value="">선택</option>{reportsForDate.map((item) => <option key={String(item.id)} value={String(item.id)}>{item.report_no ?? `보고서 ${item.id}`} · {item.region ?? `세션 ${item.session_id}`}</option>)}</select></label>
         </div>
-        <div className="report-actions report-share"><button className="primary-button" disabled={!report} onClick={() => setShareMenuOpen((open) => !open)}>보고서 공유</button>{shareMenuOpen && report && <div className="report-share-menu"><button type="button" onClick={shareByEmail}>이메일로 공유</button><button type="button" disabled={downloadingPdf} onClick={() => void downloadReportPdf()}>{downloadingPdf ? 'PDF 생성 중' : 'PDF 내보내기'}</button></div>}</div>
+        <div className="report-actions report-share"><button className="primary-button" disabled={!report} onClick={() => setShareMenuOpen((open) => !open)}>보고서 공유</button>{shareMenuOpen && report && <div className="report-share-menu"><button type="button" disabled={downloadingPdf} onClick={() => void downloadReportPdf()}>{downloadingPdf ? 'PDF 생성 중' : 'PDF 내보내기'}</button></div>}</div>
       </div>
       <div className="report-kpis"><article className="card"><span>관로 건전도 점수</span><strong className="blue-text">--</strong><small>서버 보고서에 점수 필드 없음</small></article><article className="card"><span>검사 거리</span><strong>{inspectedDistance > 0 ? inspectedDistance.toFixed(1) : '--'} <small>m</small></strong><small>결함 최종 위치 기준</small></article><article className="card"><span>전체 결함</span><strong>{report?.total_defect_count ?? reportDefects.length}</strong><small>심각 결함 {report?.critical_defect_count ?? critical}건</small></article><article className="card"><span>검사 시간</span><strong>{durationLabel}</strong><small>{missionStateLabel(session?.status)}</small></article></div>
       <ReportDefectList defects={reportDefects} report={report} events={reportEvents} onDefectUpdate={(updatedDefect) => setReportDefects((current) => current.map((item) => item.id === updatedDefect.id ? updatedDefect : item))} />
@@ -1160,11 +1153,11 @@ export default function App() {
 
   useEffect(() => { if (!notice) return; const timer = window.setTimeout(() => setNotice(null), 2800); return () => window.clearTimeout(timer); }, [notice]);
   const pageContent = useMemo(() => {
-    if (page === 'monitoring') return <MonitoringPage defects={defects} live={live} events={events} session={session} inspection={configuredInspection} robotState={robotState} setPage={setPage} />;
+    if (page === 'monitoring') return <MonitoringPage defects={defects} live={live} events={events} session={session} inspection={configuredInspection} robotState={robotState} setPage={setPage} onForceStop={() => { void handleRobotAction('emergency'); }} />;
     if (page === 'report') return <ReportPage session={session} report={report} reports={reports} />;
     if (page === 'priority') return <PriorityMap active />;
     return <DashboardPage defects={defects} robotState={robotState} onRobotAction={handleInspectionControl} setPage={setPage} live={live} aiSummary={aiSummary} session={session} inspection={configuredInspection} />;
-  }, [page, defects, robotState, live, events, session, report, reports, aiSummary, configuredInspection, handleInspectionControl]);
+  }, [page, defects, robotState, live, events, session, report, reports, aiSummary, configuredInspection, handleInspectionControl, handleRobotAction]);
   const selectedRobot = availableRobots.find((item) => String(item.id) === configuredInspection?.robotId) ?? robot;
   const selectedOperator = availableOperators.find((item) => String(item.id) === configuredInspection?.operatorId) ?? operator;
   return <div className="app-shell"><Sidebar page={page} setPage={setPage} open={sidebarOpen} setOpen={setSidebarOpen} live={live} robotName={selectedRobot?.name} /><div className="app-main"><Header page={page} onMenu={() => setSidebarOpen(true)} operator={selectedOperator} /><main className={`page-content ${page === 'priority' ? 'priority-page-content' : ''}`}>{pageContent}</main></div>{inspectionSetupOpen && <InspectionSetupModal values={inspectionSetup} robots={availableRobots} operators={availableOperators} onChange={updateInspectionSetup} onClose={() => setInspectionSetupOpen(false)} onSubmit={submitInspectionSetup} />}{backendDown && <div className="toast danger"><ShieldCheck size={18} />백엔드에 연결하지 못했습니다 — cloud_api 와 MongoDB 를 확인하세요</div>}{notice && <div className={`toast ${robotState === 'emergency' ? 'danger' : ''}`}><ShieldCheck size={18} />{notice}</div>}</div>;
