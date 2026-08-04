@@ -827,7 +827,7 @@ export default function App() {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [defects, setDefects] = useState<Defect[]>([]);
   const [session, setSession] = useState<CloudSession | null>(null);
-  const [sessionCount, setSessionCount] = useState(0);
+  const [sessionCount, setSessionCount] = useState<number>(0);
   const [report, setReport] = useState<CloudReport | null>(null);
   const [reports, setReports] = useState<CloudReport[]>([]);
   const [robot, setRobot] = useState<CloudRobot | null>(null);
