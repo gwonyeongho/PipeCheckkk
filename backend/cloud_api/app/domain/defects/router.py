@@ -1,20 +1,35 @@
 from datetime import datetime, timezone
+from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Request, status
 from pymongo import DESCENDING, ReturnDocument
 
+from app.core.config import get_settings
 from app.db.sequence import get_next_sequence
+from app.domain.defects.cropping import (
+    Box,
+    crop_to_file,
+    expand_without_others,
+    image_size,
+    parse_detection_text,
+)
 from app.domain.defects.schema import (
     DefectCaptureRequest,
     DefectResponse,
     DefectReviewUpdateRequest,
+    DefectType,
+    DetectionCaptureRequest,
+    DetectionItem,
     RepairStatus,
     ReviewStatus,
     Severity,
 )
+from app.domain.reports.document import resolve_media_file
 from app.domain.sessions.schema import DefectSummary
 
 router = APIRouter(prefix="/api", tags=["defects"])
+
+CROP_DIRECTORY = "crops"
 
 
 def convert_defect(document: dict) -> DefectResponse:
@@ -92,6 +107,135 @@ async def create_capture_defect(
     await database.defects.insert_one(document)
     await update_session_defect_summary(database, session_id, payload.severity)
     return convert_defect(document)
+
+
+def resolve_detections(payload: DetectionCaptureRequest) -> list[DetectionItem]:
+    """구조화 목록이든 YOLO 텍스트든 하나의 형태로 맞춘다."""
+    if payload.detections:
+        return payload.detections
+
+    items: list[DetectionItem] = []
+    for label, confidence, box in parse_detection_text(payload.detections_text or ""):
+        try:
+            defect_type = DefectType(label)
+        except ValueError:
+            # 모르는 라벨을 OTHER로 삼키면 결함점수가 0이 되어 등급이 낮게 나온다.
+            raise HTTPException(
+                status_code=422, detail=f"알 수 없는 결함 종류입니다: {label}"
+            ) from None
+        items.append(
+            DetectionItem(
+                defect_type=defect_type,
+                confidence=confidence,
+                bbox={"x1": box.x1, "y1": box.y1, "x2": box.x2, "y2": box.y2},
+            )
+        )
+    return items
+
+
+def build_detection_documents(
+    session_id: int,
+    payload: DetectionCaptureRequest,
+    items: list[DetectionItem],
+    source_bytes: bytes,
+    crop_directory: Path,
+    defect_ids: list[int],
+) -> list[dict]:
+    """결함마다 크롭을 만들고 저장할 문서를 조립한다.
+
+    크롭은 **다른 결함이 안 보이는 선에서 가장 크게** 잘라낸다. 박스에 딱 맞추면
+    관 벽면·물 흐름 같은 맥락이 사라져 판독 품질이 떨어진다.
+    """
+    width, height = image_size(source_bytes)
+    boxes = [
+        Box(item.bbox.x1, item.bbox.y1, item.bbox.x2, item.bbox.y2) for item in items
+    ]
+    detected_at = payload.detected_at or datetime.now(timezone.utc)
+
+    documents: list[dict] = []
+    for index, (item, box, defect_id) in enumerate(zip(items, boxes, defect_ids)):
+        others = [other for position, other in enumerate(boxes) if position != index]
+        crop = expand_without_others(
+            box, others, image_width=width, image_height=height
+        )
+        filename, _crop_width, _crop_height = crop_to_file(
+            source_bytes, crop, crop_directory
+        )
+
+        documents.append(
+            {
+                "id": defect_id,
+                "session_id": session_id,
+                "defect_type": item.defect_type.value,
+                "severity": (item.severity or payload.default_severity).value,
+                "confidence": item.confidence,
+                "blockage_ratio": item.blockage_ratio,
+                "approx_position_m": payload.approx_position_m,
+                "snapshot_path": f"/media/{CROP_DIRECTORY}/{filename}",
+                "source_snapshot_path": payload.snapshot_path,
+                "bbox": item.bbox.model_dump(),
+                "repair_status": RepairStatus.BEFORE.value,
+                "action_type": None,
+                "review_status": ReviewStatus.PENDING.value,
+                "detected_at": detected_at,
+            }
+        )
+    return documents
+
+
+@router.post(
+    "/sessions/{session_id}/detections",
+    response_model=list[DefectResponse],
+    status_code=status.HTTP_201_CREATED,
+)
+async def create_detection_defects(
+    session_id: int,
+    payload: DetectionCaptureRequest,
+    request: Request,
+) -> list[DefectResponse]:
+    """한 프레임의 탐지 결과를 결함별 크롭과 함께 전부 등록한다.
+
+    원본 프레임은 먼저 `POST /api/media/captures`로 올리고, 그 `snapshot_path`를
+    여기에 넘긴다. 결함마다 크롭이 생기고 결함 문서가 하나씩 만들어진다.
+    """
+    database = request.app.state.database
+
+    session_document = await database.sessions.find_one({"id": session_id})
+    if session_document is None:
+        raise HTTPException(status_code=404, detail="세션을 찾을 수 없습니다.")
+
+    try:
+        items = resolve_detections(payload)
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+
+    # media_root 밖을 가리키는 경로를 막는다.
+    resolved = resolve_media_file(payload.snapshot_path)
+    if resolved is None:
+        raise HTTPException(
+            status_code=404, detail=f"원본 이미지를 찾을 수 없습니다: {payload.snapshot_path}"
+        )
+    source_bytes = resolved.read_bytes()
+
+    defect_ids = [
+        await get_next_sequence(database=database, sequence_name="defects")
+        for _ in items
+    ]
+    crop_directory = Path(get_settings().media_root) / CROP_DIRECTORY
+
+    try:
+        documents = build_detection_documents(
+            session_id, payload, items, source_bytes, crop_directory, defect_ids
+        )
+    except Exception as error:
+        raise HTTPException(status_code=500, detail=f"크롭 생성 실패: {error}") from error
+
+    await database.defects.insert_many(documents)
+    for item in items:
+        await update_session_defect_summary(
+            database, session_id, item.severity or payload.default_severity
+        )
+    return [convert_defect(document) for document in documents]
 
 
 @router.patch("/defects/{defect_id}", response_model=DefectResponse)
