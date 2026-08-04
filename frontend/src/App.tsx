@@ -569,7 +569,6 @@ function ControlPanel({ state, onAction }: { state: RobotState; onAction: (state
   const running = state === 'running';
   const paused = state === 'paused';
   const inspectionActive = running || paused;
-  const [robotStopped, setRobotStopped] = useState(false);
   const handleInspectionToggle = () => {
     if (running) {
       onAction('paused');
@@ -583,7 +582,6 @@ function ControlPanel({ state, onAction }: { state: RobotState; onAction: (state
     <article className="card control-panel">
       <div className="section-header exploration-round"><strong>로봇 제어</strong></div>
       <div className="control-grid">
-        {/* 긴급 정지는 모니터링 페이지(카메라 헤더)로 옮겼습니다 — 로봇을 보면서 눌러야 하는 버튼입니다. */}
         <button className={`control-btn start ${running ? 'pause' : paused ? 'resume' : ''}`} disabled={!inspectionActive} onClick={handleInspectionToggle}><i className={paused ? 'control-play-shape' : 'control-stop-shape'} /><span>{paused ? '점검 재개' : '점검 중지'}</span></button>
         <button className="control-btn return" onClick={() => onAction('returning')}><RotateCcw size={20} /><span>로봇 복귀</span></button>
       </div>
@@ -591,7 +589,6 @@ function ControlPanel({ state, onAction }: { state: RobotState; onAction: (state
         <div className="direction-pad">
           <button type="button" className="direction-up" aria-label="전진"><i className="direction-shape arrow-up" /></button>
           <button type="button" className="direction-left" aria-label="왼쪽 이동"><i className="direction-shape arrow-left" /></button>
-          <button type="button" className={`direction-center ${robotStopped ? 'is-stopped' : ''}`} aria-label={robotStopped ? '로봇 주행' : '로봇 정지'} disabled={!inspectionActive} onClick={() => setRobotStopped((stopped) => !stopped)}><i className={robotStopped ? 'play-shape' : 'stop-shape'} /></button>
           <button type="button" className="direction-right" aria-label="오른쪽 이동"><i className="direction-shape arrow-right" /></button>
           <button type="button" className="direction-down" aria-label="후진"><i className="direction-shape arrow-down" /></button>
         </div>
@@ -1153,7 +1150,7 @@ export default function App() {
 
   useEffect(() => { if (!notice) return; const timer = window.setTimeout(() => setNotice(null), 2800); return () => window.clearTimeout(timer); }, [notice]);
   const pageContent = useMemo(() => {
-    if (page === 'monitoring') return <MonitoringPage defects={defects} live={live} events={events} session={session} inspection={configuredInspection} robotState={robotState} setPage={setPage} onForceStop={() => { void handleRobotAction('emergency'); }} />;
+    if (page === 'monitoring') return <MonitoringPage defects={defects} live={live} events={events} session={session} inspection={configuredInspection} robotState={robotState} setPage={setPage} onForceStop={() => handleInspectionControl('paused')} />;
     if (page === 'report') return <ReportPage session={session} report={report} reports={reports} />;
     if (page === 'priority') return <PriorityMap active />;
     return <DashboardPage defects={defects} robotState={robotState} onRobotAction={handleInspectionControl} setPage={setPage} live={live} aiSummary={aiSummary} session={session} inspection={configuredInspection} />;

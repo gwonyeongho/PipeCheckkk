@@ -177,8 +177,7 @@ button:focus-visible, select:focus-visible { outline: 3px solid rgba(79, 124, 24
 .direction-pad button:active { transform: translateY(1px); }
 .direction-shape { width: 0; height: 0; border-style: solid; }
 .arrow-up { border-width: 0 10px 15px; border-color: transparent transparent #5268c7; }.arrow-down { border-width: 15px 10px 0; border-color: #5268c7 transparent transparent; }.arrow-left { border-width: 10px 15px 10px 0; border-color: transparent #5268c7 transparent transparent; }.arrow-right { border-width: 10px 0 10px 15px; border-color: transparent transparent transparent #5268c7; }
-.stop-shape { width: 22px; height: 22px; border-radius: 4px; background: #e74c3c; }.play-shape { width: 0; height: 0; margin-left: 3px; border-top: 14px solid transparent; border-bottom: 14px solid transparent; border-left: 21px solid #5268c7; }
-.direction-up { grid-column: 2; grid-row: 1; }.direction-left { grid-column: 1; grid-row: 2; }.direction-center { grid-column: 2; grid-row: 2; }.direction-center:disabled { cursor: not-allowed; opacity: .42; }.direction-right { grid-column: 3; grid-row: 2; }.direction-down { grid-column: 2; grid-row: 3; }
+.direction-up { grid-column: 2; grid-row: 1; }.direction-left { grid-column: 1; grid-row: 2; }.direction-right { grid-column: 3; grid-row: 2; }.direction-down { grid-column: 2; grid-row: 3; }
 .statistics-card { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); display: grid; overflow: hidden; }
 .statistics-card .section-header { min-height: 72px; padding: 0 22px; }
 .statistics-card .section-kicker { font-size: 10px; }
