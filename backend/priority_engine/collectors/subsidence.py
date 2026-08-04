@@ -625,9 +625,10 @@ def report(rows: list[dict], counters: Counter, master: set[str]) -> None:
 def _self_test() -> int:
     passed = 0
 
-    def check(label: str, condition: bool) -> None:
+    def check(label: str, condition: bool, detail: str = "") -> None:
         nonlocal passed
-        print(f"  [{'OK  ' if condition else 'FAIL'}] {label}")
+        print(f"  [{'OK  ' if condition else 'FAIL'}] {label}"
+              + (f"  {detail}" if detail and not condition else ""))
         if condition:
             passed += 1
         else:
@@ -851,7 +852,10 @@ def main() -> None:
     args = parser.parse_args()
 
     if not args.key and not args.cache_only:
-        raise SystemExit(_self_test() and 0)
+        # 예전에는 `_self_test() and 0` 이라 반환값과 무관하게 항상 0 으로
+        # 끝났습니다. 실패는 check 가 AssertionError 로 알리므로 여기 오면 통과입니다.
+        _self_test()
+        raise SystemExit(0)
 
     resolver = SggResolver.from_master(args.master)
     master_rows = json.loads(args.master.read_text(encoding="utf-8"))
