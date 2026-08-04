@@ -81,18 +81,11 @@ export default defineConfig(() => {
       port: 3000,
       strictPort: true,
       proxy: {
-        // 우선순위 API — 로컬 cloud_api(sewer-cloud-api 컨테이너, 8001) 로 보냅니다.
-        // 배포 서버에도 동일 응답이 올라와 있으니, 로컬 백엔드를 안 띄울 거면
-        // 이 블록을 지워 아래 기본 프록시를 타게 하면 됩니다.
-        '/backend-api/priority': {
-          target: 'http://127.0.0.1:8001',
-          changeOrigin: true,
-          rewrite: (requestPath) =>
-            requestPath.replace(/^\/backend-api/, '/api'),
-        },
-        // 배포가 죽으면 우선순위 외에는 로컬로 대체할 방법이 없었습니다.
-        // VITE_BACKEND_TARGET 로 로컬 백엔드를 가리킬 수 있게 뺍니다.
-        // 기본값은 배포 서버이므로 설정하지 않으면 동작이 그대로입니다.
+        // 모든 API 를 배포 서버로 보냅니다 — 우선순위 API 가 배포되면서
+        // 우선순위만 로컬(8001)로 빼던 블록을 지웠습니다. 그 블록이 있으면
+        // 로컬 백엔드를 안 띄운 팀원은 지도 탭만 못 봅니다.
+        //
+        // 백엔드를 직접 고칠 때는 대상을 로컬로 돌립니다:
         //   VITE_BACKEND_TARGET=http://127.0.0.1:8001 npm run dev
         '/backend-api': {
           target: BACKEND_TARGET,
