@@ -35,8 +35,6 @@ camera-test.jpg
 
 # 하수관로 공공데이터
 backend/priority_engine/raw/
-# 읍면동 경계 6.2 MB — 커밋하지 않고 재생성합니다 (raw/MANIFEST.md 절차, 약 5초)
-backend/priority_engine/data/admin_dongs.geojson
 
 # Claude Code (AI 어시스턴트 로컬 설정 — 프로젝트와 무관)
 .claude/
