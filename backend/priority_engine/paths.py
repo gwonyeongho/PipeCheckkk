@@ -34,12 +34,13 @@ HOUSEHOLDS_CSV = RAW / "행정안전부_행정동별_주민등록세대_20260630
 
 # 마스터 — boundary/build_boundaries.py 가 생성 (빌드 타임, 1회)
 DISTRICTS_MASTER_FILE = "districts_master.json"              # 기초자치단체 229
-DISTRICTS_MASTER_SGG_FILE = "districts_master_sgg.json"      # 시군구 252 (일반구 분리)
 ADMIN_DONGS_MASTER_FILE = "admin_dongs_master.json"          # 광주 읍면동 96
 
 # 경계 — 같은 빌드에서 생성. 프론트가 직접 읽습니다.
+# 252 단위(일반구 분리) 산출물은 소비자가 없어 만들지 않습니다 — 필요해지면
+# build_boundaries.py 에 단위 하나 추가해 5초 재생성.
 MUNICIPALITY_BOUNDARIES_FILE = "municipality_boundaries.geojson"
-SGG_BOUNDARIES_FILE = "sgg_boundaries.geojson"
+SIDO_BOUNDARIES_FILE = "sido_boundaries.geojson"           # 시도 17 (경계선용)
 ADMIN_DONGS_GEOJSON_FILE = "admin_dongs.geojson"           # 읍면동 (전국)
 
 # 수집 결과 — collectors/ 가 생성
@@ -53,6 +54,7 @@ FACILITY_AGE_BY_SGG_FILE = "facility_age_by_sgg.json"
 SUBSIDENCE_BY_SGG_FILE = "subsidence_by_sgg.json"
 SUBSIDENCE_RECORDS_FILE = "subsidence_records.json"  # 건별 — API 가 읍면동 뷰에 적재
 SUBSIDENCE_CACHE_FILE = "subsidence_detail_cache.json"       # N+1 상세 조회 캐시
+SUBSIDENCE_GEOCODED_FILE = "subsidence_geocoded.json"  # 카카오 지오코딩 결과 (키 불포함)
 
 # 산정·분석 결과
 PRIORITY_SCORES_FILE = "priority_scores.json"
@@ -76,5 +78,6 @@ PIPE_AGE_BY_SGG = DATA / PIPE_AGE_BY_SGG_FILE
 FACILITY_AGE_BY_SGG = DATA / FACILITY_AGE_BY_SGG_FILE
 SUBSIDENCE_BY_SGG = DATA / SUBSIDENCE_BY_SGG_FILE
 SUBSIDENCE_CACHE = DATA / SUBSIDENCE_CACHE_FILE
+SUBSIDENCE_GEOCODED = DATA / SUBSIDENCE_GEOCODED_FILE
 
 RAW_CHECKSUMS = DATA / RAW_CHECKSUMS_FILE

@@ -41,6 +41,12 @@ check(
   ),
 );
 check(
+  '시도 라벨 렌더 (자체 라벨 — 배경 타일에는 지명이 없음)',
+  await page.evaluate(
+    () => window.__priorityMap.queryRenderedFeatures({ layers: ['sido-labels'] }).length > 0,
+  ),
+);
+check(
   '이동 제한(maxBounds) 설정됨',
   await page.evaluate(() => window.__priorityMap.getMaxBounds() !== null),
 );
@@ -62,9 +68,10 @@ await clickLngLat(126.98, 37.55);
 await page.waitForTimeout(1400);
 check('서울 드릴다운', (await page.textContent('body')).includes('서울특별시 시군구 순위'));
 check(
-  '시도 내 상위 배지 3개',
-  (await page.locator('button[title*="전국"]').count()) === 3,
-  String(await page.locator('button[title*="전국"]').count()),
+  '시군구 라벨 렌더 (드릴다운한 시도만)',
+  await page.evaluate(
+    () => window.__priorityMap.queryRenderedFeatures({ layers: ['sgg-labels'] }).length > 0,
+  ),
 );
 
 // 중구 상세 → 읍면동
@@ -72,6 +79,13 @@ await clickLngLat(126.997, 37.56);
 await page.waitForSelector('text=이 구역이 위험한 이유', { timeout: 8000 });
 check('시군구 상세 패널', true);
 check('순위 변화 표기', (await page.textContent('body')).includes('순위 변화'));
+// 강수 트리거는 참고값입니다 — 표시되더라도 "순위 미반영"이 함께 있어야
+// 위 순위 표기와 헷갈리지 않습니다.
+const detailText = await page.textContent('body');
+check(
+  '강수 반영 점수는 참고값임을 함께 표기',
+  !detailText.includes('비까지 보면') || detailText.includes('순위 미반영'),
+);
 const dongButton = page.getByRole('button', { name: /읍면동 \d+개 보기/ });
 await dongButton.waitFor({ timeout: 8000 });
 await dongButton.click();
@@ -80,6 +94,48 @@ const dongCount = await page.evaluate(
   () => window.__priorityMap.queryRenderedFeatures({ layers: ['dongs-fill'] }).length,
 );
 check('읍면동 폴리곤 렌더', dongCount > 0, String(dongCount));
+
+// 동 클릭 = 선택 하이라이트 토글
+await clickLngLat(126.997, 37.56);
+await page.waitForTimeout(700);
+check(
+  '동 클릭 선택 하이라이트',
+  await page.evaluate(
+    () =>
+      window.__priorityMap.queryRenderedFeatures({ layers: ['dong-selected-fill'] })
+        .length > 0,
+  ),
+);
+await clickLngLat(126.997, 37.56);
+await page.waitForTimeout(700);
+check(
+  '같은 동 재클릭 시 선택 해제',
+  (await page.evaluate(
+    () =>
+      window.__priorityMap.queryRenderedFeatures({ layers: ['dong-selected-fill'] })
+        .length,
+  )) === 0,
+);
+
+// 동 목록 클릭 = 선택 + 그 동 경계로 줌 (좌표는 클라이언트의 동 GeoJSON에서)
+const zoomBeforeFocus = await page.evaluate(() => window.__priorityMap.getZoom());
+await page
+  .getByRole('button', { name: /확인된 이력 없음|침하 \d+건/ })
+  .first()
+  .click();
+await page.waitForTimeout(900);
+check(
+  '동 목록 클릭 시 그 동으로 줌',
+  (await page.evaluate(() => window.__priorityMap.getZoom())) > zoomBeforeFocus + 0.2,
+);
+check(
+  '동 목록 클릭 시 선택 하이라이트',
+  await page.evaluate(
+    () =>
+      window.__priorityMap.queryRenderedFeatures({ layers: ['dong-selected-fill'] })
+        .length > 0,
+  ),
+);
 
 // 복귀
 await page.getByRole('button', { name: '전국' }).click();
@@ -102,7 +158,7 @@ await page.getByRole('button', { name: /해운대구/ }).click();
 await page.waitForSelector('text=이 구역이 위험한 이유', { timeout: 8000 });
 check('패널 드릴다운: 상세 패널', true);
 await page.getByRole('button', { name: '상세 닫기' }).click();
-await page.getByRole('button', { name: '← 전국' }).click();
+await page.getByRole('button', { name: '전국 목록으로 돌아가기' }).click();
 await page.waitForTimeout(1000);
 
 // ── 시군구 연타: 이전 선택의 상세가 새 선택 이름 아래 남으면 안 됨 ──
@@ -119,12 +175,12 @@ check(
 await page.waitForSelector('h3:has-text("종로구")', { timeout: 8000 });
 check('연타 정착 후 마지막 선택(종로구) 표시', true);
 
-// ── 동 뷰에서 "← 시군구" 복귀 (전국 직행과 다른 경로) ──
+// ── 동 뷰에서 시군구 복귀 버튼 (전국 직행과 다른 경로) ──
 const dongButton2 = page.getByRole('button', { name: /읍면동 \d+개 보기/ });
 await dongButton2.waitFor({ timeout: 8000 });
 await dongButton2.click();
 await page.waitForTimeout(1800);
-await page.getByRole('button', { name: '← 시군구' }).click();
+await page.getByRole('button', { name: '시군구 목록으로 돌아가기' }).click();
 await page.waitForTimeout(1000);
 check(
   '동 뷰 → 시군구 복귀 시 동 레이어 숨김',

@@ -377,10 +377,13 @@ def build(source: Path, out_dir: Path, tolerance: float, dong_tolerance: float) 
     features = data["features"]
     print(f"  읍면동 피처 {len(features):,}개")
 
-    by_sgg: dict[str, list] = defaultdict(list)
+    # 252 단위(일반구 분리) 마스터·경계는 만들지 않습니다 — 실데이터가 전부
+    # 기초자치단체(229) 단위로 확인돼 소비자가 없었습니다. 일반구 데이터가
+    # 생기면 이 빌드에 단위 하나 추가하면 됩니다 (원본에서 5초 재생성).
     by_municipality: dict[str, list] = defaultdict(list)
-    sgg_meta: dict[str, dict] = {}
+    by_sido: dict[str, list] = defaultdict(list)
     muni_meta: dict[str, dict] = {}
+    sido_meta: dict[str, dict] = {}
     all_dongs: list[dict] = []
 
     for feature in features:
@@ -388,20 +391,6 @@ def build(source: Path, out_dir: Path, tolerance: float, dong_tolerance: float) 
         sgg_code = properties["sgg"]
         sido_code = properties["sido"]
         sgg_name = properties["sggnm"]
-
-        by_sgg[sgg_code].append(feature)
-        sgg_meta.setdefault(
-            sgg_code,
-            {
-                "sgg_code": sgg_code,
-                "sido_code": sido_code,
-                "sido_name": properties["sidonm"],
-                "sgg_name": sgg_name,
-                "name": sgg_name,
-                "full_name": f"{properties['sidonm']} {sgg_name}".strip(),
-                "is_general_district": is_general_district(sido_code, sgg_name),
-            },
-        )
 
         muni_code, muni_name = to_municipality(sgg_code, sido_code, sgg_name)
         by_municipality[muni_code].append(feature)
@@ -417,29 +406,26 @@ def build(source: Path, out_dir: Path, tolerance: float, dong_tolerance: float) 
             },
         )
 
+        by_sido[sido_code].append(feature)
+        sido_meta.setdefault(
+            sido_code,
+            {"sido_name": properties["sidonm"], "name": properties["sidonm"]},
+        )
+
         all_dongs.append(feature)
 
-    general_count = sum(1 for row in sgg_meta.values() if row["is_general_district"])
-    print(
-        f"  시군구(일반구 분리) {len(by_sgg)}개  "
-        f"기초자치단체(일반구 통합) {len(by_municipality)}개  "
-        f"일반구 {general_count}개"
-    )
+    print(f"  기초자치단체(일반구 통합) {len(by_municipality)}개")
     print(f"  읍면동 {len(all_dongs)}개 (전국)")
 
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    # ---- 마스터 (두 단위 모두)
-    for filename, source_meta, groups in (
-        (paths.DISTRICTS_MASTER_SGG_FILE, sgg_meta, by_sgg),
-        (paths.DISTRICTS_MASTER_FILE, muni_meta, by_municipality),
-    ):
-        master = sorted(source_meta.values(), key=lambda row: row["sgg_code"])
-        for row in master:
-            row["dong_count"] = len(groups[row["sgg_code"]])
-            row.pop("name", None)
-        write_json(out_dir / filename, master)
-        print(f"  → {filename} ({len(master)}개)")
+    # ---- 마스터
+    master = sorted(muni_meta.values(), key=lambda row: row["sgg_code"])
+    for row in master:
+        row["dong_count"] = len(by_municipality[row["sgg_code"]])
+        row.pop("name", None)
+    write_json(out_dir / paths.DISTRICTS_MASTER_FILE, master)
+    print(f"  → {paths.DISTRICTS_MASTER_FILE} ({len(master)}개)")
 
     # ---- 광주 읍면동 마스터
     dong_master = []
@@ -465,10 +451,7 @@ def build(source: Path, out_dir: Path, tolerance: float, dong_tolerance: float) 
     write_json(out_dir / paths.ADMIN_DONGS_MASTER_FILE, dong_master)
     print(f"  → admin_dongs_master.json ({len(dong_master)}개)")
 
-    # ---- 경계 (두 단위 모두). 하수관로 데이터가 '수원시'로 오면 municipality,
-    #      '수원시 장안구'로 오면 sgg. 실데이터는 municipality(229개)로 확인됐습니다.
-    for code, row in sgg_meta.items():
-        row["name"] = row["sgg_name"]
+    # ---- 경계
     for code, row in muni_meta.items():
         row["name"] = row["sgg_name"]
 
@@ -479,12 +462,16 @@ def build(source: Path, out_dir: Path, tolerance: float, dong_tolerance: float) 
         tolerance,
         "기초자치단체(일반구 통합)",
     )
+    # 시도 경계선용. 시군구 경계에서 시도 경계를 추출할 수 없는 이유:
+    # 단순화가 시군구별로 독립이라 인접 시군구가 단순화 후 꼭짓점을 공유하지
+    # 않고, 좌표 일치로 공유 변을 찾는 방식은 일치가 살아남은 조각만 건져
+    # 점선이 됩니다. 단순화 **전에** 시도로 dissolve 해야 연속선이 나옵니다.
     build_level(
-        by_sgg,
-        sgg_meta,
-        out_dir / paths.SGG_BOUNDARIES_FILE,
+        by_sido,
+        sido_meta,
+        out_dir / paths.SIDO_BOUNDARIES_FILE,
         tolerance,
-        "시군구(일반구 분리)",
+        "시도",
     )
 
     # ---- 읍면동 경계 (전국, dissolve 없이 단순화만).

@@ -23,11 +23,13 @@ import {
   getPriorityGeojson,
   getPriorityHistory,
   getPrioritySido,
+  getSidoBoundaryGeojson,
   recalculatePriority,
   type AdminDong,
   type DongGeojson,
   type DongListResponse,
   type MunicipalityGeojson,
+  type SidoBoundaryGeojson,
   type PriorityHistoryResponse,
   type PriorityListResponse,
   type PriorityScoreDetail,
@@ -36,7 +38,11 @@ import {
 } from '../api/priority';
 import {
   ATTRIBUTION,
+  BASEMAP_SATURATION,
   BASEMAP_TILES,
+  DETAIL_FULL_ZOOM,
+  DETAIL_MIN_ZOOM,
+  DETAIL_TILES,
   DONG_FILL,
   EMPTY_FC,
   GRADE_COLORS,
@@ -62,6 +68,7 @@ interface RecalcState {
 
 export default function PriorityMap({ active }: { active: boolean }) {
   const [geojson, setGeojson] = useState<MunicipalityGeojson | null>(null);
+  const [sidoBoundary, setSidoBoundary] = useState<SidoBoundaryGeojson | null>(null);
   const [list, setList] = useState<PriorityListResponse | null>(null);
   const [sidoList, setSidoList] = useState<PrioritySidoSummary[]>([]);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -73,12 +80,12 @@ export default function PriorityMap({ active }: { active: boolean }) {
   const [detailLoading, setDetailLoading] = useState(false);
   // 3단계: 읍면동 (전국). 경계는 시군구 단위로 잘라 받고 캐시합니다.
   const [dongSgg, setDongSgg] = useState<string | null>(null);
+  // 동 선택: 목록·지도 클릭이 공유. 하이라이트 전용이라 상세 조회는 없습니다.
+  const [selectedDong, setSelectedDong] = useState<string | null>(null);
   const [dongInfo, setDongInfo] = useState<DongListResponse | null>(null);
   const [dongVersion, setDongVersion] = useState(0);
   const [hoveredDong, setHoveredDong] = useState<string | null>(null);
   const dongCacheRef = useRef<Map<string, DongGeojson['features']>>(new Map());
-  // 정보 레이어: 순위 배지 마커 + 선택 시군구의 산정 이력.
-  const markersRef = useRef<maplibregl.Marker[]>([]);
   const [history, setHistory] = useState<PriorityHistoryResponse | null>(null);
   const [hovered, setHovered] = useState<string | null>(null);
   const [tooltip, setTooltip] = useState<{ x: number; y: number } | null>(null);
@@ -96,12 +103,11 @@ export default function PriorityMap({ active }: { active: boolean }) {
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
   const mapReadyRef = useRef(false);
-  // ref 만으로는 'load 이후'에 이펙트를 다시 깨울 수 없어 state 로도 둡니다.
-  const [mapReady, setMapReady] = useState(false);
   const hoverIdRef = useRef<number | null>(null);
   // 이벤트 핸들러는 map 생성 시 한 번 등록되므로, 최신 상태를 ref 로 봅니다.
   const viewSidoRef = useRef<string | null>(null);
   const dongSggRef = useRef<string | null>(null);
+  const selectedCodeRef = useRef<string | null>(null);
   const dongHoverIdRef = useRef<number | null>(null);
   const enrichedRef = useRef<EnrichedData | null>(null);
   // 재산정 폴링이 언마운트 뒤에도 setState 하지 않도록.
@@ -125,14 +131,18 @@ export default function PriorityMap({ active }: { active: boolean }) {
     const controller = new AbortController();
     const load = async () => {
       try {
-        const [geo, districts, sido] = await Promise.all([
+        const [geo, boundary, districts, sido] = await Promise.all([
           geojson ? Promise.resolve(geojson) : getPriorityGeojson(controller.signal),
+          sidoBoundary
+            ? Promise.resolve(sidoBoundary)
+            : getSidoBoundaryGeojson(controller.signal),
           // limit 은 api 쪽 기본값(서버 상한)에 맡깁니다. 229 를 박으면
           // 행정구역이 늘었을 때 초과분이 조용히 잘립니다.
           getPriorityDistricts(undefined, controller.signal),
           getPrioritySido(controller.signal),
         ]);
         setGeojson(geo);
+        setSidoBoundary(boundary);
         setList(districts);
         setSidoList(sido);
         setLoadError(null);
@@ -236,6 +246,20 @@ export default function PriorityMap({ active }: { active: boolean }) {
     return map;
   }, [list]);
 
+  // 강수까지 반영했을 때의 전국 순위. 상세 패널이 "이번 달만 보면 몇 위"를
+  // 참고로 보여주는 데만 씁니다 — 지도 색·목록 순서는 건드리지 않습니다.
+  const triggeredRankByCode = useMemo(() => {
+    const rows = (list?.districts ?? []).filter(
+      (row) => row.triggered_score != null,
+    );
+    if (rows.length === 0) return new Map<string, number>();
+    return new Map(
+      [...rows]
+        .sort((a, b) => (b.triggered_score ?? 0) - (a.triggered_score ?? 0))
+        .map((row, index) => [row.sgg_code, index + 1]),
+    );
+  }, [list]);
+
   const sidoByCode = useMemo(() => {
     const map = new Map<string, PrioritySidoSummary>();
     sidoList.forEach((sido) => map.set(sido.sido_code, sido));
@@ -259,6 +283,11 @@ export default function PriorityMap({ active }: { active: boolean }) {
       container: mapContainerRef.current,
       style: {
         version: 8,
+        // 자체 라벨(시도·시군구 이름)은 전부 한글 음절이라 maplibre 가 로컬
+        // 폰트로 그립니다(localIdeographFontFamily 기본 동작 — 한글 음절 범위
+        // 포함). 이 glyphs 선언은 심볼 레이어가 요구하는 형식일 뿐, 한글 밖
+        // 문자가 없어 실제로 요청되지 않습니다.
+        glyphs: `${window.location.origin}/maplibre/glyphs/{fontstack}/{range}.pbf`,
         sources: {
           basemap: {
             type: 'raster',
@@ -266,8 +295,48 @@ export default function PriorityMap({ active }: { active: boolean }) {
             tileSize: 256,
             attribution: ATTRIBUTION,
           },
+          ...(DETAIL_TILES
+            ? {
+                'basemap-detail': {
+                  type: 'raster' as const,
+                  tiles: DETAIL_TILES,
+                  tileSize: 256,
+                },
+              }
+            : {}),
         },
-        layers: [{ id: 'basemap', type: 'raster', source: 'basemap' }],
+        layers: [
+          // 기본 배경은 라벨 없는 무채색 타일(CARTO nolabels) — 지명은 우리
+          // 데이터(개편 전 기준)로 직접 그립니다. 이유는 geo.ts 주석 참고.
+          { id: 'basemap', type: 'raster', source: 'basemap' },
+          ...(DETAIL_TILES
+            ? [
+                {
+                  id: 'basemap-detail',
+                  type: 'raster' as const,
+                  source: 'basemap-detail',
+                  // 동 뷰 줌부터 브이월드 페이드인 — 역·면 이름 같은 국지
+                  // 컨텍스트를 살립니다. z10 이하 타일에는 개편 후 시도명이
+                  // 박혀 있어(실측) 그 아래 줌에서는 요청조차 하지 않습니다.
+                  minzoom: DETAIL_MIN_ZOOM,
+                  paint: {
+                    'raster-opacity': [
+                      'interpolate',
+                      ['linear'],
+                      ['zoom'],
+                      DETAIL_MIN_ZOOM,
+                      0,
+                      DETAIL_FULL_ZOOM,
+                      1,
+                    ] as unknown as number,
+                    // 브이월드는 바다·녹지가 파래서 등급 램프와 경쟁 — 채도만
+                    // 죽입니다. 지명 가독성은 명도가 결정하므로 글자는 남습니다.
+                    'raster-saturation': BASEMAP_SATURATION,
+                  },
+                },
+              ]
+            : []),
+        ],
       },
       bounds: enriched.koreaBounds,
       fitBoundsOptions: { padding: 24 },
@@ -292,9 +361,11 @@ export default function PriorityMap({ active }: { active: boolean }) {
 
     map.on('load', () => {
       map.addSource('districts', { type: 'geojson', data: enriched.geojson });
+      // 시도 폴리곤 17개 — 라인 레이어가 외곽선만 그립니다. 시군구 경계에서
+      // 못 만드는 이유는 geo.ts 의 enrich 주석 참고.
       map.addSource('sido-boundary', {
         type: 'geojson',
-        data: enriched.sidoBoundary,
+        data: (sidoBoundary ?? EMPTY_FC) as FeatureCollection,
       });
 
       // 채우기: 전국 뷰에서는 시도색. 호버는 투명도만 살짝 — 두꺼운 외곽선은
@@ -313,7 +384,8 @@ export default function PriorityMap({ active }: { active: boolean }) {
           ],
         },
       });
-      // 시군구 경계: 드릴다운한 시도 안에서만 보입니다.
+      // 시군구 경계(흰 실선): 드릴다운한 시도 안에서만. 전국 뷰는 시도
+      // 경계(검정)만 남겨 시도 덩어리로 읽히게 합니다.
       map.addLayer({
         id: 'districts-line',
         type: 'line',
@@ -322,11 +394,18 @@ export default function PriorityMap({ active }: { active: boolean }) {
         filter: ['==', ['get', 'sidoCode'], '__none__'],
       });
       // 시도 경계: 항상 표시 — 비슷한 색의 인접 시도를 구분합니다.
+      // 폴리곤 외곽선이라 연속선이고, 해안선·섬 둘레도 함께 그려집니다.
       map.addLayer({
         id: 'sido-line',
         type: 'line',
         source: 'sido-boundary',
-        paint: { 'line-color': '#3f3e3b', 'line-width': 1.8, 'line-opacity': 0.95 },
+        layout: { 'line-join': 'round' },
+        paint: {
+          'line-color': '#3f3e3b',
+          // 전국 뷰에서 섬 둘레까지 1.8px 이면 남해안이 새까매집니다.
+          'line-width': ['interpolate', ['linear'], ['zoom'], 5.5, 1.0, 9, 1.8],
+          'line-opacity': 0.95,
+        },
       });
       // 선택 표시: 흰색 가는 선 (검고 두꺼운 강조는 과함).
       map.addLayer({
@@ -362,6 +441,65 @@ export default function PriorityMap({ active }: { active: boolean }) {
         paint: { 'line-color': '#ffffff', 'line-width': 1.0 },
         filter: ['==', ['get', 'sgg_code'], '__none__'],
       });
+      // 동 선택 표시: 목록이나 지도에서 고른 동을 채움+파란 외곽선으로 밝힙니다.
+      map.addLayer({
+        id: 'dong-selected-fill',
+        type: 'fill',
+        source: 'dongs',
+        paint: { 'fill-color': DONG_FILL, 'fill-opacity': 0.45 },
+        filter: ['==', ['get', 'adm_code'], '__none__'],
+      });
+      map.addLayer({
+        id: 'dong-selected-line',
+        type: 'line',
+        source: 'dongs',
+        paint: { 'line-color': '#0f458f', 'line-width': 2.4 },
+        filter: ['==', ['get', 'adm_code'], '__none__'],
+      });
+
+      // 지명 라벨 — 우리 데이터(개편 전 기준)로 직접 그립니다. 전국 뷰는 시도
+      // 이름, 드릴다운 뒤에는 그 시도의 시군구 이름. 배경 타일에 지명이 없어
+      // 이 레이어가 유일한 지명원입니다.
+      map.addSource('sido-labels', { type: 'geojson', data: enriched.sidoLabels });
+      map.addSource('sgg-labels', { type: 'geojson', data: enriched.sggLabels });
+      map.addLayer({
+        id: 'sgg-labels',
+        type: 'symbol',
+        source: 'sgg-labels',
+        filter: ['==', ['get', 'sidoCode'], '__none__'],
+        layout: {
+          'text-field': ['get', 'name'],
+          'text-size': 11.5,
+          'text-font': ['Noto Sans Regular'],
+          'text-padding': 4,
+        },
+        paint: {
+          'text-color': '#3b3e45',
+          'text-halo-color': 'rgba(255,255,255,0.9)',
+          'text-halo-width': 1.2,
+        },
+      });
+      map.addLayer({
+        id: 'sido-labels',
+        type: 'symbol',
+        source: 'sido-labels',
+        layout: {
+          'text-field': ['get', 'name'],
+          'text-size': 13,
+          'text-font': ['Noto Sans Bold'],
+          'text-padding': 2,
+          // 수도권처럼 앵커가 몰린 곳은 가운데 고정이면 서로 충돌해 통째로
+          // 숨습니다(경기도가 사라짐). 밀려날 자리를 줍니다.
+          'text-variable-anchor': ['center', 'top', 'bottom', 'left', 'right'],
+          'text-radial-offset': 0.8,
+          'text-justify': 'auto',
+        },
+        paint: {
+          'text-color': '#2f3238',
+          'text-halo-color': 'rgba(255,255,255,0.9)',
+          'text-halo-width': 1.6,
+        },
+      });
 
       map.on('mousemove', 'dongs-fill', (event) => {
         const feature = event.features?.[0];
@@ -389,6 +527,13 @@ export default function PriorityMap({ active }: { active: boolean }) {
         }
         setHoveredDong(null);
         setTooltip(null);
+      });
+      // 동 클릭 = 선택 토글. 목록 클릭과 같은 상태를 공유해 양쪽이 함께 켜집니다.
+      map.on('click', 'dongs-fill', (event) => {
+        const feature = event.features?.[0];
+        if (!feature) return;
+        const code = String(feature.properties.adm_code);
+        setSelectedDong((prev) => (prev === code ? null : code));
       });
 
       map.on('mousemove', 'districts-fill', (event) => {
@@ -441,7 +586,6 @@ export default function PriorityMap({ active }: { active: boolean }) {
       });
 
       mapReadyRef.current = true;
-      setMapReady(true);
       // load 전에 우측 패널로 드릴다운했을 수 있으므로 현재 뷰를 적용합니다.
       // null 을 박으면 UI 는 시도 뷰인데 지도만 전국으로 남습니다.
       applyLevel(map, viewSidoRef.current);
@@ -454,7 +598,6 @@ export default function PriorityMap({ active }: { active: boolean }) {
 
     return () => {
       mapReadyRef.current = false;
-      setMapReady(false);
       map.remove();
       mapRef.current = null;
       // remove() 된 지도가 전역 참조로 GC 를 못 받지 않게 정리합니다.
@@ -472,24 +615,59 @@ export default function PriorityMap({ active }: { active: boolean }) {
     (map.getSource('districts') as maplibregl.GeoJSONSource | undefined)?.setData(
       enriched.geojson,
     );
+    (map.getSource('sido-labels') as maplibregl.GeoJSONSource | undefined)?.setData(
+      enriched.sidoLabels,
+    );
+    (map.getSource('sgg-labels') as maplibregl.GeoJSONSource | undefined)?.setData(
+      enriched.sggLabels,
+    );
   }, [enriched]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !mapReadyRef.current || !sidoBoundary) return;
+    (map.getSource('sido-boundary') as maplibregl.GeoJSONSource | undefined)?.setData(
+      sidoBoundary as FeatureCollection,
+    );
+  }, [sidoBoundary]);
 
   // 탭 전환 시 컨테이너 크기가 0→실크기로 바뀌므로 리사이즈를 알립니다.
   useEffect(() => {
     if (active) mapRef.current?.resize();
   }, [active]);
 
-  // 레벨(전국/시도)이 바뀌면 색·경계·카메라를 갱신합니다.
-  const applyLevel = (map: maplibregl.Map, sido: string | null) => {
-    if (!mapReadyRef.current) return;
-    const data = enrichedRef.current;
-    if (sido) {
+  // 시군구 채움색. 시도 뷰에서 하나를 선택하면 나머지는 회색으로 눕혀
+  // 선택만 등급색을 유지합니다 — 색이 "지금 보는 것"만 가리키게.
+  const applyDistrictFill = (
+    map: maplibregl.Map,
+    sido: string | null,
+    selected: string | null,
+  ) => {
+    if (!sido) {
+      map.setPaintProperty('districts-fill', 'fill-color', ['get', 'sidoColor']);
+    } else if (selected) {
+      map.setPaintProperty('districts-fill', 'fill-color', [
+        'case',
+        ['==', ['get', 'code'], selected],
+        ['get', 'gradeColor'],
+        INACTIVE_FILL,
+      ]);
+    } else {
       map.setPaintProperty('districts-fill', 'fill-color', [
         'case',
         ['==', ['get', 'sidoCode'], sido],
         ['get', 'gradeColor'],
         INACTIVE_FILL,
       ]);
+    }
+  };
+
+  // 레벨(전국/시도)이 바뀌면 색·경계·카메라를 갱신합니다.
+  const applyLevel = (map: maplibregl.Map, sido: string | null) => {
+    if (!mapReadyRef.current) return;
+    const data = enrichedRef.current;
+    applyDistrictFill(map, sido, sido ? selectedCodeRef.current : null);
+    if (sido) {
       map.setPaintProperty('districts-fill', 'fill-opacity', [
         'case',
         ['!=', ['get', 'sidoCode'], sido],
@@ -499,13 +677,16 @@ export default function PriorityMap({ active }: { active: boolean }) {
         0.75,
       ]);
       map.setFilter('districts-line', ['==', ['get', 'sidoCode'], sido]);
+      map.setLayoutProperty('sido-labels', 'visibility', 'none');
+      map.setFilter('sgg-labels', ['==', ['get', 'sidoCode'], sido]);
       const bounds = data?.sidoBounds.get(sido);
       if (bounds) map.fitBounds(bounds, { padding: 48, duration: 700 });
     } else {
-      map.setPaintProperty('districts-fill', 'fill-color', ['get', 'sidoColor']);
       // 전국 뷰 호버는 아래 별도 이펙트가 시도 단위로 처리합니다.
       map.setPaintProperty('districts-fill', 'fill-opacity', 0.72);
       map.setFilter('districts-line', ['==', ['get', 'sidoCode'], '__none__']);
+      map.setLayoutProperty('sido-labels', 'visibility', 'visible');
+      map.setFilter('sgg-labels', ['==', ['get', 'sidoCode'], '__none__']);
       if (data) map.fitBounds(data.koreaBounds, { padding: 24, duration: 700 });
     }
   };
@@ -523,46 +704,8 @@ export default function PriorityMap({ active }: { active: boolean }) {
     ]);
   }, [hovered, viewSido]);
 
-  // 순위 배지: 시도 뷰에서 시도 내 상위 3곳만.
-  // 전국 뷰 배지는 뺐습니다 — 상위 5곳이 전부 수도권이라 서로 겹쳐서
-  // 정보가 아니라 소음이 됐고, 같은 사실("수도권 집중")은 색만으로도 읽힙니다.
-  useEffect(() => {
-    const map = mapRef.current;
-    markersRef.current.forEach((marker) => marker.remove());
-    markersRef.current = [];
-    if (!map || !mapReadyRef.current || !enriched || !list || dongSgg || !viewSido)
-      return;
-
-    const targets = [...list.districts]
-      .sort((a, b) => a.rank - b.rank)
-      .filter((row) => row.sido_code === viewSido)
-      .slice(0, 3);
-
-    targets.forEach((row, index) => {
-      const bounds = enriched.districtBounds.get(row.sgg_code);
-      if (!bounds) return;
-      const element = document.createElement('button');
-      element.textContent = String(row.sido_rank ?? index + 1);
-      element.title = `${row.full_name} — 전국 ${row.rank}위`;
-      // title 은 접근 가능한 이름이 아닙니다. 이것이 없으면 버튼 이름이 "1"뿐입니다.
-      element.setAttribute('aria-label', `${row.full_name} — 전국 ${row.rank}위, 상세 보기`);
-      element.style.cssText =
-        'width:24px;height:24px;border-radius:9999px;background:#0d366b;color:#fff;' +
-        'font-size:11px;font-weight:700;display:flex;align-items:center;justify-content:center;' +
-        'border:2px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,0.35);cursor:pointer;padding:0;';
-      element.addEventListener('click', (event) => {
-        event.stopPropagation();
-        setSelectedCode(row.sgg_code);
-      });
-      const marker = new maplibregl.Marker({ element })
-        .setLngLat([
-          (bounds[0][0] + bounds[1][0]) / 2,
-          (bounds[0][1] + bounds[1][1]) / 2,
-        ])
-        .addTo(map);
-      markersRef.current.push(marker);
-    });
-  }, [enriched, list, viewSido, dongSgg, mapReady]);
+  // 시도 뷰 순위 배지(1·2·3)는 뺐습니다 — 시군구 이름 라벨과 겹쳐 소음이었고,
+  // 순위는 우측 목록과 등급색으로 이미 읽힙니다.
 
   useEffect(() => {
     viewSidoRef.current = viewSido;
@@ -572,6 +715,7 @@ export default function PriorityMap({ active }: { active: boolean }) {
   }, [viewSido]);
 
   useEffect(() => {
+    selectedCodeRef.current = selectedCode;
     const map = mapRef.current;
     if (!map || !mapReadyRef.current) return;
     map.setFilter('selected-line', [
@@ -579,11 +723,18 @@ export default function PriorityMap({ active }: { active: boolean }) {
       ['get', 'code'],
       selectedCode ?? '__none__',
     ]);
+    // 선택하면 나머지 시군구는 회색으로. 해제하면 시도 등급색 복원.
+    if (viewSidoRef.current) {
+      applyDistrictFill(map, viewSidoRef.current, selectedCode);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedCode]);
 
   // 동 뷰 진입/이탈: 동 레이어 필터와 카메라, 시군구 채움 투명도.
   useEffect(() => {
     dongSggRef.current = dongSgg;
+    // 진입·이탈 모두 직전 동 선택은 무효입니다.
+    setSelectedDong(null);
     const map = mapRef.current;
     if (!map || !mapReadyRef.current) return;
 
@@ -601,6 +752,13 @@ export default function PriorityMap({ active }: { active: boolean }) {
         0.35,
         0.15,
       ]);
+      // 들어와 있는 시군구의 이름표는 치웁니다 — 동 폴리곤 한가운데 얹혀서
+      // 동 이름(배경지도)과 겹칩니다. 이웃 시군구 이름은 방위 참고로 남깁니다.
+      map.setFilter('sgg-labels', [
+        'all',
+        ['==', ['get', 'sidoCode'], viewSidoRef.current ?? '__none__'],
+        ['!=', ['get', 'code'], dongSgg],
+      ]);
       const bounds = enrichedRef.current?.districtBounds.get(dongSgg);
       if (bounds) map.fitBounds(bounds, { padding: 56, duration: 700 });
     } else if (viewSidoRef.current) {
@@ -608,6 +766,15 @@ export default function PriorityMap({ active }: { active: boolean }) {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [dongSgg]);
+
+  // 동 선택 하이라이트 — 목록 클릭과 지도 클릭이 같은 상태를 씁니다.
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !mapReadyRef.current) return;
+    const target = selectedDong ?? '__none__';
+    map.setFilter('dong-selected-fill', ['==', ['get', 'adm_code'], target]);
+    map.setFilter('dong-selected-line', ['==', ['get', 'adm_code'], target]);
+  }, [selectedDong]);
 
   const rankedDistricts = useMemo(() => {
     const rows = list?.districts ?? [];
@@ -655,11 +822,41 @@ export default function PriorityMap({ active }: { active: boolean }) {
     setTooltip(null);
   };
 
-  // 동 목록에서 클릭하면 그 동으로 살짝 다가갑니다 (선택 개념은 없음 — 점수 미산정).
+  // 동 목록에서 클릭: 그 동을 선택(하이라이트)하고 경계에 맞춰 다가갑니다.
+  // 좌표는 이미 받아 둔 동 경계 GeoJSON 에서 꺼냅니다 — 별도 중심점 데이터가
+  // 필요 없고, 중심점과 달리 길쭉한 동도 화면에 온전히 들어옵니다.
   const focusDong = (dong: AdminDong) => {
+    setSelectedDong((prev) => (prev === dong.adm_code ? null : dong.adm_code));
     const map = mapRef.current;
-    if (!map || dong.center_lat == null || dong.center_lng == null) return;
-    map.easeTo({ center: [dong.center_lng, dong.center_lat], zoom: 12.6, duration: 600 });
+    if (!map || !dongSgg) return;
+    const feature = dongCacheRef.current
+      .get(dongSgg)
+      ?.find((item) => item.properties.adm_code === dong.adm_code);
+    if (!feature) return;
+    const rings: number[][][] =
+      feature.geometry.type === 'Polygon'
+        ? (feature.geometry.coordinates as number[][][])
+        : (feature.geometry.coordinates as number[][][][]).flat();
+    let minLon = Infinity;
+    let minLat = Infinity;
+    let maxLon = -Infinity;
+    let maxLat = -Infinity;
+    for (const ring of rings) {
+      for (const [lon, lat] of ring) {
+        if (lon < minLon) minLon = lon;
+        if (lat < minLat) minLat = lat;
+        if (lon > maxLon) maxLon = lon;
+        if (lat > maxLat) maxLat = lat;
+      }
+    }
+    if (minLon > maxLon) return;
+    map.fitBounds(
+      [
+        [minLon, minLat],
+        [maxLon, maxLat],
+      ],
+      { padding: 96, duration: 600, maxZoom: 13.5 },
+    );
   };
 
   const handleRecalculate = async () => {
@@ -838,7 +1035,9 @@ export default function PriorityMap({ active }: { active: boolean }) {
               {currentSido.sido_name}
             </button>
             {!dongSgg && (
-              <span className="text-xs text-[#737782]">
+              // -top-px: 폰트 메트릭 때문에 작은 글씨가 굵은 이름보다 낮게
+              // 렌더링됩니다. 스크린샷으로 맞춘 광학 보정입니다.
+              <span className="relative -top-px text-xs text-[#737782]">
                 시도 {currentSido.rank}위 · 시군구 {currentSido.district_count}개
               </span>
             )}
@@ -850,13 +1049,15 @@ export default function PriorityMap({ active }: { active: boolean }) {
             <span className="px-2 py-1 font-bold text-[#1a1b20]">
               {dongDistrictName.split(' ').pop()}
             </span>
-            <span className="text-xs text-[#737782]">
-              읍면동 {dongInfo?.total ?? 0}개 · 점수 미산정 (운영자 판단)
+            {/* "점수 미산정"은 지도 좌하단 범례가 이미 말합니다 — 경로 줄에서
+                한 번 더 말하면 이름보다 주석이 길어져 경로가 읽히지 않습니다. */}
+            <span className="relative -top-px text-xs text-[#737782]">
+              읍면동 {dongInfo?.total ?? 0}개
             </span>
           </>
         )}
         {!viewSido && (
-          <span className="ml-1 text-xs text-[#898781]">
+          <span className="relative -top-px ml-1 text-xs text-[#898781]">
             시도를 클릭하면 시군구 단위로 들어갑니다
           </span>
         )}
@@ -905,7 +1106,6 @@ export default function PriorityMap({ active }: { active: boolean }) {
                         <> (하수관 원인 {hoveredDongData.sewer_cause_count})</>
                       )}
                     </p>
-                    <p className="text-[#898781]">점수 미산정 · 운영자 판단 단위</p>
                   </div>
                 </>
               ) : !viewSido && hoveredSido ? (
@@ -961,7 +1161,7 @@ export default function PriorityMap({ active }: { active: boolean }) {
                   style={{ backgroundColor: DONG_FILL, opacity: 0.45 }}
                 />
                 <span className="text-[11px] text-[#52514e]">
-                  읍면동 경계 — 점수 미산정, 침하 이력만 표시
+                  읍면동 경계 · 침하 이력 표시
                 </span>
               </div>
             ) : viewSido
@@ -990,6 +1190,15 @@ export default function PriorityMap({ active }: { active: boolean }) {
                     )}
                   </div>
                 ))}
+            {/* 행정구역을 의도적으로 고정했다는 표시. 원천 통계가 전부 개편 전
+                기준이라 경계만 최신으로 올리면 조인이 조용히 깨집니다.
+                긴 설명은 title 로 — 문구가 길면 범례 상자가 제주를 덮습니다. */}
+            <span
+              className="basis-full text-[10px] text-[#a5a3a0]"
+              title="하수도통계(2024)·주민등록인구 등 원천 통계가 모두 2026-07-01 행정구역 개편 전 기준이라 경계도 같은 기준으로 고정했습니다."
+            >
+              행정구역 2026-06-30 기준
+            </span>
           </div>
         </div>
 
@@ -999,6 +1208,7 @@ export default function PriorityMap({ active }: { active: boolean }) {
             <DongListPanel
               districtName={dongDistrictName}
               info={dongInfo}
+              selectedCode={selectedDong}
               onBack={backToSido}
               onFocus={focusDong}
             />
@@ -1010,6 +1220,9 @@ export default function PriorityMap({ active }: { active: boolean }) {
               dongTotal={dongInfo?.total ?? 0}
               onShowDongs={() => detail && setDongSgg(detail.sgg_code)}
               history={history}
+              triggeredRank={
+                detail ? triggeredRankByCode.get(detail.sgg_code) : undefined
+              }
             />
           ) : viewSido ? (
             <DistrictListPanel

@@ -171,6 +171,39 @@ async def main():
         check("coverage 콘크리트 229", body["meta"]["coverage"]["concrete_ratio"] == 229,
               str(body["meta"]["coverage"]["concrete_ratio"]))
 
+        # 강수 트리거: 목록에도 실려야 화면이 "비까지 보면 몇 위"를 계산할 수
+        # 있습니다. 불변식은 두 개 — 항상 원점수 이상이고, 배율 상한(1.2)을
+        # 넘지 않습니다. 값을 박지 않으므로 강수가 갱신돼도 안 깨집니다.
+        rows = body["districts"]
+        triggered = [row for row in rows if row.get("triggered_score") is not None]
+        check("목록에 triggered_score 실림", len(triggered) == len(rows),
+              f"{len(triggered)}/{len(rows)}")
+        check(
+            "강수 반영 점수는 원점수 이상 (배율 ≥ 1.0)",
+            all(row["triggered_score"] >= row["score"] - 1e-9 for row in triggered),
+        )
+        span = body["meta"]["rain_trigger"]["span"]
+        check(
+            f"강수 배율 상한 준수 (≤ 1 + {span})",
+            all(
+                row["triggered_score"] <= row["score"] * (1 + span) + 1e-9
+                for row in triggered
+            ),
+        )
+        check(
+            "강수는 순위·등급에 반영되지 않음 (meta 선언)",
+            body["meta"]["rain_trigger"]["applies_to_score"] is False,
+            str(body["meta"]["rain_trigger"]),
+        )
+        # 순위는 강수 없는 score 기준이어야 합니다 — triggered_score 로
+        # 정렬한 순서와 rank 가 같으면 강수가 순위에 새어든 것입니다.
+        by_triggered = sorted(triggered, key=lambda row: -row["triggered_score"])
+        check(
+            "rank 는 강수 반영 순서와 다름 (강수가 순위에 새지 않음)",
+            [row["sgg_code"] for row in by_triggered]
+            != [row["sgg_code"] for row in sorted(rows, key=lambda r: r["rank"])],
+        )
+
         r = await client.get("/api/priority/districts", params={"sido": "29"})
         check("시도 필터 광주 5개", r.json()["total"] == 5, str(r.json()["total"]))
 
@@ -218,6 +251,28 @@ async def main():
                              headers={"If-None-Match": etag})
         check("재요청 304", r.status_code == 304, str(r.status_code))
 
+        print("\n[GET /sido/geojson]")
+        r = await client.get("/api/priority/sido/geojson")
+        check("200", r.status_code == 200, str(r.status_code))
+        sido_geo = r.json()
+        # 개수를 박지 않습니다 — 폴리곤이 있고 전부 시도 코드(2자리)인지만.
+        check("피처 존재", len(sido_geo.get("features", [])) > 0)
+        check(
+            "시도 코드 2자리",
+            all(len(f["properties"]["code"]) == 2 for f in sido_geo["features"]),
+        )
+        check(
+            "폴리곤 지오메트리",
+            all(
+                f["geometry"]["type"] in ("Polygon", "MultiPolygon")
+                for f in sido_geo["features"]
+            ),
+        )
+        sido_etag = r.headers.get("etag", "")
+        r = await client.get("/api/priority/sido/geojson",
+                             headers={"If-None-Match": sido_etag})
+        check("재요청 304", r.status_code == 304, str(r.status_code))
+
         print("\n[GET /dongs/geojson]")
         r = await client.get("/api/priority/dongs/geojson", params={"sgg": "29155"})
         check("200", r.status_code == 200, str(r.status_code))
@@ -246,7 +301,11 @@ async def main():
         check("200", r.status_code == 200, r.text[:200])
         body = r.json()
         check("광주 서구 읍면동 목록", body["total"] > 0, str(body["total"]))
-        check("Level 2 는 점수화 안 함", body["scored"] is False)
+        # 점수 필드가 애초에 없어야 합니다 — Level 2 는 점수화하지 않습니다.
+        check(
+            "동 응답에 점수 필드 없음",
+            all("score" not in dong and "grade" not in dong for dong in body["dongs"]),
+        )
 
         print("\n[GET /history]")
         r = await client.get("/api/priority/history", params={"district": "29140"})
@@ -414,6 +473,20 @@ async def main():
             check(
                 "하수 원인 ≤ 전체 (동마다)",
                 all(row["sewer_cause_count"] <= row["subsidence_count"] for row in rows),
+            )
+            # 동을 특정하지 못한 건을 응답이 스스로 밝혀야 화면의 "이력 없음"이
+            # 단정이 되지 않습니다.
+            unlocated = await database.subsidence_records.count_documents(
+                {"sgg_code": sample["sgg_code"], "adm_code": None}
+            )
+            check(
+                "동 미확인 건수 보고 (매칭 + 미확인 = 전체)",
+                r.json()["unlocated_count"] == unlocated
+                and shown + unlocated
+                == await database.subsidence_records.count_documents(
+                    {"sgg_code": sample["sgg_code"]}
+                ),
+                f"응답 {r.json().get('unlocated_count')} vs 컬렉션 {unlocated}",
             )
 
         print("\n[geojson 나머지 분기]")

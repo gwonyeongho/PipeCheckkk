@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parent.parent
 SUITES: list[tuple[str, str, list[str]]] = [
     ("scoring.grading", "scoring.grading", []),
     ("collectors.subsidence", "collectors.subsidence", []),
+    ("collectors.geocode", "collectors.geocode", []),
     ("collectors.rainfall", "collectors.rainfall", []),
     ("collectors.population", "collectors.population", []),
     ("collectors.manhole", "collectors.manhole", []),
@@ -57,7 +58,14 @@ def run(module: str, extra: list[str]) -> tuple[int, int, str]:
         text=True,
     )
     out = result.stdout + result.stderr
-    return len(OK.findall(out)), len(FAIL.findall(out)), out
+    failed = len(FAIL.findall(out))
+    # 출력의 OK/FAIL 개수만 세면 **중간에 예외로 죽은 모듈**이 통과로 집계됩니다
+    # (앞부분 OK 몇 개 + FAIL 0개). 실제로 그렇게 가려진 적이 있어 종료 코드를
+    # 함께 봅니다 — 죽었으면 FAIL 이 없어도 실패입니다.
+    if result.returncode != 0 and failed == 0:
+        failed = 1
+        out += f"\n[verify] 종료 코드 {result.returncode} — 검증이 끝까지 돌지 못했습니다."
+    return len(OK.findall(out)), failed, out
 
 
 def main() -> None:

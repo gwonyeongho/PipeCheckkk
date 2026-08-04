@@ -28,6 +28,11 @@ class ScoreSummary(BaseModel):
     sido_count: int | None = None
     pipe_total_length_km: float | None = None
 
+    # 최근 강수를 반영한 점수 (score × 최대 1.2). 순위·등급은 이 값을 쓰지
+    # 않습니다 — 강수는 시점 의존이라 계획을 흔들면 안 되기 때문입니다.
+    # 화면은 "이번 달만 보면 몇 위"를 참고로 보여주는 데만 씁니다.
+    triggered_score: float | None = None
+
 
 class ScoreDetail(ScoreSummary):
     # 산정 근거까지. 기획서 Ⅹ의 '근거(입력 특성) 확인 가능'이 이 응답입니다.
@@ -59,6 +64,14 @@ class ImpactSpec(BaseModel):
     span: float
 
 
+class RainTriggerSpec(BaseModel):
+    # 강수 트리거 계약. applies_to_score=False 가 "순위·등급에는 안 들어간다"는
+    # 선언이고, 화면이 그 문구를 근거로 참고값임을 표시합니다.
+    span: float
+    applies_to_score: bool
+    field: str
+
+
 class MetaResponse(BaseModel):
     model_version: str
     generated_at: str
@@ -68,6 +81,7 @@ class MetaResponse(BaseModel):
     admin_basis: str
     occurrence_weights: dict[str, float]
     impact: ImpactSpec
+    rain_trigger: RainTriggerSpec
     display_names: dict[str, str]
     grades: dict[str, GradeBand]
     coverage: dict[str, int]
@@ -167,8 +181,6 @@ class AdminDongResponse(BaseModel):
     adm_code: str
     adm_name: str
     sgg_code: str
-    center_lat: float | None = None
-    center_lng: float | None = None
 
     # Level 2 는 점수화하지 않습니다. 읍면동 단위로 확보되는 데이터가 침하 이력
     # 하나뿐이라 운영자 판단 대상입니다.
@@ -179,7 +191,10 @@ class AdminDongResponse(BaseModel):
 class DongListResponse(BaseModel):
     sgg_code: str
     full_name: str
-    scored: bool = False
-    note: str
     total: int
+
+    # 이 시군구의 침하 중 **동을 특정하지 못한** 건수. 화면이 이걸 말하지 않으면
+    # "이력 없음"이 거짓이 됩니다 — 없는 게 아니라 어느 동인지 모르는 것입니다.
+    unlocated_count: int = 0
+
     dongs: list[AdminDongResponse]
