@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import PriorityMap from './components/PriorityMap';
 import {
   Activity, ArrowDown, ArrowLeft, ArrowRight, ArrowUp,
@@ -412,11 +412,11 @@ function Header({ page, onMenu, operator }: { page: Page; onMenu: () => void; op
   );
 }
 
-function TopCards({ live, session, inspection }: { live: LiveData; session: CloudSession | null; inspection: InspectionSetupValues | null }) {
+function TopCards({ live, session, inspection, summary }: { live: LiveData; session: CloudSession | null; inspection: InspectionSetupValues | null; summary?: AiSummaryData }) {
   const missionState = textValue(live.missionState, session?.status)?.toUpperCase();
   const inspectionActive = Boolean(missionState && ['RUNNING', 'PAUSED', 'RETURNING', 'DRIVING'].includes(missionState));
   const startedAt = inspectionActive ? textValue(inspection?.configuredAt, session?.started_at) : undefined;
-  const details = [
+  const allDetails = [
     ['점검 구간', inspectionActive ? textValue(inspection?.sectionName, live.section, session?.area, session?.region, session?.district_id === undefined ? undefined : `검사 구역 ${session.district_id}`) : undefined],
     ['점검 방향', inspectionActive ? inspectionDirectionLabel(textValue(inspection?.direction, session?.direction, session?.inspection_direction)) : undefined],
     ['시작 지점', inspectionActive ? textValue(session?.start_point, session?.startPoint, session?.manhole) : undefined],
@@ -424,6 +424,11 @@ function TopCards({ live, session, inspection }: { live: LiveData; session: Clou
     ['점검 시작', inspectionDateTimeLabel(startedAt)],
     ['점검 진행률', !inspectionActive || live.inspectionProgress === undefined ? undefined : `${Math.round(live.inspectionProgress)}%`],
   ] as const;
+  // 대시보드(summary 를 받는 배치)는 점검 구간·실행 시간만 요약해 보여주고,
+  // 로봇 정보 자리에는 진행 상황 요약을 둡니다. 모니터링은 전체를 유지합니다.
+  const details = summary
+    ? allDetails.filter(([label]) => label === '점검 구간' || label === '실행 시간')
+    : allDetails;
   return (
     <section className="top-cards">
       <article className="card info-card inspection-info-card">
@@ -432,22 +437,32 @@ function TopCards({ live, session, inspection }: { live: LiveData; session: Clou
           {details.map(([label, value]) => <div key={label}><span>{label}</span><strong>{value ?? '정보 없음'}</strong></div>)}
         </div>
       </article>
-      <article className="card info-card robot-card">
-        <div className="card-heading"><div><h3>로봇 정보</h3></div><span className="online-chip"><StatusDot online={Boolean(live.robotStatus || live.missionState)} /> {live.robotStatus || live.missionState ? '서버 연결' : '연결 대기'}</span></div>
-        <div className="robot-info-grid"><div><span>로봇 상태</span><strong className="green-text">{missionStateLabel(live.robotStatus ?? live.missionState)}</strong></div><div><span>검사 모드</span><strong>{inspectionModeLabel(live.inspectionMode)}</strong></div><div><span>통신 상태</span><strong>{live.latency === undefined ? '서버 데이터' : `${Math.round(live.latency)} ms`}</strong></div><div><span>CPU 사용률</span><strong>{live.cpu === undefined ? '--' : `${Math.round(live.cpu)}%`}</strong></div><div><span>속도</span><strong>{formatNumber(live.speed, 2)} <small>m/s</small></strong></div><div><span>기울기</span><strong>{formatNumber(live.tilt)} <small>%</small></strong></div></div>
-      </article>
+      {summary ? <DetectionSummary summary={summary} /> : (
+        <article className="card info-card robot-card">
+          <div className="card-heading"><div><h3>로봇 정보</h3></div><span className="online-chip"><StatusDot online={Boolean(live.robotStatus || live.missionState)} /> {live.robotStatus || live.missionState ? '서버 연결' : '연결 대기'}</span></div>
+          <div className="robot-info-grid"><div><span>로봇 상태</span><strong className="green-text">{missionStateLabel(live.robotStatus ?? live.missionState)}</strong></div><div><span>검사 모드</span><strong>{inspectionModeLabel(live.inspectionMode)}</strong></div><div><span>통신 상태</span><strong>{live.latency === undefined ? '서버 데이터' : `${Math.round(live.latency)} ms`}</strong></div><div><span>CPU 사용률</span><strong>{live.cpu === undefined ? '--' : `${Math.round(live.cpu)}%`}</strong></div><div><span>속도</span><strong>{formatNumber(live.speed, 2)} <small>m/s</small></strong></div><div><span>기울기</span><strong>{formatNumber(live.tilt)} <small>%</small></strong></div></div>
+        </article>
+      )}
     </section>
   );
 }
 
-function CameraFeed({ live }: { selectedDefect?: Defect | null; monitoring?: boolean; live: LiveData }) {
+function CameraFeed({ live, onOpenMonitoring, onEmergency }: { selectedDefect?: Defect | null; monitoring?: boolean; live: LiveData; onOpenMonitoring?: () => void; onEmergency?: () => void }) {
   const [streamFailed, setStreamFailed] = useState(false);
   const missionState = live.missionState?.toUpperCase();
   const inspectionActive = missionState !== undefined && ['RUNNING', 'PAUSED', 'RETURNING', 'DRIVING'].includes(missionState);
   const streamUrl = import.meta.env.VITE_YOLO_STREAM_URL || `${String(import.meta.env.VITE_AGENT_API_URL || 'http://127.0.0.1:8000').replace(/\/$/, '')}/api/vision/yolo-stream.mjpg`;
   return (
     <article className="card camera-card">
-      <div className="section-header"><div><h2>관로 검사 카메라</h2></div></div>
+      <div className="section-header">
+        <div><h2>관로 검사 카메라</h2></div>
+        {onOpenMonitoring && <button className="outline-button" onClick={onOpenMonitoring}>모니터링 <span>→</span></button>}
+        {onEmergency && (
+          <button className="control-btn emergency" style={{ minHeight: 38, padding: '6px 14px' }} onClick={onEmergency}>
+            <CircleStop size={17} /><span>긴급 정지</span>
+          </button>
+        )}
+      </div>
       <div className="camera-viewport">
         {inspectionActive && !streamFailed && <img src={streamUrl} alt="AI 관로 검사 카메라 영상" onError={() => setStreamFailed(true)} />}
       </div>
@@ -552,8 +567,8 @@ function ControlPanel({ state, inspectionRound, onAction, onStartRequest }: { st
     <article className="card control-panel">
       <div className="section-header exploration-round"><strong>{inspectionRound ? `${inspectionRound}차시 탐사` : '탐사 대기'}</strong></div>
       <div className="control-grid">
-        <button className={`control-btn ${paused ? 'resume' : 'start'}`} disabled={running} onClick={() => paused ? onAction('running') : onStartRequest()}><Play size={20} fill="currentColor" /><span>{paused ? '검사 재개' : '검사 시작'}</span></button>
-        <button className="control-btn emergency" onClick={() => onAction('emergency')}><CircleStop size={20} /><span>긴급 정지</span></button>
+        {/* 긴급 정지는 모니터링 페이지(카메라 헤더)로 옮겼습니다 — 로봇을 보면서 눌러야 하는 버튼입니다. */}
+        <button className={`control-btn ${paused ? 'resume' : 'start'}`} style={{ gridColumn: 'span 2' }} disabled={running} onClick={() => paused ? onAction('running') : onStartRequest()}><Play size={20} fill="currentColor" /><span>{paused ? '검사 재개' : '검사 시작'}</span></button>
         <button className="control-btn return" onClick={() => onAction('returning')}><RotateCcw size={20} /><span>로봇 복귀</span></button>
       </div>
       <div className="direction-control" aria-label="로봇 방향 제어">
@@ -606,7 +621,7 @@ function DefectStatistics({ defects }: { defects: Defect[] }) {
 }
 
 function DashboardPage({ defects, robotState, inspectionRound, onRobotAction, onStartRequest, setPage, live, aiSummary, session, inspection }: { defects: Defect[]; robotState: RobotState; inspectionRound?: number; onRobotAction: (state: RobotState) => void; onStartRequest: () => void; setPage: (page: Page) => void; live: LiveData; aiSummary: AiSummaryData; session: CloudSession | null; inspection: InspectionSetupValues | null }) {
-  return <><TopCards live={live} session={session} inspection={inspection} /><section className="dashboard-grid"><div className="left-column"><CameraFeed live={live} /><DetectionSummary summary={aiSummary} /></div><div className="right-column"><ControlPanel state={robotState} inspectionRound={inspectionRound} onAction={onRobotAction} onStartRequest={onStartRequest} /><DefectStatistics defects={defects} /></div></section><button className="floating-monitor" onClick={() => setPage('monitoring')}><Activity size={17} /> 상세 모니터링 열기</button></>;
+  return <><TopCards live={live} session={session} inspection={inspection} summary={aiSummary} /><section className="dashboard-grid"><div className="left-column"><CameraFeed live={live} onOpenMonitoring={() => setPage('monitoring')} /></div><div className="right-column"><ControlPanel state={robotState} inspectionRound={inspectionRound} onAction={onRobotAction} onStartRequest={onStartRequest} /><DefectStatistics defects={defects} /></div></section><button className="floating-monitor" onClick={() => setPage('monitoring')}><Activity size={17} /> 상세 모니터링 열기</button></>;
 }
 
 function RobotLog({ events, active }: { events: RobotEvent[]; active: boolean }) {
@@ -702,12 +717,12 @@ function ReportDefectList({ defects, report, events, onDefectUpdate }: { defects
   );
 }
 
-function MonitoringPage({ defects, live, events, session, inspection, robotState }: { defects: Defect[]; live: LiveData; events: RobotEvent[]; session: CloudSession | null; inspection: InspectionSetupValues | null; robotState: RobotState }) {
+function MonitoringPage({ defects, live, events, session, inspection, robotState, onRobotAction }: { defects: Defect[]; live: LiveData; events: RobotEvent[]; session: CloudSession | null; inspection: InspectionSetupValues | null; robotState: RobotState; onRobotAction: (state: RobotState) => void }) {
   const inspectionActive = robotState === 'running' || robotState === 'paused' || robotState === 'returning';
   const visibleDefects = inspectionActive ? defects : [];
   const visibleEvents = inspectionActive ? events : [];
   const [selected, setSelected] = useState<Defect | null>(null);
-  return <><TopCards live={live} session={session} inspection={inspection} /><section className="monitoring-grid"><div className="monitoring-left"><CameraFeed selectedDefect={selected} monitoring live={live} /><RobotLog events={visibleEvents} active={inspectionActive} /></div><div className="monitoring-right"><DefectTable defects={visibleDefects} selected={selected} setSelected={setSelected} /></div></section></>;
+  return <><TopCards live={live} session={session} inspection={inspection} /><section className="monitoring-grid"><div className="monitoring-left"><CameraFeed selectedDefect={selected} monitoring live={live} onEmergency={() => onRobotAction('emergency')} /><RobotLog events={visibleEvents} active={inspectionActive} /></div><div className="monitoring-right"><DefectTable defects={visibleDefects} selected={selected} setSelected={setSelected} /></div></section></>;
 }
 
 function ReportPage({ session, report: initialReport, reports }: { session: CloudSession | null; report: CloudReport | null; reports: CloudReport[] }) {
@@ -833,6 +848,10 @@ export default function App() {
     tone: 'idle',
   });
   const [notice, setNotice] = useState<string | null>(null);
+  // 백엔드(cloud_api)에 닿지 못하는 상태. 배너로 표시합니다.
+  const [backendDown, setBackendDown] = useState(false);
+  // Agent 연속 실패 횟수. 폴링 간격을 늘리는 데 씁니다.
+  const agentFailuresRef = useRef(0);
 
   const live = useMemo(() => {
     const merged: LiveData = { ...serverLive };
@@ -853,7 +872,13 @@ export default function App() {
         fetch(`${API_BASE_URL}/operators`, { cache: 'no-store' }),
         fetch(`${API_BASE_URL}/reports`, { cache: 'no-store' }),
       ]);
-      if (!sessionResponse.ok) return;
+      if (!sessionResponse.ok) {
+        // 비 2xx(대개 500)도 백엔드 문제입니다. 조용히 돌아가면 배너 표시·해제
+        // 경로를 통째로 건너뛰어, 가장 흔한 장애에서 배너가 안 뜹니다.
+        console.error('[backend] 세션 조회 실패:', sessionResponse.status);
+        setBackendDown(true);
+        return;
+      }
       const sessions = asArray(await sessionResponse.json());
       setSessionCount(sessions.length);
       const robots = robotResponse.ok ? asArray(await robotResponse.json()) as unknown as CloudRobot[] : [];
@@ -917,9 +942,14 @@ export default function App() {
           level: 'info',
         };
       }));
-    } catch {
-      // 서버 연결 실패 시 임의 데이터를 생성하지 않는다.
+    } catch (error) {
+      // 예전에는 조용히 삼켰습니다. 그러면 "데이터가 없는 것"과 "서버가 죽은 것"을
+      // 구분할 수 없어, 빈 목록만 보고 원인을 짐작해야 했습니다.
+      console.error('[backend] 세션·보고서 조회 실패:', error);
+      setBackendDown(true);
+      return;
     }
+    setBackendDown(false);
   }, []);
 
   const loadAgentData = useCallback(async () => {
@@ -994,8 +1024,15 @@ export default function App() {
       } else {
         setAgentEvents([]);
       }
-    } catch {
-      // Connection loss is represented by unavailable fields.
+      agentFailuresRef.current = 0;
+    } catch (error) {
+      // 연결이 끊기면 필드가 비는 것으로 표현되지만, 실패를 세어 폴링 간격을
+      // 늘립니다. 2초 고정이면 Agent 가 없을 때 콘솔이 거부 로그로 가득 차고
+      // 진짜 에러가 묻힙니다.
+      agentFailuresRef.current += 1;
+      if (agentFailuresRef.current === 1) {
+        console.warn('[agent] 연결 실패 — 폴링 간격을 늘립니다.', error);
+      }
     }
   }, [session?.area, session?.region, session?.district_id]);
 
@@ -1003,9 +1040,28 @@ export default function App() {
     void loadCloudData();
   }, [loadCloudData]);
 
+  // 배너가 뜬 뒤의 복구 경로. 최초 로드는 1회뿐이라, 이 재시도가 없으면
+  // 백엔드가 살아나도 배너가 영영 남습니다. 정상일 때는 아무것도 안 합니다.
+  useEffect(() => {
+    if (!backendDown) return;
+    const interval = window.setInterval(() => void loadCloudData(), 30_000);
+    return () => window.clearInterval(interval);
+  }, [backendDown, loadCloudData]);
+
   useEffect(() => {
     void loadAgentData();
-    const interval = window.setInterval(() => void loadAgentData(), 2000);
+    // 2초마다 깨어나되, 연속 실패가 쌓이면 그만큼 건너뜁니다
+    // (2s → 4 → 8 → 16 → 최대 32s). 성공하면 카운터가 0 이 되어 즉시 2초로 복귀합니다.
+    let skip = 0;
+    const interval = window.setInterval(() => {
+      if (skip > 0) {
+        skip -= 1;
+        return;
+      }
+      void loadAgentData();
+      const failures = agentFailuresRef.current;
+      skip = failures === 0 ? 0 : Math.min(2 ** failures, 16) - 1;
+    }, 2000);
     let socket: WebSocket | undefined;
     try {
       socket = new WebSocket(AGENT_WS_URL);
@@ -1073,12 +1129,12 @@ export default function App() {
   useEffect(() => { if (!notice) return; const timer = window.setTimeout(() => setNotice(null), 2800); return () => window.clearTimeout(timer); }, [notice]);
   const inspectionRound = configuredInspection ? sessionCount + 1 : session ? Math.max(sessionCount, 1) : undefined;
   const pageContent = useMemo(() => {
-    if (page === 'monitoring') return <MonitoringPage defects={defects} live={live} events={events} session={session} inspection={configuredInspection} robotState={robotState} />;
+    if (page === 'monitoring') return <MonitoringPage defects={defects} live={live} events={events} session={session} inspection={configuredInspection} robotState={robotState} onRobotAction={handleRobotAction} />;
     if (page === 'report') return <ReportPage session={session} report={report} reports={reports} />;
     if (page === 'priority') return <PriorityMap active />;
     return <DashboardPage defects={defects} robotState={robotState} inspectionRound={inspectionRound} onRobotAction={handleRobotAction} onStartRequest={openInspectionSetup} setPage={setPage} live={live} aiSummary={aiSummary} session={session} inspection={configuredInspection} />;
   }, [page, defects, robotState, inspectionRound, live, events, session, report, reports, aiSummary, configuredInspection, handleRobotAction, openInspectionSetup]);
   const selectedRobot = availableRobots.find((item) => String(item.id) === configuredInspection?.robotId) ?? robot;
   const selectedOperator = availableOperators.find((item) => String(item.id) === configuredInspection?.operatorId) ?? operator;
-  return <div className="app-shell"><Sidebar page={page} setPage={setPage} open={sidebarOpen} setOpen={setSidebarOpen} live={live} robotName={selectedRobot?.name} /><div className="app-main"><Header page={page} onMenu={() => setSidebarOpen(true)} operator={selectedOperator} /><main className={`page-content ${page === 'priority' ? 'priority-page-content' : ''}`}>{pageContent}</main></div>{inspectionSetupOpen && <InspectionSetupModal values={inspectionSetup} robots={availableRobots} operators={availableOperators} onChange={updateInspectionSetup} onClose={() => setInspectionSetupOpen(false)} onSubmit={submitInspectionSetup} />}{notice && <div className={`toast ${robotState === 'emergency' ? 'danger' : ''}`}><ShieldCheck size={18} />{notice}</div>}</div>;
+  return <div className="app-shell"><Sidebar page={page} setPage={setPage} open={sidebarOpen} setOpen={setSidebarOpen} live={live} robotName={selectedRobot?.name} /><div className="app-main"><Header page={page} onMenu={() => setSidebarOpen(true)} operator={selectedOperator} /><main className={`page-content ${page === 'priority' ? 'priority-page-content' : ''}`}>{pageContent}</main></div>{inspectionSetupOpen && <InspectionSetupModal values={inspectionSetup} robots={availableRobots} operators={availableOperators} onChange={updateInspectionSetup} onClose={() => setInspectionSetupOpen(false)} onSubmit={submitInspectionSetup} />}{backendDown && <div className="toast danger"><ShieldCheck size={18} />백엔드에 연결하지 못했습니다 — cloud_api 와 MongoDB 를 확인하세요</div>}{notice && <div className={`toast ${robotState === 'emergency' ? 'danger' : ''}`}><ShieldCheck size={18} />{notice}</div>}</div>;
 }

@@ -40,6 +40,9 @@ class PriorityModel:
     exposure_name: str | None
     derived_weights: dict[str, float]
     signed_effects: dict[str, float]
+    # 결측 대체에 쓴 학습 시점 중앙값. 채점 때 재사용해야 학습/채점이 같은
+    # 전처리를 탑니다 — 채점 대상에서 다시 계산하면 train/serve 가 어긋납니다.
+    fill_values: list[float] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
 
     def summary(self) -> str:
@@ -66,31 +69,42 @@ class PriorityModel:
 def _feature_matrix(
     districts: list[dict],
     feature_names: list[str],
-) -> tuple[list[Vector], list[str]]:
+    fill_values: list[float] | None = None,
+) -> tuple[list[Vector], list[str], list[float]]:
+    """지표 행렬과 결측 대체 기록, 사용한 채움값을 돌려줍니다.
+
+    fill_values 를 주면 (채점 경로) 그 값으로 채우고, 없으면 (학습 경로)
+    이 데이터의 중앙값을 계산해 씁니다.
+    """
     columns: list[Vector] = []
     notes: list[str] = []
+    fills: list[float] = []
 
-    for name in feature_names:
+    for index, name in enumerate(feature_names):
         raw = [district.get(name) for district in districts]
-        observed = sorted(value for value in raw if value is not None)
 
-        if not observed:
-            raise ValueError(f"지표 {name!r}에 관측값이 없습니다.")
+        if fill_values is not None:
+            median = fill_values[index]
+        else:
+            observed = sorted(value for value in raw if value is not None)
+            if not observed:
+                raise ValueError(f"지표 {name!r}에 관측값이 없습니다.")
 
-        middle = len(observed) // 2
-        median = (
-            observed[middle]
-            if len(observed) % 2 == 1
-            else (observed[middle - 1] + observed[middle]) / 2.0
-        )
+            middle = len(observed) // 2
+            median = (
+                observed[middle]
+                if len(observed) % 2 == 1
+                else (observed[middle - 1] + observed[middle]) / 2.0
+            )
 
         missing = sum(1 for value in raw if value is None)
         if missing:
             notes.append(f"{name}: 결측 {missing}개를 중앙값 {median:.4g}로 대체")
 
+        fills.append(median)
         columns.append([median if value is None else float(value) for value in raw])
 
-    return columns, notes
+    return columns, notes, fills
 
 
 def fit_priority_model(
@@ -105,7 +119,7 @@ def fit_priority_model(
 
     warnings: list[str] = []
 
-    columns, notes = _feature_matrix(districts, feature_names)
+    columns, notes, fills = _feature_matrix(districts, feature_names)
     warnings.extend(notes)
 
     # 다중공선성 점검. 상관이 높으면 계수가 개별 식별되지 않고 모형이 효과를
@@ -229,6 +243,7 @@ def fit_priority_model(
         exposure_name=exposure_key,
         derived_weights=derived,
         signed_effects=signed_effects,
+        fill_values=fills,
         warnings=warnings,
     )
 
@@ -262,7 +277,9 @@ def score_with_model(
     model: PriorityModel,
     districts: list[dict],
 ) -> list[ModelScore]:
-    columns, _ = _feature_matrix(districts, model.feature_names)
+    columns, _, _ = _feature_matrix(
+        districts, model.feature_names, model.fill_values or None
+    )
 
     rows = len(districts)
     scaled = [
@@ -517,6 +534,25 @@ def _self_test() -> int:
         "",
     )
     check(f"향상도 {result.lift:.2f} > 1.5", result.lift > 1.5, "")
+
+    # 결측 대체가 학습 시점 중앙값을 쓰는지. 예전에는 채점 대상에서 중앙값을
+    # 다시 계산해, 같은 구역이라도 함께 채점되는 집단에 따라 점수가 달라졌습니다.
+    lone = dict(holdout[0])
+    lone[features[0]] = None
+    padded = dict(lone, **{features[0]: model.fill_values[0]})
+
+    def score_of(rows: list[dict], code: str) -> float:
+        return next(
+            item.score for item in score_with_model(model, rows) if item.sgg_code == code
+        )
+
+    lone_score = score_of([lone, holdout[1]], lone["sgg_code"])
+    padded_score = score_of([padded, holdout[1]], padded["sgg_code"])
+    check(
+        "결측 채움이 학습 중앙값 (채점 집단과 무관)",
+        abs(lone_score - padded_score) < 1e-12,
+        f"{lone_score} vs {padded_score}",
+    )
 
     print()
     print("경고 탐지: 무관한 지표를 넣으면 잡아내는가")

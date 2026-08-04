@@ -1,7 +1,7 @@
 {
  "meta": {
   "model_version": "risk-v2",
-  "generated_at": "2026-08-03T04:13:27+00:00",
+  "generated_at": "2026-08-03T06:45:27+00:00",
   "batch_id": "risk-v2-66c464f28ad4",
   "input_digest": "66c464f28ad40f54a9fa86c3e512e6ac1e89e0d6bb4954e0449de7ae11a01268",
   "district_count": 229,
@@ -14,7 +14,6 @@
    "heavy_rain_zone_ratio": 0.05
   },
   "impact": {
-   "feature": "large_diameter_ratio",
    "features": [
     "large_diameter_ratio",
     "population"
@@ -27,7 +26,6 @@
    "applies_to_score": false,
    "field": "triggered_score"
   },
-  "priority_target_multiplier": 1.0,
   "display_names": {
    "aged_ratio_25y": "실측 노후율 (25년 이상 경과)",
    "concrete_ratio": "콘크리트관 비율",

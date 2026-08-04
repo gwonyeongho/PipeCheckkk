@@ -26,13 +26,11 @@ from scoring.dominance import bounds_table
 from scoring.objective_weights import compare_weights, critic_weights, entropy_weights
 from scoring.risk import (
     DISPLAY_NAMES,
-    IMPACT_FEATURE,
     IMPACT_FEATURES,
     IMPACT_FLOOR,
     IMPACT_SPAN,
     MODEL_VERSION,
     OCCURRENCE_WEIGHTS,
-    PRIORITY_TARGET_MULTIPLIER,
     TRIGGER_SPAN,
     contribution_shares,
     score_districts,
@@ -58,11 +56,32 @@ def report_weight_registration(data_dir: Path) -> dict | None:
 
     registered = json.loads(path.read_text(encoding="utf-8"))
     want = registered.get("occurrence_weights", {})
-    drift = {
+    drift: dict[str, tuple] = {
         name: (want.get(name), OCCURRENCE_WEIGHTS.get(name))
         for name in set(want) | set(OCCURRENCE_WEIGHTS)
         if want.get(name) != OCCURRENCE_WEIGHTS.get(name)
     }
+
+    # 가중치 외의 등록 항목도 대조합니다. 예전에는 occurrence_weights 만 봐서
+    # 영향배율 바닥·폭이나 트리거 폭을 코드에서 바꿔도 "일치합니다"가 나왔습니다.
+    want_impact = registered.get("impact", {})
+    fixed = {
+        "model_version": (registered.get("model_version"), MODEL_VERSION),
+        "impact.features": (want_impact.get("features"), list(IMPACT_FEATURES)),
+        "impact.floor": (want_impact.get("floor"), IMPACT_FLOOR),
+        "impact.span": (want_impact.get("span"), IMPACT_SPAN),
+        "rain_trigger.span": (
+            registered.get("rain_trigger", {}).get("span"),
+            TRIGGER_SPAN,
+        ),
+    }
+    drift.update({name: pair for name, pair in fixed.items() if pair[0] != pair[1]})
+
+    # 중점관리대상 배율 상수는 2026-08-03 에 제거했습니다 (항상 1.0 인 곱).
+    # 등록값이 1.0 이면 제거와 수학적으로 동일하므로 일치로 봅니다.
+    multiplier = registered.get("priority_target_multiplier")
+    if multiplier not in (None, 1.0):
+        drift["priority_target_multiplier"] = (multiplier, "제거됨(코드에 없음)")
 
     print()
     print("=" * 72)
@@ -101,6 +120,11 @@ def report_weight_registration(data_dir: Path) -> dict | None:
 # 입력 지표값만 해싱합니다. 값이 같은데 순위가 달라졌다면 모델이 바뀐 것이고, 값이
 # 다르면 데이터가 갱신된 것입니다. 두 원인을 구분해야 "왜 지난주랑 순위가 다르죠?"에
 # 답할 수 있습니다.
+#
+# 강수(rainfall_30d_mm)는 의도적으로 제외합니다. 강수는 등급·순위에 반영되지 않고
+# triggered_score 로만 나가므로, 비가 올 때마다 batch_id 가 바뀌면 "순위는 그대로인데
+# 새 배치"가 양산됩니다. 대신 triggered_score 만 다른 파일이 같은 batch_id 를 가질
+# 수 있다는 것이 트레이드오프입니다.
 def input_digest(merged: list[dict]) -> str:
     rows = sorted(
         (row["sgg_code"], [row.get(name) for name in FEATURES]) for row in merged
@@ -123,9 +147,6 @@ def build_meta(merged: list[dict], sources: dict) -> dict:
         "admin_basis": "2026-07-01 개편 전 (광주=29, 전남=46)",
         "occurrence_weights": dict(OCCURRENCE_WEIGHTS),
         "impact": {
-            # feature 는 하위 호환용 단일 값입니다. 실제로 쓰는 목록은 features
-            # 이고, 3차 개정에서 인구가 추가되어 둘이 됐습니다.
-            "feature": IMPACT_FEATURE,
             "features": list(IMPACT_FEATURES),
             "floor": IMPACT_FLOOR,
             "span": IMPACT_SPAN,
@@ -137,7 +158,6 @@ def build_meta(merged: list[dict], sources: dict) -> dict:
             "applies_to_score": False,
             "field": "triggered_score",
         },
-        "priority_target_multiplier": PRIORITY_TARGET_MULTIPLIER,
         "display_names": dict(DISPLAY_NAMES),
         "grades": {
             str(grade): {
@@ -175,13 +195,15 @@ def report_coverage(merged: list[dict], sources: dict) -> None:
             note = "  ← 전부 결측. 순위에 영향 없음(모두 중앙값 처리)"
         print(f"  {feature:26} {present:4d}/{total} ({share:5.1%}) {bar}{note}")
 
-    # 배율 입력 상태. 0개는 '대상 없음'이 아니라 '수집 전'일 수 있어 구분해
-    # 보여줍니다 — 중점관리·강수는 지하안전·기상청 API 키가 있어야 채워집니다.
+    # 0개는 '대상 없음'이 아니라 '수집 전'일 수 있어 구분해 보여줍니다 —
+    # 중점관리·강수는 지하안전·기상청 API 키가 있어야 채워집니다.
+    # 중점관리대상은 점수에 쓰지 않습니다(전국 5건, 시군구 조인 불가). 파레토
+    # 지배의 한 축으로만 쓰이므로 수집 상태만 확인합니다.
     targets = sum(1 for row in merged if row.get("is_priority_target"))
     if targets:
-        print(f"  {'중점관리대상':26} {targets:4d}개 (배율 ×{PRIORITY_TARGET_MULTIPLIER})")
+        print(f"  {'중점관리대상':26} {targets:4d}개 (점수 미반영, 지배 분석에만)")
     else:
-        print(f"  {'중점관리대상':26}    0개  ← 지하안전 API 미수집이면 전 구역 배율 ×1.0")
+        print(f"  {'중점관리대상':26}    0개  ← 지하안전 API 미수집일 수 있음")
     rain = sum(1 for row in merged if row.get("rainfall_30d_mm") is not None)
     if rain == 0:
         print(f"  {'최근 30일 강수':26}    0개  ← collectors/rainfall.py --key 로 수집 (정보용)")
@@ -430,7 +452,7 @@ def main() -> None:
     for item in graded:
         record = item.to_dict()
         row = by_code[item.sgg_code]
-        scored_item = next(s for s in scored if s.sgg_code == item.sgg_code)
+        scored_item = scored_by_code[item.sgg_code]
         record["features"] = scored_item.features
         record["contributions"] = scored_item.contributions
         record["contribution_shares"] = contribution_shares(scored_item)

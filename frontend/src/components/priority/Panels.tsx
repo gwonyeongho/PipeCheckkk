@@ -20,7 +20,6 @@ const INDICATOR_HELP: Record<string, string> = {
   heavy_rain_zone_ratio: '지자체가 집중호우 위험 구역으로 지정한 곳의 맨홀 비율',
   large_diameter_ratio: '지름 500mm 이상 굵은 관로의 비율 (굵을수록 터질 때 피해가 큼)',
   population: '이 구역의 주민등록 인구',
-  unconnected_ratio: '건물 배수설비가 하수관에 연결되지 않은 비율',
 };
 
 export function SidoListPanel({
@@ -328,14 +327,15 @@ export function DetailPanel({
           })}
         </ul>
 
-        {/* 산정 이력 — 재산정을 돌린 횟수만큼 점이 찍힙니다. */}
+        {/* 산정 이력 — 입력이 달라진 산정마다 점이 하나 찍힙니다. 재산정을
+            눌러도 입력이 그대로면 점은 늘지 않고 시각만 갱신됩니다. */}
         {history && history.points.length > 0 && (
           <div className="mt-3 pt-3 border-t border-[#eeeef2]">
             <h4 className="text-xs font-bold text-[#52514e]">
               순위 변화
             </h4>
             <p className="text-[11px] text-[#898781] mb-1.5">
-              지금까지 새로 계산한 {history.points.length}번의 전국 순위
+              입력이 달라진 산정 {history.points.length}번의 전국 순위
             </p>
             {history.points.length === 1 ? (
               <p className="text-[11px] text-[#898781]">

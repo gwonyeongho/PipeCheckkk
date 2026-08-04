@@ -11,15 +11,6 @@ class BatchStatus(str, Enum):
     FAILED = "FAILED"
 
 
-class DistrictResponse(BaseModel):
-    id: int
-    sgg_code: str
-    full_name: str
-    sido_code: str | None = None
-    sido_name: str | None = None
-    pipe_total_length_km: float | None = None
-
-
 class ScoreSummary(BaseModel):
     # 목록용. features·contributions 는 상세 조회에서만 내려갑니다.
 
@@ -63,7 +54,7 @@ class GradeBand(BaseModel):
 
 
 class ImpactSpec(BaseModel):
-    feature: str
+    features: list[str]
     floor: float
     span: float
 
@@ -77,7 +68,6 @@ class MetaResponse(BaseModel):
     admin_basis: str
     occurrence_weights: dict[str, float]
     impact: ImpactSpec
-    priority_target_multiplier: float
     display_names: dict[str, str]
     grades: dict[str, GradeBand]
     coverage: dict[str, int]
@@ -136,6 +126,9 @@ class BatchResponse(BaseModel):
     run_engine: bool = False
     reason: str | None = None
     error: str | None = None
+
+    # 입력 지문이 직전 배치와 달랐는지. False 면 순위가 같은 게 정상입니다.
+    input_changed: bool | None = None
 
     # 직전 배치 대비 순위 변화. "왜 지난주랑 순위가 다르죠?"에 답하는 필드입니다.
     changed_ranks: int | None = None

@@ -135,31 +135,23 @@ def assign_grades(
             position_to_grade[position] = grade
             position += 1
 
-    # 경계에 걸친 동점 처리: 같은 점수는 더 높은(위험한) 등급으로 통일합니다.
-    # 보수적으로 가는 것이 점검 우선순위의 성격에 맞습니다.
-    score_to_grade: dict[float, int] = {}
-    for position, item in enumerate(ordered, start=1):
-        value = getattr(item, score_attr)
-        grade = position_to_grade.get(position, bands[-1][0])
-        if value in score_to_grade:
-            score_to_grade[value] = max(score_to_grade[value], grade)
-        else:
-            score_to_grade[value] = grade
-
+    # 경계에 걸친 동점 처리: 동점 판정은 순위와 같은 기준(1e-12)을 씁니다.
+    # 예전에는 등급만 float 정확 일치로 묶어서, 1e-13 차이 두 구역이 같은
+    # 순위인데 등급이 갈렸습니다. 내림차순 정렬이라 동점은 항상 인접하므로
+    # 그룹의 첫 위치 하나로 순위와 등급을 함께 정합니다 — 그룹 첫 위치의
+    # 등급이 그룹 내 최고(위험한) 등급이라 보수적 통일도 그대로입니다.
     previous_score: float | None = None
-    previous_rank = 0
+    group_start = 1
 
     for position, item in enumerate(ordered, start=1):
         value = getattr(item, score_attr)
 
-        if previous_score is not None and abs(value - previous_score) < 1e-12:
-            rank = previous_rank
-        else:
-            rank = position
-            previous_rank = position
+        if previous_score is None or abs(value - previous_score) >= 1e-12:
+            group_start = position
             previous_score = value
 
-        grade = score_to_grade[value]
+        rank = group_start
+        grade = position_to_grade.get(group_start, bands[-1][0])
 
         graded.append(
             GradedDistrict(
@@ -510,6 +502,18 @@ def _self_test() -> int:
         "동점은 같은 순위",
         by_code["B"].rank == by_code["C"].rank == by_code["D"].rank,
         "",
+    )
+    # 1e-13 차이는 순위 기준(1e-12)으로는 동점입니다. 예전에는 순위만 묶이고
+    # 등급은 float 정확 일치로 갈라져, 같은 1위가 5등급과 4등급으로 나뉘었습니다.
+    near = assign_grades(
+        [_Item("A", "A", 0.5), _Item("B", "B", 0.5 + 1e-13), _Item("C", "C", 0.1)]
+    )
+    near_map = {item.sgg_code: item for item in near}
+    check(
+        "1e-12 미만 차이는 순위와 등급이 함께 묶임",
+        near_map["A"].rank == near_map["B"].rank
+        and near_map["A"].grade == near_map["B"].grade,
+        str([(i.sgg_code, i.rank, i.grade) for i in near]),
     )
 
     print()

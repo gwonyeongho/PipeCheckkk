@@ -367,7 +367,8 @@ def missing_table(report: MissingReport) -> str:
 
     lines.append("")
     lines.append(
-        f"  6개 지표 전부 관측된 시군구: {report.complete_rows}/{report.total}"
+        f"  {len(report.per_indicator)}개 지표 전부 관측된 시군구:"
+        f" {report.complete_rows}/{report.total}"
     )
 
     if report.fully_missing:

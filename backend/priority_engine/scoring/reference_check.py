@@ -23,11 +23,6 @@ SE_RELATIVE_TOLERANCE = 1e-3
 # 증폭되므로 표준오차와 같은 기준으로 봅니다.
 P_RELATIVE_TOLERANCE = 1e-3
 
-# 면적은 단순화(Douglas-Peucker) 때문에 완전히 같을 수 없습니다. shapely로
-# 재계산한 값과 우리 계산이 얼마나 맞는지만 봅니다.
-AREA_RELATIVE_TOLERANCE = 0.02
-
-
 def _synthetic_logistic(n: int, true_beta: list[float], seed: int):
     random.seed(seed)
     design, targets = [], []

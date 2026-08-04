@@ -11,6 +11,7 @@ from scoring.weighted import (
     MISSING_PERCENTILE,
     ScoredDistrict,
     assign_ranks,
+    contribution_shares,  # noqa: F401  (v1과 같은 구현을 재수출)
     percentiles,
 )
 
@@ -35,9 +36,6 @@ OCCURRENCE_WEIGHTS: dict[str, float] = {
 # 빠집니다. 어느 쪽이 더 중요한지 근거가 없어 단순 평균합니다.
 IMPACT_FEATURES: list[str] = ["large_diameter_ratio", "population"]
 
-# 하위 호환. 예전 코드가 단일 지표를 기대하므로 첫 지표를 그대로 노출합니다.
-IMPACT_FEATURE = IMPACT_FEATURES[0]
-
 # 영향배율 = IMPACT_FLOOR + IMPACT_SPAN × mean(pct)  →  0.5 ~ 1.5
 IMPACT_FLOOR = 0.5
 IMPACT_SPAN = 1.0
@@ -48,14 +46,13 @@ IMPACT_SPAN = 1.0
 # 기본 점수에 곱하면 점검 계획이 매달 재편되고 batch_id 가 수집마다 바뀝니다.
 TRIGGER_SPAN = 0.2
 
-# 중점관리대상(국토부 지정) 가산 — **1.0 고정, 즉 미적용**입니다.
+# 중점관리대상(국토부 지정) 배율은 **제거했습니다** (2026-08-03).
 #
 # 실키로 조회해 보니 전국 등록이 5건뿐이고 `facilNm` 이 지역명이 아니라
 # 시설물명('오수관', '가스관(평택LT~부곡)')이어서 시군구에 붙일 근거가 없습니다.
-# 대신 하수도통계의 집중강우 중점관리구역 비율을 발생확률 지표로 넣었습니다
-# (`heavy_rain_zone_ratio`). 근거가 생기면 이 값을 되살리고 사전 등록 이력에
-# 사유를 적으세요.
-PRIORITY_TARGET_MULTIPLIER = 1.0
+# 배율이 항상 1.0 인 곱셈 항이 남아 있어 걷어냈습니다. 중점관리 정보는
+# 하수도통계의 집중강우 중점관리구역 비율(`heavy_rain_zone_ratio`)로 대체합니다.
+# 되살릴 근거가 생기면 사전 등록 이력에 사유를 먼저 적으세요.
 
 # 지표 한글명은 dataset.py 가 단일 출처입니다. 여기서 재수출해 산출물 meta 로
 # 나갑니다 (프론트가 한글명을 하드코딩하지 않게).
@@ -153,16 +150,13 @@ def score_districts(
             if row.get(name) is None:
                 missing.append(name)
 
-        is_target = bool(row.get("is_priority_target"))
-        target_multiplier = PRIORITY_TARGET_MULTIPLIER if is_target else 1.0
-
         rainfall_pct = (
             rainfall_percentiles[index]
             if row.get("rainfall_30d_mm") is not None
             else None
         )
         trigger = trigger_multiplier(rainfall_pct)
-        base_score = base * target_multiplier
+        base_score = base
 
         for name in IMPACT_FEATURES:
             detail[name] = row.get(name)
@@ -175,8 +169,6 @@ def score_districts(
                 "occurrence_probability": round(occurrence, 6),
                 "impact_multiplier": round(multiplier, 6),
                 "base_risk": base,
-                "is_priority_target": is_target,
-                "priority_target_multiplier": target_multiplier,
                 # 강수는 **별도 트리거**입니다. 등급·순위는 score 기준이고
                 # triggered_score 는 참고용입니다 (3차 개정 참조).
                 "rainfall_30d_mm": row.get("rainfall_30d_mm"),
@@ -206,15 +198,6 @@ def score_districts(
     return scored
 
 
-def contribution_shares(item: ScoredDistrict) -> dict[str, float]:
-    total = sum(item.contributions.values())
-    if total <= 0:
-        return {name: 0.0 for name in item.contributions}
-    return {
-        name: round(value / total, 4) for name, value in item.contributions.items()
-    }
-
-
 def _self_test() -> int:
     passed = 0
 
@@ -242,7 +225,10 @@ def _self_test() -> int:
         "제거한 지표가 가중치에 없음",
         not (set(REMOVED_FEATURES) & set(OCCURRENCE_WEIGHTS)),
     )
-    check("영향도 지표가 발생확률에 없음", IMPACT_FEATURE not in OCCURRENCE_WEIGHTS)
+    check(
+        "영향도 지표가 발생확률에 없음",
+        not (set(IMPACT_FEATURES) & set(OCCURRENCE_WEIGHTS)),
+    )
 
     print()
     print("산정")
@@ -337,7 +323,7 @@ def _self_test() -> int:
     )
     check(
         "영향도 결측도 기록",
-        IMPACT_FEATURE in p.missing_features,
+        IMPACT_FEATURES[0] in p.missing_features,
     )
     check(
         "전부 결측이면 배율 1.0",
@@ -350,18 +336,12 @@ def _self_test() -> int:
     )
 
     print()
-    print("중점관리대상")
+    print("기여도 합")
     target = [
-        {"sgg_code": "T", "full_name": "지정", "aged_ratio_25y": 0.5,
-         "is_priority_target": True},
-        {"sgg_code": "U", "full_name": "미지정", "aged_ratio_25y": 0.5,
-         "is_priority_target": False},
+        {"sgg_code": "T", "full_name": "가", "aged_ratio_25y": 0.5},
+        {"sgg_code": "U", "full_name": "나", "aged_ratio_25y": 0.5},
     ]
     st = {item.sgg_code: item for item in score_districts(target)}
-    check(
-        "지정 구역이 1.2배",
-        abs(st["T"].score - st["U"].score * PRIORITY_TARGET_MULTIPLIER) < 1e-6,
-    )
     check(
         "기여도 합은 배율 적용 전(base_risk)과 일치",
         sum(st["T"].contributions.values()) == st["T"].features["base_risk"],

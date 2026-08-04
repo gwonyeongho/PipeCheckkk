@@ -5,6 +5,10 @@ from pymongo.asynchronous.database import AsyncDatabase
 async def ensure_database_indexes(database: AsyncDatabase) -> None:
     await database.sessions.create_index("id", unique=True)
     await database.sessions.create_index([("started_at", DESCENDING)])
+    # priority /history 가 구역별 세션을 최근순으로 읽습니다.
+    await database.sessions.create_index(
+        [("district_id", ASCENDING), ("started_at", DESCENDING)]
+    )
 
     await database.defects.create_index("id", unique=True)
     await database.defects.create_index([("session_id", ASCENDING)])
@@ -43,8 +47,12 @@ async def ensure_database_indexes(database: AsyncDatabase) -> None:
     await database.priority_meta.create_index("batch_id", unique=True)
     await database.priority_batches.create_index("batch_id", unique=True)
     await database.priority_batches.create_index([("queued_at", DESCENDING)])
-    await database.priority_batches.create_index([("status", ASCENDING)])
+    # 최신 배치 조회가 status 필터 + finished_at 정렬입니다.
+    await database.priority_batches.create_index(
+        [("status", ASCENDING), ("finished_at", DESCENDING)]
+    )
 
+    await database.subsidence_records.create_index("sago_no", unique=True)
     await database.subsidence_records.create_index([("adm_code", ASCENDING)])
     await database.subsidence_records.create_index([("sgg_code", ASCENDING)])
 

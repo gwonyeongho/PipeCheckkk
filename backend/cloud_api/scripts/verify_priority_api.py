@@ -74,6 +74,12 @@ class AsyncCollection:
     async def update_one(self, *args, **kwargs):
         return self._c.update_one(*args, **kwargs)
 
+    async def update_many(self, *args, **kwargs):
+        return self._c.update_many(*args, **kwargs)
+
+    async def delete_one(self, *args, **kwargs):
+        return self._c.delete_one(*args, **kwargs)
+
     async def delete_many(self, *args, **kwargs):
         return self._c.delete_many(*args, **kwargs)
 
@@ -150,9 +156,9 @@ async def main():
         # 추가로 6 → 7). 개수를 박는 대신 "쓰는 지표 전부에 한글명이 있다"는
         # 성질을 봅니다 — 프론트가 한글명을 하드코딩하지 않는 근거가 그것입니다.
         names = body["meta"]["display_names"]
-        weighted = set(body["meta"]["occurrence_weights"]) | {
-            body["meta"]["impact"]["feature"]
-        }
+        weighted = set(body["meta"]["occurrence_weights"]) | set(
+            body["meta"]["impact"]["features"]
+        )
         check("가중치 지표 전부에 한글명 있음", weighted <= set(names),
               str(sorted(weighted - set(names))))
         # 노후율 커버리지는 원본 판차에 따라 바뀝니다(2024판 155 → 2025판 171).
@@ -312,21 +318,158 @@ async def main():
               f"{second['status']} err={second.get('error')}")
         check("같은 엔진 id", second.get("engine_batch_id") == batches[0]["engine_batch_id"],
               str(second.get("engine_batch_id")))
+        # 입력이 같으면 순위도 같습니다. 예전에는 입력이 같은 배치를 건너뛰고 그
+        # 이전과 비교해서, 아무것도 안 바뀐 적재에도 변동 수가 나왔습니다.
+        check("입력 변화 없음으로 표시", second.get("input_changed") is False,
+              str(second.get("input_changed")))
+        check("변동 0개로 보고", second.get("changed_ranks") == 0,
+              str(second.get("changed_ranks")))
 
         print("\n[동시 실행 방지]")
+        # 진행 중 판정은 잠금 문서로 합니다. 잠금이 살아 있고(배치가 아직
+        # QUEUED/RUNNING) 상한을 안 넘겼으면 409.
+        from datetime import datetime, timezone
+
         await database.priority_batches.insert_one(
             {"batch_id": "pending-x", "status": "RUNNING",
              "queued_at": batches[0]["queued_at"], "run_engine": False}
         )
+        await database.priority_locks.insert_one(
+            {"_id": "recalculate", "batch_id": "pending-x",
+             "locked_at": datetime.now(timezone.utc)}
+        )
         r = await client.post("/api/priority/recalculate", json={})
         check("진행 중이면 409", r.status_code == 409, str(r.status_code))
-        await database.priority_batches.delete_many({"batch_id": "pending-x"})
+        check(
+            "409 본문에 진행 중 배치 id",
+            "pending-x" in r.json().get("detail", ""),
+            r.text[:120],
+        )
+
+        print("\n[서버 재시작 복구]")
+        # 서버가 죽으면 잠금·RUNNING 배치가 남습니다. 잠금이 가리키는 배치를
+        # FAILED 로 바꿔 "이미 끝났는데 잠금만 남은" 재시작 직후를 재현합니다.
+        # 예전에는 복구 로직이 없어 이 상태에서 모든 재산정이 영구 409 였습니다.
+        await database.priority_batches.update_one(
+            {"batch_id": "pending-x"}, {"$set": {"status": "FAILED"}}
+        )
+        r = await client.post("/api/priority/recalculate", json={"reason": "복구 확인"})
+        check("죽은 잠금 회수 후 202", r.status_code == 202, r.text[:120])
+        recovered_id = r.json()["batch_id"]
+        r = await client.get(f"/api/priority/batches/{recovered_id}")
+        check("회수 후 배치 완료", r.json()["status"] == "COMPLETED",
+              f"{r.json()['status']} err={r.json().get('error')}")
+        check(
+            "잠금이 풀려 있음 (완료 후)",
+            await database.priority_locks.find_one({"_id": "recalculate"}) is None,
+        )
+
+        # RUNNING 고아 문서(잠금 없음)는 다음 재산정이 FAILED 로 닫습니다.
+        await database.priority_batches.insert_one(
+            {"batch_id": "pending-orphan", "status": "RUNNING",
+             "queued_at": batches[0]["queued_at"], "run_engine": False}
+        )
+        r = await client.post("/api/priority/recalculate", json={})
+        check("고아 RUNNING 이 있어도 202", r.status_code == 202, str(r.status_code))
+        orphan = await database.priority_batches.find_one({"batch_id": "pending-orphan"})
+        check("고아 배치가 FAILED 로 닫힘", orphan["status"] == "FAILED",
+              str(orphan["status"]))
+        check("닫힌 사유 기록", "중단" in (orphan.get("error") or ""),
+              str(orphan.get("error")))
+        await database.priority_batches.delete_many(
+            {"batch_id": {"$in": ["pending-x", "pending-orphan"]}}
+        )
 
         print("\n[재적재 멱등성]")
         before = await database.priority_scores.count_documents({})
         await loader.load_scores(database)
         after = await database.priority_scores.count_documents({})
         check("같은 배치 재적재 시 중복 없음", before == after == 229, f"{before} → {after}")
+
+        print("\n[batch_id 명시 조회]")
+        engine_id = batches[0]["engine_batch_id"]
+        r = await client.get("/api/priority/districts", params={"batch_id": engine_id})
+        check("과거 배치 명시 조회 200", r.status_code == 200 and r.json()["total"] == 229,
+              r.text[:120])
+        r = await client.get("/api/priority/districts", params={"batch_id": "없는배치"})
+        check("없는 배치 404 (빈 200 아님)", r.status_code == 404, str(r.status_code))
+
+        print("\n[읍면동 침하 카운트]")
+        # 적재된 건별 레코드 중 행정동 매칭이 있는 곳을 하나 골라, 그 시군구의
+        # 동 목록 카운트가 컬렉션과 일치하는지 봅니다. 예전에는 이 컬렉션에
+        # 쓰는 코드가 없어 화면이 항상 0건이었습니다.
+        loaded = await database.subsidence_records.count_documents({})
+        check("건별 침하 레코드 적재됨", loaded > 0, str(loaded))
+        sample = await database.subsidence_records.find_one({"adm_code": {"$ne": None}})
+        check("행정동 매칭 건 존재", sample is not None)
+        if sample:
+            r = await client.get(f"/api/priority/districts/{sample['sgg_code']}/dongs")
+            rows = r.json()["dongs"]
+            shown = sum(row["subsidence_count"] for row in rows)
+            stored = await database.subsidence_records.count_documents(
+                {"sgg_code": sample["sgg_code"], "adm_code": {"$ne": None}}
+            )
+            check("동 카운트 = 컬렉션의 매칭 건수", shown == stored > 0,
+                  f"{shown} vs {stored}")
+            check(
+                "하수 원인 ≤ 전체 (동마다)",
+                all(row["sewer_cause_count"] <= row["subsidence_count"] for row in rows),
+            )
+
+        print("\n[geojson 나머지 분기]")
+        r = await client.get("/api/priority/dongs/geojson")
+        check("sgg 없이 전체 파일 200", r.status_code == 200, str(r.status_code))
+        check("전체 파일도 geo+json", "geo+json" in r.headers.get("content-type", ""),
+              r.headers.get("content-type", ""))
+        multi = f'W/{etag}, "other-etag"'  # 헤더는 ASCII 만 허용됩니다
+        r = await client.get("/api/priority/districts/geojson",
+                             headers={"If-None-Match": multi})
+        check("약한 검증자·다중 ETag 도 304", r.status_code == 304, str(r.status_code))
+
+        original_name = loader.DONGS_GEOJSON_FILE
+        loader.DONGS_GEOJSON_FILE = "없는파일.geojson"
+        r = await client.get("/api/priority/dongs/geojson")
+        check("경계 파일이 없으면 404 + 안내", r.status_code == 404
+              and "build_boundaries" in r.json()["detail"], r.text[:120])
+        loader.DONGS_GEOJSON_FILE = original_name
+
+        print("\n[실패 경로 — FAILED 배치]")
+        # 산출물 디렉터리를 잠깐 치워 적재 실패를 유도합니다. 실패해도 배치
+        # 문서에 사유가 남고 잠금이 풀려야 다음 재산정이 가능합니다.
+        original_data = loader.ENGINE_DATA
+        loader.ENGINE_DATA = original_data / "없는디렉터리"
+        r = await client.post("/api/priority/recalculate", json={"reason": "실패 유도"})
+        check("실패해도 202 로 접수", r.status_code == 202, str(r.status_code))
+        failed_id = r.json()["batch_id"]
+        loader.ENGINE_DATA = original_data
+        r = await client.get(f"/api/priority/batches/{failed_id}")
+        check("배치가 FAILED 로 기록", r.json()["status"] == "FAILED", r.text[:120])
+        check("실패 사유 기록", bool(r.json().get("error")), str(r.json().get("error")))
+        check(
+            "실패 후 잠금 해제",
+            await database.priority_locks.find_one({"_id": "recalculate"}) is None,
+        )
+        r = await client.post("/api/priority/recalculate", json={"reason": "실패 후 재시도"})
+        check("실패 후 재산정 가능 (409 아님)", r.status_code == 202, str(r.status_code))
+
+        print("\n[스크립트 직접 적재 (load_priority.py 경로)]")
+        # 2026-08-03 실제 장애: 이 기록이 없으면 과거 /recalculate 배치가 계속
+        # 최신으로 뽑혀 새 적재본이 영구히 무시됩니다. 회귀하면 여기서 잡힙니다.
+        direct = await loader.load_scores(database)
+        await loader.register_direct_load(database, direct)
+        registered = await database.priority_batches.find_one(
+            {"batch_id": direct["batch_id"]}
+        )
+        check("배치 기록 생성 (엔진 id 그대로)", registered is not None)
+        check("COMPLETED 로 기록", registered["status"] == "COMPLETED")
+        check("스크립트 경로 표시", registered.get("source") == "script",
+              str(registered.get("source")))
+        check("input_changed 기록 (경로 간 필드 일치)",
+              registered.get("input_changed") is False,
+              str(registered.get("input_changed")))
+        r = await client.get("/api/priority/districts")
+        check("직접 적재 후에도 최신 배치 조회 정상", r.json()["total"] == 229,
+              str(r.json().get("total")))
 
     print("\n" + "=" * 56)
     print(f"통과 {PASS}개 / 실패 {FAIL}개")

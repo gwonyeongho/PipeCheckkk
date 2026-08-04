@@ -126,7 +126,7 @@ class Client:
         if self.base is not None:
             return
 
-        bases = [spec.BASE_URL, spec.BASE_URL_FALLBACK]
+        bases = [spec.BASE_URL]
         formats = [{"type": "json"}, {"_type": "json"}, {"dataType": "JSON"}, {}]
 
         for base in bases:
@@ -151,8 +151,8 @@ class Client:
 
         raise SystemExit(
             "동작하는 조합을 찾지 못했습니다.\n"
-            "  python3 -m collectors.probe --key <KEY> 로 원인을 확인하세요.\n"
-            "  활용신청 승인 여부(data.go.kr 마이페이지)를 먼저 보세요."
+            "  활용신청 승인 여부(data.go.kr 마이페이지)를 먼저 보세요.\n"
+            "  키는 Encoding 형식을 쓰고, 스킴은 https 여야 합니다."
         )
 
     def fetch_page(self, operation: str, params: dict) -> tuple[list[dict], int]:
@@ -365,11 +365,92 @@ def aggregate(
         bucket["unconfirmed_share"] = (
             round(bucket["unconfirmed_count"] / total, 4) if total else None
         )
+        # 참고용입니다. 산정에 쓰는 km당 발생률(subsidence_per_km)은 dataset.py
+        # 가 병합 시점의 연장으로 다시 계산합니다 — 여기 값은 수집 시점 연장
+        # 기준이라 두 파일이 어긋날 수 있고, 정본은 dataset 쪽입니다.
         bucket["sewer_subsidence_per_km"] = per_km
         bucket["pipe_total_length_m"] = length
         rows.append(bucket)
 
     return rows, counters
+
+
+def match_adm_code(dong: str, candidates: list[tuple[str, str]]) -> str | None:
+    """법정동 이름을 행정동 코드에 잇습니다. 확실할 때만 잇습니다.
+
+    침하 상세의 dong 은 법정동(삼성동)이고 admin_dongs 는 행정동이라 이름이
+    어긋납니다(삼성1동·삼성2동). 정확 일치가 있으면 그것을 쓰고, 없으면
+    '<어간><숫자>동' 꼴 후보가 **유일할 때만** 잇습니다. 후보가 여럿이면 어느
+    행정동인지 알 수 없으므로 잇지 않습니다 — 틀린 동에 사고를 붙이는 것보다
+    시군구까지만 아는 편이 낫습니다.
+    """
+    if not dong:
+        return None
+
+    exact = [code for name, code in candidates if name == dong]
+    if len(exact) == 1:
+        return exact[0]
+    if len(exact) > 1:
+        return None
+
+    stem = dong[:-1] if dong.endswith("동") else dong
+    if not stem:
+        return None
+    variants = [
+        code
+        for name, code in candidates
+        if name.startswith(stem)
+        and name.endswith("동")
+        and name[len(stem):-1].isdigit()
+    ]
+    return variants[0] if len(variants) == 1 else None
+
+
+def incident_rows(
+    records: list[dict],
+    resolver: SggResolver,
+    dong_master: list[dict] | None = None,
+) -> list[dict]:
+    """API 적재용 건별 레코드.
+
+    집계(aggregate)와 같은 원인 분류·시군구 매칭을 쓰되 건별로 남깁니다.
+    cloud_api 가 읍면동 뷰의 침하 카운트를 이 파일에서 적재합니다 — 분류
+    로직을 API 쪽에 중복 구현하지 않기 위한 산출물입니다.
+    """
+    dongs_by_sgg: dict[str, list[tuple[str, str]]] = {}
+    for row in dong_master or []:
+        sgg = row.get("sgg_code")
+        name = row.get("adm_name")
+        code = row.get("adm_code")
+        if sgg and name and code:
+            # adm_name 은 "서울특별시 종로구 청운효자동" 전체 경로명입니다.
+            # 침하 상세의 dong 은 동 이름만 오므로 마지막 토큰으로 맞춥니다.
+            dongs_by_sgg.setdefault(sgg, []).append((name.split()[-1], code))
+
+    rows = []
+    for record in records:
+        sido = pick(record, spec.SIDO_KEYS)
+        sgg = pick(record, spec.SIGUNGU_KEYS)
+        code = resolver.resolve(sido, sgg) if sido else None
+        if code is None:
+            continue
+
+        cause = classify_cause(pick(record, spec.CAUSE_KEYS))
+        dong = (record.get("dong") or "").strip()
+        date = (record.get("sagoDate") or "").strip()
+
+        rows.append(
+            {
+                "sago_no": pick(record, ("sagoNo", "no")),
+                "sgg_code": code,
+                "adm_code": match_adm_code(dong, dongs_by_sgg.get(code, [])),
+                "dong": dong or None,
+                "cause": cause,
+                "cause_is_sewer": cause == CAUSE_SEWER,
+                "sago_date": date or None,
+            }
+        )
+    return rows
 
 
 def to_int(value: object) -> int:
@@ -678,6 +759,61 @@ def _self_test() -> int:
     check("빈 입력이면 빈 결과", aggregate([], resolver, {})[0] == [])
 
     print()
+    print("건별 레코드 (API 적재용)")
+    dong_master = [
+        {"sgg_code": "11680", "adm_code": "1168052000", "adm_name": "역삼1동"},
+        {"sgg_code": "11680", "adm_code": "1168053000", "adm_name": "역삼2동"},
+        {"sgg_code": "11680", "adm_code": "1168056000", "adm_name": "대치동"},
+        {"sgg_code": "29140", "adm_code": "2914059000", "adm_name": "치평동"},
+    ]
+    incidents = incident_rows(records, resolver, dong_master)
+    check("해석 실패 건은 제외", len(incidents) == 4, str(len(incidents)))
+    check(
+        "하수 원인 플래그",
+        sum(1 for row in incidents if row["cause_is_sewer"]) == 2,
+        str([(row["dong"], row["cause"]) for row in incidents]),
+    )
+    check(
+        "법정동이 행정동 여러 개에 걸리면 잇지 않음 (역삼동 → 역삼1·2동)",
+        all(row["adm_code"] is None for row in incidents if row["dong"] == "역삼동"),
+        str([row["adm_code"] for row in incidents if row["dong"] == "역삼동"]),
+    )
+
+    exact = incident_rows(
+        [
+            {
+                "siDo": "서울특별시",
+                "siGunGu": "강남구",
+                "sagoDetail": "하수관 손상",
+                "dong": "대치동",
+            }
+        ],
+        resolver,
+        dong_master,
+    )
+    check("이름이 정확히 일치하면 잇는다", exact[0]["adm_code"] == "1168056000", str(exact[0]))
+
+    check(
+        "match: 어간+숫자 후보가 유일하면 연결",
+        match_adm_code("치평동", [("치평1동", "A")]) == "A",
+    )
+    check(
+        "match: 후보 여럿이면 None",
+        match_adm_code("삼성동", [("삼성1동", "A"), ("삼성2동", "B")]) is None,
+    )
+    check("match: 무관한 동은 안 붙음", match_adm_code("중동", [("중앙동", "A")]) is None)
+    check("match: 빈 이름은 None", match_adm_code("", [("삼성1동", "A")]) is None)
+    check(
+        "동 정보가 없는 건도 시군구는 남는다",
+        incident_rows(
+            [{"siDo": "광주광역시", "siGunGu": "서구", "sagoDetail": "하수관 손상"}],
+            resolver,
+            dong_master,
+        )[0]["sgg_code"]
+        == "29140",
+    )
+
+    print()
     print(f"결과: {passed}개 통과")
     return passed
 
@@ -741,7 +877,18 @@ def main() -> None:
             raise SystemExit(f"{args.cache} 에 캐시가 없습니다.")
         print(f"캐시 전용 모드: {len(cache)}건")
         records = [{"sagoNo": key, **value} for key, value in cache.items()]
+        # API 를 부르지 않으므로 중점관리대상을 새로 받을 수 없습니다. 기존
+        # 산출물의 플래그를 보존합니다 — 예전에는 전부 False 로 덮어써서
+        # 재집계할 때마다 지정 정보가 조용히 사라졌습니다.
         targets: set[str] = set()
+        if args.out.exists():
+            previous = json.loads(args.out.read_text(encoding="utf-8"))
+            targets = {
+                row["sgg_code"] for row in previous if row.get("is_priority_target")
+            }
+            print(f"  중점관리대상 {len(targets)}개: 기존 산출물에서 보존")
+        else:
+            print("  [!] 기존 산출물이 없어 중점관리대상 플래그를 비웁니다.")
     else:
         print("=" * 72)
         print(f"지반침하사고 수집 {args.from_year}~{args.to_year}")
@@ -774,6 +921,20 @@ def main() -> None:
     )
     print()
     print(f"→ {args.out} ({len(rows)}개 시군구)")
+
+    # 건별 레코드 — cloud_api 가 읍면동 뷰의 침하 카운트를 여기서 적재합니다.
+    dong_master = (
+        json.loads(paths.ADMIN_DONGS_MASTER.read_text(encoding="utf-8"))
+        if paths.ADMIN_DONGS_MASTER.exists()
+        else None
+    )
+    incidents = incident_rows(records, resolver, dong_master)
+    records_path = args.out.parent / paths.SUBSIDENCE_RECORDS_FILE
+    records_path.write_text(
+        json.dumps(incidents, ensure_ascii=False, indent=1), encoding="utf-8"
+    )
+    matched = sum(1 for row in incidents if row["adm_code"])
+    print(f"→ {records_path} (건별 {len(incidents)}건, 행정동 매칭 {matched}건)")
     print()
     print("  다음: python3 run.py --supervised   ← 가중치를 데이터가 정합니다")
 

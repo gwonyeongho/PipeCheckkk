@@ -60,6 +60,9 @@ const localMediaPlugin = () => ({
   },
 });
 
+const BACKEND_TARGET =
+  process.env.VITE_BACKEND_TARGET || 'https://i15c102.p.ssafy.io';
+
 export default defineConfig(() => {
   return {
     plugins: [react(), tailwindcss(), localMediaPlugin(), maplibreWorkerAssets()],
@@ -87,10 +90,14 @@ export default defineConfig(() => {
           rewrite: (requestPath) =>
             requestPath.replace(/^\/backend-api/, '/api'),
         },
+        // 배포가 죽으면 우선순위 외에는 로컬로 대체할 방법이 없었습니다.
+        // VITE_BACKEND_TARGET 로 로컬 백엔드를 가리킬 수 있게 뺍니다.
+        // 기본값은 배포 서버이므로 설정하지 않으면 동작이 그대로입니다.
+        //   VITE_BACKEND_TARGET=http://127.0.0.1:8001 npm run dev
         '/backend-api': {
-          target: 'https://i15c102.p.ssafy.io',
+          target: BACKEND_TARGET,
           changeOrigin: true,
-          secure: true,
+          secure: BACKEND_TARGET.startsWith('https'),
           rewrite: (requestPath) =>
             requestPath.replace(/^\/backend-api/, '/api'),
         },
