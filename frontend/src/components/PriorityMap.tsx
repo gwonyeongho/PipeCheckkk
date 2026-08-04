@@ -925,7 +925,7 @@ export default function PriorityMap({
             {!dongSgg && (
               // -top-px: 폰트 메트릭 때문에 작은 글씨가 굵은 이름보다 낮게
               // 렌더링됩니다. 스크린샷으로 맞춘 광학 보정입니다.
-              <span className="relative -top-px text-xs text-[#737782]">
+              <span className="text-xs text-[#737782]">
                 시도 {currentSido.rank}위 · 시군구 {currentSido.district_count}개
               </span>
             )}
@@ -939,13 +939,13 @@ export default function PriorityMap({
             </span>
             {/* "점수 미산정"은 지도 좌하단 범례가 이미 말합니다 — 경로 줄에서
                 한 번 더 말하면 이름보다 주석이 길어져 경로가 읽히지 않습니다. */}
-            <span className="relative -top-px text-xs text-[#737782]">
+            <span className="text-xs text-[#737782]">
               읍면동 {dongInfo?.total ?? 0}개
             </span>
           </>
         )}
         {!viewSido && (
-          <span className="relative -top-px ml-1 text-xs text-[#898781]">
+          <span className="ml-1 text-xs text-[#898781]">
             시도를 클릭하면 시군구 단위로 들어갑니다
           </span>
         )}

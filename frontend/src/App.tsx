@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { type MouseEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import PriorityMap from './components/PriorityMap';
 import {
   Activity, ArrowLeft, ArrowRight, Bot,
@@ -181,6 +181,64 @@ const asArray = (value: unknown): Array<Record<string, any>> => {
   const candidate = record.content ?? record.items ?? record.data ?? record.results;
   return Array.isArray(candidate) ? candidate.map(asRecord) : [];
 };
+
+const isInteractiveTarget = (target: EventTarget | null) =>
+  target instanceof HTMLElement && Boolean(target.closest('button, a, input, select, textarea'));
+
+function useDragScroll<T extends HTMLElement>() {
+  const ref = useRef<T | null>(null);
+  const draggingRef = useRef(false);
+  const wasDraggedRef = useRef(false);
+  const startRef = useRef({ x: 0, y: 0, left: 0, top: 0 });
+
+  const onMouseDown = useCallback((event: MouseEvent<T>) => {
+    if (event.button !== 0 || isInteractiveTarget(event.target)) return;
+    const element = ref.current;
+    if (!element) return;
+    draggingRef.current = true;
+    wasDraggedRef.current = false;
+    startRef.current = {
+      x: event.clientX,
+      y: event.clientY,
+      left: element.scrollLeft,
+      top: element.scrollTop,
+    };
+    element.classList.add('is-dragging');
+  }, []);
+
+  const stopDragging = useCallback(() => {
+    draggingRef.current = false;
+    ref.current?.classList.remove('is-dragging');
+  }, []);
+
+  const onMouseMove = useCallback((event: MouseEvent<T>) => {
+    if (!draggingRef.current) return;
+    const element = ref.current;
+    if (!element) return;
+    const deltaX = event.clientX - startRef.current.x;
+    const deltaY = event.clientY - startRef.current.y;
+    if (Math.abs(deltaX) > 3 || Math.abs(deltaY) > 3) wasDraggedRef.current = true;
+    event.preventDefault();
+    element.scrollLeft = startRef.current.left - deltaX;
+    element.scrollTop = startRef.current.top - deltaY;
+  }, []);
+
+  const onClickCapture = useCallback((event: MouseEvent<T>) => {
+    if (!wasDraggedRef.current) return;
+    event.preventDefault();
+    event.stopPropagation();
+    wasDraggedRef.current = false;
+  }, []);
+
+  return {
+    ref,
+    onMouseDown,
+    onMouseMove,
+    onMouseUp: stopDragging,
+    onMouseLeave: stopDragging,
+    onClickCapture,
+  };
+}
 
 const normalizeSeverity = (value: unknown): Severity => {
   const normalized = String(value ?? '').toLowerCase();
@@ -443,7 +501,7 @@ function TopCards({ live, session, inspection, summary, onOpenDashboard }: { liv
       {summary ? <DetectionSummary summary={summary} inspectionActive={inspectionActive} /> : (
         <article className="card info-card robot-card">
           <div className="card-heading"><div><h3>로봇 정보</h3></div><span className="online-chip"><StatusDot online={Boolean(live.robotStatus || live.missionState)} /> {live.robotStatus || live.missionState ? '서버 연결' : '연결 대기'}</span></div>
-          <div className="robot-info-grid"><div><span>로봇 상태</span><strong className="green-text">{missionStateLabel(live.robotStatus ?? live.missionState)}</strong></div><div><span>검사 모드</span><strong>{inspectionModeLabel(live.inspectionMode)}</strong></div><div><span>통신 상태</span><strong>{live.latency === undefined ? '서버 데이터' : `${Math.round(live.latency)} ms`}</strong></div><div><span>CPU 사용률</span><strong>{live.cpu === undefined ? '--' : `${Math.round(live.cpu)}%`}</strong></div><div><span>속도</span><strong>{formatNumber(live.speed, 2)} <small>m/s</small></strong></div><div><span>기울기</span><strong>{formatNumber(live.tilt)} <small>%</small></strong></div></div>
+          <div className="robot-info-grid"><div><span>로봇 상태</span><strong className="green-text">{missionStateLabel(live.robotStatus ?? live.missionState)}</strong></div><div><span>검사 모드</span><strong>Auto</strong></div><div><span>속도</span><strong>{formatNumber(live.speed, 2)} <small>m/s</small></strong></div><div><span>기울기</span><strong>{formatNumber(live.tilt)} <small>%</small></strong></div></div>
         </article>
       )}
     </section>
@@ -606,16 +664,18 @@ function ControlPanel({ state, onAction }: { state: RobotState; onAction: (state
 function DonutChart({ segments, total }: { segments: Array<{ value: number; color: string }>; total: number }) {
   let offset = 0;
   return (
-    <svg className="donut" viewBox="0 0 42 42">
-      <circle cx="21" cy="21" r="15.9" fill="transparent" stroke="#EEF1F7" strokeWidth="5" />
-      {segments.map((segment) => { const currentOffset = offset; offset += segment.value; return <circle key={segment.color} cx="21" cy="21" r="15.9" fill="transparent" stroke={segment.color} strokeWidth="5" strokeDasharray={`${segment.value} ${100 - segment.value}`} strokeDashoffset={25 - currentOffset} />; })}
-      <text x="21" y="19.5" textAnchor="middle" className="donut-number">{total}</text><text x="21" y="24" textAnchor="middle" className="donut-label">결함</text>
-    </svg>
+    <div className="donut-shell">
+      <svg className="donut" viewBox="0 0 42 42" aria-hidden="true">
+        <circle cx="21" cy="21" r="15.9" fill="transparent" stroke="#EEF1F7" strokeWidth="5" />
+        {segments.map((segment) => { const currentOffset = offset; offset += segment.value; return <circle key={segment.color} cx="21" cy="21" r="15.9" fill="transparent" stroke={segment.color} strokeWidth="5" strokeDasharray={`${segment.value} ${100 - segment.value}`} strokeDashoffset={25 - currentOffset} />; })}
+      </svg>
+      <div className="donut-center"><b>{total}</b><span>결함</span></div>
+    </div>
   );
 }
 
 function DefectStatistics({ defects }: { defects: Defect[] }) {
-  const categoryDefinitions = [['Crack', '균열', '#4F7CF7'], ['Joint Defect', '이음부 결함', '#8B5CF6'], ['Corrosion', '부식', '#F39C12'], ['Blockage', '막힘', '#E74C3C'], ['Surface Damage', '표면 손상', '#2ECC71']] as const;
+  const categoryDefinitions = [['Crack', '균열', '#4F7CF7'], ['Joint Defect', '이음부 결함', '#8B5CF6'], ['Surface Damage', '표면 손상', '#2ECC71']] as const;
   const categories = categoryDefinitions.map(([name, label, color]) => {
     const count = defects.filter((item) =>
       item.type.toLowerCase().includes(name.toLowerCase().split(' ')[0])
@@ -642,26 +702,20 @@ function DashboardPage({ defects, robotState, onRobotAction, setPage, live, aiSu
 }
 
 function RobotLog({ events, active, onForceStop }: { events: RobotEvent[]; active: boolean; onForceStop: () => void }) {
-  return <article className="card log-card"><div className="section-header"><div><h2>로봇 로그</h2></div><button type="button" className="force-stop-button" disabled={!active} onClick={onForceStop}><CircleStop size={17} /><span>강제 중지</span></button></div><div className="log-list">{events.length === 0 ? <div className="empty-state">{active ? '수신된 로봇 이벤트가 없습니다.' : '검사 시작 후 실시간 로그가 표시됩니다.'}</div> : events.map((event) => <div className={`log-item ${event.level}`} key={event.id}><time>{event.time}</time><i /><div><strong>{eventCategoryLabel(event.category)}</strong><span>{event.message}</span></div></div>)}</div></article>;
+  const dragScroll = useDragScroll<HTMLDivElement>();
+  return <article className="card log-card"><div className="section-header"><div><h2>로봇 로그</h2></div><button type="button" className="force-stop-button" disabled={!active} onClick={onForceStop}><CircleStop size={17} /><span>강제 중지</span></button></div><div className="log-list draggable-scroll" {...dragScroll}>{events.length === 0 ? <div className="empty-state">{active ? '수신된 로봇 이벤트가 없습니다.' : '검사 시작 후 실시간 로그가 표시됩니다.'}</div> : events.map((event) => <div className={`log-item ${event.level}`} key={event.id}><time>{event.time}</time><i /><div><strong>{eventCategoryLabel(event.category)}</strong><span>{event.message}</span></div></div>)}</div></article>;
 }
 
 function DefectTable({ defects, selected, setSelected }: { defects: Defect[]; selected: Defect | null; setSelected: (defect: Defect) => void }) {
-  const [page, setPage] = useState(1);
-  const itemsPerPage = 3;
-  const totalPages = Math.max(1, Math.ceil(defects.length / itemsPerPage));
-  const visibleDefects = defects.slice((page - 1) * itemsPerPage, page * itemsPerPage);
-  useEffect(() => {
-    setPage((current) => Math.min(current, totalPages));
-  }, [totalPages]);
+  const dragScroll = useDragScroll<HTMLDivElement>();
   return (
     <article className="card defect-table-card">
       <div className="section-header"><div><h2>탐지 결함 목록</h2></div></div>
-      <div className="table-scroll"><table className="defect-table"><thead><tr><th>결함 이미지</th><th>결함 유형</th><th>심각도</th><th>거리</th><th>탐지 시각</th><th>신뢰도</th><th>상태</th></tr></thead><tbody>
+      <div className="table-scroll draggable-scroll" {...dragScroll}><table className="defect-table"><thead><tr><th>결함 이미지</th><th>결함 유형</th><th>심각도</th><th>거리</th><th>탐지 시각</th><th>신뢰도</th><th>상태</th></tr></thead><tbody>
         {defects.length === 0
           ? <tr><td colSpan={7}><div className="empty-state">현재 세션에서 조회된 결함이 없습니다.</div></td></tr>
-          : visibleDefects.map((defect) => <tr key={defect.id} className={selected?.id === defect.id ? 'selected' : ''} onClick={() => setSelected(defect)}><td><div className="defect-thumb">{defect.image && <img src={defect.image} alt="" onError={(event) => { event.currentTarget.style.display = 'none'; }} />}<span>{defect.id}</span></div></td><td><strong>{defectTypeLabel(defect.type)}</strong></td><td><span className={severityStyle[defect.severity]}>{severityLabel[defect.severity]}</span></td><td>{defect.distance}</td><td>{defect.time}</td><td><div className="confidence-cell"><strong>{defect.confidence === undefined ? '--' : `${defect.confidence.toFixed(1)}%`}</strong><div><i style={{ width: `${defect.confidence ?? 0}%` }} /></div></div></td><td><span className="status-text"><StatusDot online={defect.severity !== 'Critical'} />{defectStatusLabel(defect.status)}</span></td></tr>)}
+          : defects.map((defect) => <tr key={defect.id} className={selected?.id === defect.id ? 'selected' : ''} onClick={() => setSelected(defect)}><td><div className="defect-thumb">{defect.image && <img src={defect.image} alt="" onError={(event) => { event.currentTarget.style.display = 'none'; }} />}<span>{defect.id}</span></div></td><td><strong>{defectTypeLabel(defect.type)}</strong></td><td><span className={severityStyle[defect.severity]}>{severityLabel[defect.severity]}</span></td><td>{defect.distance}</td><td>{defect.time}</td><td><div className="confidence-cell"><strong>{defect.confidence === undefined ? '--' : `${defect.confidence.toFixed(1)}%`}</strong><div><i style={{ width: `${defect.confidence ?? 0}%` }} /></div></div></td><td><span className="status-text"><StatusDot online={defect.severity !== 'Critical'} />{defectStatusLabel(defect.status)}</span></td></tr>)}
       </tbody></table></div>
-      <div className="monitoring-pagination"><button type="button" aria-label="이전 페이지" disabled={page <= 1 || defects.length === 0} onClick={() => setPage((current) => Math.max(1, current - 1))}><ArrowLeft size={17} /></button><span><strong>{page}</strong> / {totalPages}</span><button type="button" aria-label="다음 페이지" disabled={page >= totalPages || defects.length === 0} onClick={() => setPage((current) => Math.min(totalPages, current + 1))}><ArrowRight size={17} /></button></div>
     </article>
   );
 }
@@ -669,18 +723,6 @@ function DefectTable({ defects, selected, setSelected }: { defects: Defect[]; se
 function ReportDefectList({ defects, report, events, onDefectUpdate }: { defects: Defect[]; report: CloudReport | null; events: RobotEvent[]; onDefectUpdate: (defect: Defect) => void }) {
   const severityGrade: Record<Severity, string> = { Critical: '1등급 (심각)', Warning: '2등급 (주의)', Normal: '3등급 (경미)' };
   const [updatingDefectId, setUpdatingDefectId] = useState<string | null>(null);
-  const [page, setPage] = useState(1);
-  const itemsPerPage = 1;
-  const totalPages = Math.max(1, Math.ceil(defects.length / itemsPerPage));
-  const pageStart = defects.length === 0 ? 0 : (page - 1) * itemsPerPage + 1;
-  const pageEnd = Math.min(page * itemsPerPage, defects.length);
-  const visibleDefects = defects.slice((page - 1) * itemsPerPage, page * itemsPerPage);
-  useEffect(() => {
-    setPage((current) => Math.min(current, totalPages));
-  }, [totalPages]);
-  useEffect(() => {
-    setPage(1);
-  }, [report?.id]);
   const repairStatusLabel = (status: string) => {
     const normalized = status.toUpperCase();
     if (normalized === 'IN_PROGRESS') return '보수 중';
@@ -719,7 +761,7 @@ function ReportDefectList({ defects, report, events, onDefectUpdate }: { defects
       <div className="report-defect-list-body">
         {defects.length === 0
           ? <div className="empty-state">선택한 보고서에서 조회된 결함이 없습니다.</div>
-          : visibleDefects.map((defect) => (
+          : defects.map((defect) => (
             <article className="report-defect-detail" key={defect.id}>
               <div className="report-defect-visual">
                 {defect.image ? <img src={defect.image} alt={`${defectTypeLabel(defect.type)} 결함`} onError={(event) => { event.currentTarget.style.display = 'none'; }} /> : <div className="report-defect-image-empty">결함 이미지 없음</div>}
@@ -735,14 +777,6 @@ function ReportDefectList({ defects, report, events, onDefectUpdate }: { defects
               </div>
             </article>
           ))}
-      </div>
-      <div className="report-defect-pagination">
-        <span>전체 {defects.length}건 중 {pageStart}-{pageEnd}건 표시 중</span>
-        <div>
-          <button type="button" aria-label="이전 페이지" disabled={page <= 1 || defects.length === 0} onClick={() => setPage((current) => Math.max(1, current - 1))}><ArrowLeft size={16} /></button>
-          <strong>{page}</strong>
-          <button type="button" aria-label="다음 페이지" disabled={page >= totalPages || defects.length === 0} onClick={() => setPage((current) => Math.min(totalPages, current + 1))}><ArrowRight size={16} /></button>
-        </div>
       </div>
     </section>
   );
@@ -828,7 +862,6 @@ function ReportPage({ session, report: initialReport, reports }: { session: Clou
   const [selectedDate, setSelectedDate] = useState(defaultDate);
   const [selectedReportId, setSelectedReportId] = useState(initialReport ? String(initialReport.id) : '');
   const [calendarOpen, setCalendarOpen] = useState(false);
-  const [shareMenuOpen, setShareMenuOpen] = useState(false);
   const [downloadingPdf, setDownloadingPdf] = useState(false);
   const [calendarMonth, setCalendarMonth] = useState(() => {
     const date = defaultDate ? new Date(`${defaultDate}T00:00:00`) : new Date();
@@ -882,9 +915,7 @@ function ReportPage({ session, report: initialReport, reports }: { session: Clou
       link.click();
       link.remove();
       URL.revokeObjectURL(blobUrl);
-      setShareMenuOpen(false);
     } catch {
-      setShareMenuOpen(false);
     } finally {
       setDownloadingPdf(false);
     }
@@ -907,7 +938,7 @@ function ReportPage({ session, report: initialReport, reports }: { session: Clou
           <div className="report-filter"><span>날짜</span><div className="report-date-control"><input type="text" value={selectedDate || '날짜 선택'} readOnly /><button type="button" aria-label="달력 열기" onClick={() => setCalendarOpen((open) => !open)}><CalendarDays size={18} /></button>{calendarOpen && <div className="report-calendar"><div className="report-calendar-header"><button type="button" aria-label="이전 달" onClick={() => setCalendarMonth(new Date(calendarYear, calendarMonthIndex - 1, 1))}><ArrowLeft size={16} /></button><strong>{calendarYear}년 {calendarMonthIndex + 1}월</strong><button type="button" aria-label="다음 달" onClick={() => setCalendarMonth(new Date(calendarYear, calendarMonthIndex + 1, 1))}><ArrowRight size={16} /></button></div><div className="report-calendar-weekdays">{['일', '월', '화', '수', '목', '금', '토'].map((day) => <span key={day}>{day}</span>)}</div><div className="report-calendar-days">{calendarDays.map((day, index) => day === null ? <i key={`blank-${index}`} /> : (() => { const dateKey = calendarDateKey(day); const hasReport = reportDates.has(dateKey); return <button type="button" key={dateKey} className={`${hasReport ? 'has-report' : ''} ${selectedDate === dateKey ? 'selected' : ''}`} onClick={() => { setSelectedDate(dateKey); setSelectedReportId(''); setCalendarOpen(false); }}>{day}</button>; })())}</div></div>}</div></div>
           <label className="report-filter"><span>보고서 선택</span><select value={selectedReportId} onChange={(event) => setSelectedReportId(event.target.value)}><option value="">선택</option>{reportsForDate.map((item) => <option key={String(item.id)} value={String(item.id)}>{item.report_no ?? `보고서 ${item.id}`} · {item.region ?? `세션 ${item.session_id}`}</option>)}</select></label>
         </div>
-        <div className="report-actions report-share"><button className="primary-button" disabled={!report} onClick={() => setShareMenuOpen((open) => !open)}>보고서 공유</button>{shareMenuOpen && report && <div className="report-share-menu"><button type="button" disabled={downloadingPdf} onClick={() => void downloadReportPdf()}>{downloadingPdf ? 'PDF 생성 중' : 'PDF 내보내기'}</button></div>}</div>
+        <div className="report-actions report-share"><button className="primary-button" disabled={!report || downloadingPdf} onClick={() => void downloadReportPdf()}>{downloadingPdf ? 'PDF 생성 중' : '보고서 공유'}</button></div>
       </div>
       <div className="report-kpis"><article className="card"><span>검사 거리</span><strong>{inspectedDistance > 0 ? inspectedDistance.toFixed(1) : '--'} <small>m</small></strong><small>결함 최종 위치 기준</small></article><article className="card"><span>전체 결함</span><strong>{report?.total_defect_count ?? reportDefects.length}</strong><small>심각 결함 {report?.critical_defect_count ?? critical}건</small></article><article className="card"><span>검사 시간</span><strong>{durationLabel}</strong><small>{missionStateLabel(session?.status)}</small></article></div>
       <ReportDefectList defects={reportDefects} report={report} events={reportEvents} onDefectUpdate={(updatedDefect) => setReportDefects((current) => current.map((item) => item.id === updatedDefect.id ? updatedDefect : item))} />
