@@ -134,8 +134,15 @@ def to_update_payload(summary: ReportSummary) -> dict[str, Any]:
             }
             for observation in summary.observations
         ],
+        # 환경부 지침 제6장: 조사구간 값은 소수 상태점수다. 정수 등급은 함께 저장해
+        # 양식과 집계표가 둘 다 쓸 수 있게 한다.
         "structural_grade": summary.grades.structural,
         "operational_grade": summary.grades.operational,
+        "structural_grade_class": summary.grades.structural_grade,
+        "operational_grade_class": summary.grades.operational_grade,
+        "segment_count": summary.grades.segment_count,
+        "segment_length_m": summary.grades.segment_length_m,
+        "grade_scores_estimated": summary.grades.uses_estimated_scores,
         "summary_model": summary.source_model,
     }
 
@@ -182,7 +189,12 @@ class ReportSummaryService:
 
     def build(self, report: dict[str, Any], defects: list[dict[str, Any]]) -> ReportSummary:
         facts = build_session_facts(report, defects)
-        grades = compute_grades(facts)
+        # 단위구간 길이는 관종에서, 구간 개수는 관로 연장에서 나온다(환경부 지침 1.1.1).
+        grades = compute_grades(
+            facts,
+            pipe_type=report.get("pipe_type"),
+            pipe_length_m=report.get("pipe_length_m") or report.get("total_distance_m"),
+        )
 
         if facts.dropped_defect_count:
             logger.warning(

@@ -28,7 +28,12 @@ NARRATIVE_SYSTEM_PROMPT = (
     "recommendations는 조치 권고를 1~4개 항목으로 각각 한 문장씩 쓴다. "
     + _STYLE_RULE
     + "입력에 없는 거리, 수치, 결함 종류, 관 규격, 맨홀 정보를 만들지 않는다. "
-    "상태등급은 이미 계산되어 입력으로 주어지므로 다시 판정하지 않고 그대로 인용한다. "
+    # 상태등급은 환경부 지침 절차대로 코드가 계산한 값이다. 모델이 다시 판정하면
+    # 근거를 댈 수 없는 숫자가 보고서에 남는다.
+    "상태등급은 환경부 지침에 따라 이미 산정되어 입력으로 주어지므로 "
+    "다시 판정하거나 다른 값으로 바꾸지 않고 그대로 인용한다. "
+    "조사구간 상태는 등급이 아니라 상태점수(소수 가능)이므로 점수로 인용하고, "
+    "필요하면 함께 주어진 환산 등급과 상태 표현을 덧붙인다. "
     "보고서 문체를 유지하고 이모지나 마크다운 기호를 쓰지 않는다. "
     '반드시 {"assessment":"평가 문단","recommendations":["권고1","권고2"]} JSON만 출력한다.'
 )
@@ -111,12 +116,25 @@ def first_json_object(text: str) -> dict[str, Any] | None:
 
 def build_narrative_payload(facts: SessionFacts, grades: StateGrades) -> dict[str, Any]:
     """모델에게 보여줄 세션 데이터. 여기 없는 값은 모델도 알 수 없다."""
+    from .grading import grade_state, grade_urgency
+
     payload: dict[str, Any] = {
         "region": facts.region,
         "defectTotal": facts.defect_total,
         "omittedDefectCount": facts.dropped_defect_count,
-        "structuralGrade": grades.structural,
-        "operationalGrade": grades.operational,
+        # 환경부 지침 제6장. 조사구간 값은 등급이 아니라 상태점수(단위구간 등급의 평균)다.
+        "surveySection": {
+            "segmentCount": grades.segment_count,
+            "segmentLengthM": grades.segment_length_m,
+            "structuralScore": grades.structural,
+            "operationalScore": grades.operational,
+        },
+        "structuralGrade": grades.structural_grade,
+        "structuralState": grade_state(grades.structural_grade),
+        "structuralUrgency": grade_urgency(grades.structural_grade),
+        "operationalGrade": grades.operational_grade,
+        "operationalState": grade_state(grades.operational_grade),
+        "operationalUrgency": grade_urgency(grades.operational_grade),
         "defects": [
             {
                 "positionM": defect.position_m,
