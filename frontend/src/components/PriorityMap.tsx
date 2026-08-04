@@ -854,7 +854,7 @@ export default function PriorityMap({
   return (
     // section 입니다. 셸이 이미 <main> 을 두고 있어서 여기서 또 열면
     // 문서에 main 이 두 개가 됩니다.
-    <section className="flex-1 p-6 max-w-[1400px] w-full mx-auto">
+    <section className="priority-page-shell flex-1 p-6 w-full">
       {/* 상단: 제목 + 선택 동 검사 시작 */}
       <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
         <h2 className="text-lg font-bold text-[#1a1b20] flex items-center gap-2">
@@ -956,13 +956,13 @@ export default function PriorityMap({
         )}
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-[1fr_380px] gap-4 items-start">
+      <div className="priority-layout grid gap-4 items-start">
         {/* 지도 */}
         <div
           ref={mapBoxRef}
           className="relative bg-white border border-[#e2e2e9] rounded-xl shadow-sm overflow-hidden"
         >
-          <div ref={mapContainerRef} className="w-full h-[640px]" />
+          <div ref={mapContainerRef} className="priority-map-frame w-full" />
           {!enriched && !loadError && (
             <div className="absolute inset-0 flex items-center justify-center bg-white text-sm text-[#737782]">
               경계·순위 데이터를 불러오는 중… (1.3 MB, 최초 1회)
@@ -1091,7 +1091,7 @@ export default function PriorityMap({
         </div>
 
         {/* 우측 패널 */}
-        <div className="bg-white border border-[#e2e2e9] rounded-xl shadow-sm overflow-hidden">
+        <div className="priority-side-panel bg-white border border-[#e2e2e9] rounded-xl shadow-sm overflow-hidden">
           {dongSgg ? (
             <DongListPanel
               districtName={dongDistrictName}

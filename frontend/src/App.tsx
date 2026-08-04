@@ -201,8 +201,8 @@ const navItems: Array<{ id: Page; label: string; icon: typeof LayoutDashboard }>
   { id: 'priority', label: '우선순위', icon: MapPin },
   { id: 'dashboard', label: '대시보드', icon: LayoutDashboard },
   { id: 'monitoring', label: '모니터링', icon: Activity },
-  { id: 'report', label: '보고서', icon: FileBarChart },
   { id: 'threeD', label: '3D', icon: Box },
+  { id: 'report', label: '보고서', icon: FileBarChart },
 ];
 
 const severityStyle: Record<Severity, string> = {
@@ -909,7 +909,7 @@ function ReportPage({ session, report: initialReport, reports }: { session: Clou
         </div>
         <div className="report-actions report-share"><button className="primary-button" disabled={!report} onClick={() => setShareMenuOpen((open) => !open)}>보고서 공유</button>{shareMenuOpen && report && <div className="report-share-menu"><button type="button" disabled={downloadingPdf} onClick={() => void downloadReportPdf()}>{downloadingPdf ? 'PDF 생성 중' : 'PDF 내보내기'}</button></div>}</div>
       </div>
-      <div className="report-kpis"><article className="card"><span>관로 건전도 점수</span><strong className="blue-text">--</strong><small>서버 보고서에 점수 필드 없음</small></article><article className="card"><span>검사 거리</span><strong>{inspectedDistance > 0 ? inspectedDistance.toFixed(1) : '--'} <small>m</small></strong><small>결함 최종 위치 기준</small></article><article className="card"><span>전체 결함</span><strong>{report?.total_defect_count ?? reportDefects.length}</strong><small>심각 결함 {report?.critical_defect_count ?? critical}건</small></article><article className="card"><span>검사 시간</span><strong>{durationLabel}</strong><small>{missionStateLabel(session?.status)}</small></article></div>
+      <div className="report-kpis"><article className="card"><span>검사 거리</span><strong>{inspectedDistance > 0 ? inspectedDistance.toFixed(1) : '--'} <small>m</small></strong><small>결함 최종 위치 기준</small></article><article className="card"><span>전체 결함</span><strong>{report?.total_defect_count ?? reportDefects.length}</strong><small>심각 결함 {report?.critical_defect_count ?? critical}건</small></article><article className="card"><span>검사 시간</span><strong>{durationLabel}</strong><small>{missionStateLabel(session?.status)}</small></article></div>
       <ReportDefectList defects={reportDefects} report={report} events={reportEvents} onDefectUpdate={(updatedDefect) => setReportDefects((current) => current.map((item) => item.id === updatedDefect.id ? updatedDefect : item))} />
     </section>
   );
