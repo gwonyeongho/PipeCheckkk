@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parent.parent
 SUITES: list[tuple[str, str, list[str]]] = [
     ("scoring.grading", "scoring.grading", []),
     ("collectors.subsidence", "collectors.subsidence", []),
+    ("collectors.geocode", "collectors.geocode", []),
     ("collectors.rainfall", "collectors.rainfall", []),
     ("collectors.population", "collectors.population", []),
     ("collectors.manhole", "collectors.manhole", []),

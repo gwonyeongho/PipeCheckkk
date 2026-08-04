@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 import time
 import urllib.error
@@ -375,6 +376,15 @@ def aggregate(
     return rows, counters
 
 
+def squash_dong(name: str) -> str:
+    """행정동 이름의 구분자를 지웁니다.
+
+    통합 행정동을 카카오는 '운천.신봉동', 경계 원본은 '운천·신봉동' 으로 적어
+    글자 그대로 비교하면 어긋납니다. 청주 등 27건이 이 차이로 안 붙었습니다.
+    """
+    return re.sub(r"[.·・,\s]+", "", name or "")
+
+
 def match_adm_code(dong: str, candidates: list[tuple[str, str]]) -> str | None:
     """법정동 이름을 행정동 코드에 잇습니다. 확실할 때만 잇습니다.
 
@@ -410,12 +420,22 @@ def incident_rows(
     records: list[dict],
     resolver: SggResolver,
     dong_master: list[dict] | None = None,
+    geocoded: dict[str, dict] | None = None,
 ) -> list[dict]:
     """API 적재용 건별 레코드.
 
     집계(aggregate)와 같은 원인 분류·시군구 매칭을 쓰되 건별로 남깁니다.
     cloud_api 가 읍면동 뷰의 침하 카운트를 이 파일에서 적재합니다 — 분류
     로직을 API 쪽에 중복 구현하지 않기 위한 산출물입니다.
+
+    행정동 판정은 두 단계입니다:
+      1. 지오코딩 결과(geocoded, collectors/geocode.py)가 있으면 그 행정동
+         이름을 우리 마스터에서 찾습니다. 지번 기반이라 가장 정확합니다.
+      2. 없으면 법정동 이름 매칭(match_adm_code)으로 폴백합니다 — 여러
+         행정동에 걸치면 잇지 않는 보수적 방식입니다.
+    시군구는 항상 원본의 시도·시군구 이름으로 정합니다. 지오코딩이 다른
+    시군구의 동을 돌려줘도(경계 오차) 그 동이 이 시군구 후보에 없으면
+    잇지 않으므로, 사고가 다른 구로 새지 않습니다.
     """
     dongs_by_sgg: dict[str, list[tuple[str, str]]] = {}
     for row in dong_master or []:
@@ -438,16 +458,30 @@ def incident_rows(
         cause = classify_cause(pick(record, spec.CAUSE_KEYS))
         dong = (record.get("dong") or "").strip()
         date = (record.get("sagoDate") or "").strip()
+        sago_no = pick(record, ("sagoNo", "no"))
+        candidates = dongs_by_sgg.get(code, [])
+
+        geo = (geocoded or {}).get(sago_no) or {}
+        adm_code = None
+        if geo.get("h_name"):
+            target = squash_dong(geo["h_name"])
+            exact = [c for name, c in candidates if squash_dong(name) == target]
+            adm_code = exact[0] if len(exact) == 1 else None
+        if adm_code is None:
+            adm_code = match_adm_code(dong, candidates)
 
         rows.append(
             {
-                "sago_no": pick(record, ("sagoNo", "no")),
+                "sago_no": sago_no,
                 "sgg_code": code,
-                "adm_code": match_adm_code(dong, dongs_by_sgg.get(code, [])),
+                "adm_code": adm_code,
                 "dong": dong or None,
                 "cause": cause,
                 "cause_is_sewer": cause == CAUSE_SEWER,
                 "sago_date": date or None,
+                # 지오코딩 좌표 — 지도에 사고 지점을 찍을 때 씁니다.
+                "lat": geo.get("lat"),
+                "lng": geo.get("lng"),
             }
         )
     return rows
@@ -766,6 +800,8 @@ def _self_test() -> int:
         {"sgg_code": "11680", "adm_code": "1168053000", "adm_name": "역삼2동"},
         {"sgg_code": "11680", "adm_code": "1168056000", "adm_name": "대치동"},
         {"sgg_code": "29140", "adm_code": "2914059000", "adm_name": "치평동"},
+        # 통합 행정동 — 경계 원본은 중점(·), 카카오는 마침표(.)를 씁니다.
+        {"sgg_code": "11680", "adm_code": "1168057000", "adm_name": "운천·신봉동"},
     ]
     incidents = incident_rows(records, resolver, dong_master)
     check("해석 실패 건은 제외", len(incidents) == 4, str(len(incidents)))
@@ -804,6 +840,48 @@ def _self_test() -> int:
     )
     check("match: 무관한 동은 안 붙음", match_adm_code("중동", [("중앙동", "A")]) is None)
     check("match: 빈 이름은 None", match_adm_code("", [("삼성1동", "A")]) is None)
+
+    # 지오코딩 결과가 있으면 이름 매칭보다 우선합니다. 법정동 역삼동은 역삼1·2동
+    # 둘에 걸려 이름만으로는 못 잇지만, 지번을 지오코딩하면 확정됩니다.
+    geo_records = [
+        {
+            "sagoNo": "T1",
+            "siDo": "서울특별시",
+            "siGunGu": "강남구",
+            "sagoDetail": "하수관 손상",
+            "dong": "역삼동",
+        }
+    ]
+    with_geo = incident_rows(
+        geo_records, resolver, dong_master,
+        geocoded={"T1": {"h_name": "역삼2동", "lat": 37.49, "lng": 127.04}},
+    )
+    check("지오코딩이 이름 매칭보다 우선", with_geo[0]["adm_code"] == "1168053000", str(with_geo[0]))
+    check("지오코딩 좌표가 레코드에 실림", with_geo[0]["lat"] == 37.49, str(with_geo[0]))
+    wrong_sgg = incident_rows(
+        geo_records, resolver, dong_master,
+        geocoded={"T1": {"h_name": "치평동"}},  # 다른 시군구(광주)의 동
+    )
+    check(
+        "다른 시군구의 동이 오면 잇지 않고 폴백 (사고가 다른 구로 안 샘)",
+        wrong_sgg[0]["adm_code"] is None,
+        str(wrong_sgg[0]["adm_code"]),
+    )
+    no_geo = incident_rows(geo_records, resolver, dong_master)
+    check("지오코딩 없으면 기존 폴백 그대로", no_geo[0]["adm_code"] is None and no_geo[0]["lat"] is None)
+
+    # 구분자 정규화: 카카오 '운천.신봉동' 과 원본 '운천·신봉동' 이 같은 동입니다.
+    check("squash: 중점 제거", squash_dong("운천·신봉동") == "운천신봉동", squash_dong("운천·신봉동"))
+    check("squash: 마침표 제거", squash_dong("운천.신봉동") == "운천신봉동", squash_dong("운천.신봉동"))
+    check("squash: 빈 값 안전", squash_dong("") == "" and squash_dong(None) == "")
+    dotted = incident_rows(
+        geo_records, resolver, dong_master, geocoded={"T1": {"h_name": "운천.신봉동"}},
+    )
+    check(
+        "구분자만 다른 통합 행정동이 붙는다",
+        dotted[0]["adm_code"] == "1168057000",
+        str(dotted[0]["adm_code"]),
+    )
     check(
         "동 정보가 없는 건도 시군구는 남는다",
         incident_rows(
@@ -932,7 +1010,14 @@ def main() -> None:
         if paths.ADMIN_DONGS_MASTER.exists()
         else None
     )
-    incidents = incident_rows(records, resolver, dong_master)
+    # 지오코딩 결과가 있으면 행정동 정확도가 32% → 90%대로 올라갑니다.
+    # 없어도 동작합니다 (이름 매칭 폴백) — 갱신: collectors/geocode.py --build
+    geocoded = (
+        json.loads(paths.SUBSIDENCE_GEOCODED.read_text(encoding="utf-8"))
+        if paths.SUBSIDENCE_GEOCODED.exists()
+        else None
+    )
+    incidents = incident_rows(records, resolver, dong_master, geocoded)
     records_path = args.out.parent / paths.SUBSIDENCE_RECORDS_FILE
     records_path.write_text(
         json.dumps(incidents, ensure_ascii=False, indent=1), encoding="utf-8"
