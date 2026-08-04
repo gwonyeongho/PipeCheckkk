@@ -37,7 +37,7 @@ class DefectObservation(BaseModel):
     severity: str
     # 탐지 결과(JSON) 기반 서술. 코드가 만든다.
     description: str
-    # 사진만 보고 쓴 묘사. 탐지 결과를 주지 않고 받으므로 라벨에 끌려가지 않는다.
+    # 사진을 보고 쓴 묘사. 탐지 결과는 참고로만 주고 확인 여부를 판단하게 한다.
     photo_description: str | None = None
     source: Literal["vision", "metadata"] = "metadata"
     failure_code: str | None = None

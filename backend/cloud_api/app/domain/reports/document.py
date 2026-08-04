@@ -127,7 +127,8 @@ def build_rows(
                 "판독 소견 미생성."
             )
 
-        # 사진 묘사는 탐지 결과를 주지 않고 받은 문장이라 위 서술과 어긋날 수 있다.
+        # 사진 묘사는 탐지 결과를 참고 자료로만 준 뒤 사진에서 확인하게 한 문장이라
+        # 위 서술과 어긋날 수 있다 — 탐지된 결함이 사진에서 확인되지 않는 경우다.
         # 어긋나는 것 자체가 검수 신호이므로 합치지 않고 따로 싣는다.
         photo_description = observation.get("photo_description")
         if not photo_description:

@@ -43,6 +43,12 @@ server {
     # 백엔드 API (cloud-api 컨테이너)
     location /api/ {
         proxy_pass http://127.0.0.1:8001;
+        # 보고서 PDF 생성이 nginx 기본값 60초를 넘긴다. 결함 3건 기준으로 WeasyPrint
+        # 렌더가 58초, 여기에 요약 생성(LLM)이 붙으면 확실히 초과한다 — 결함 1건당
+        # 비전 호출 1회이므로 결함이 늘면 더 길어진다. 이 값이 없으면 프론트의
+        # 「보고서 출력」이 504 로 실패한다. 서버는 끝까지 렌더하므로 로그에는 흔적이
+        # 남지 않아 원인을 찾기 어렵다.
+        proxy_read_timeout 300s;
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;

@@ -295,7 +295,7 @@ class ReportSummaryService:
             try:
                 response = self.provider.complete(
                     system_prompt=PHOTO_SYSTEM_PROMPT,
-                    user_payload=build_photo_payload(),
+                    user_payload=build_photo_payload(defect),
                     image=image,
                     # 추론 모델(gpt-5.x)은 이 한도에 추론 토큰까지 포함시킨다.
                     # 512로 두면 추론에 다 쓰고 본문이 비어 오는 경우가 생긴다.
