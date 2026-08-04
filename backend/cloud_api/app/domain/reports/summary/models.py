@@ -106,7 +106,8 @@ class DefectObservation(BaseModel):
     나왔다). 비교는 보고서를 읽는 사람이 한다.
 
     - `description` — 탐지 결과(JSON) 기반. 코드가 만들며 모델이 관여하지 않는다.
-    - `photo_description` — 사진만 보고 쓴 묘사. 탐지 결과를 주지 않고 받는다.
+    - `photo_description` — 사진을 보고 쓴 묘사. 탐지 결과를 참고로만 주고,
+      사진에서 확인되는지 판단하게 한다. 확인되지 않으면 그렇게 쓰도록 허용한다.
       사진을 못 읽었으면 `None`이고 `failure_code`에 이유가 담긴다.
     """
 
