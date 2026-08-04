@@ -1,0 +1,232 @@
+"""결함별 크롭 — 다른 결함이 안 보이는 선에서 가장 크게 잘라낸다.
+
+탐지 모델이 한 프레임에서 결함 여러 개를 찾으면, 결함마다 그 결함만 담긴 사진이
+있어야 한다. 바운딩 박스에 딱 맞춰 자르면 주변 맥락(관 벽면, 물 흐름, 결함의 연장
+방향)이 사라져 판독 품질이 떨어지므로, **다른 결함 박스에 닿기 직전까지** 사방으로
+넓힌다.
+"""
+
+from __future__ import annotations
+
+import io
+import logging
+from dataclasses import dataclass
+from pathlib import Path
+from uuid import uuid4
+
+logger = logging.getLogger(__name__)
+
+# 크롭 저장 형식. 판독에 넘길 때 다시 축소되므로 여기서는 화질을 넉넉히 남긴다.
+CROP_FORMAT = "JPEG"
+CROP_QUALITY = 90
+
+# 막는 결함에서 물러날 여유(픽셀). 이미지 짧은 변의 3%를 쓰되 최소 24px.
+#
+# 좌표상 겹치지 않게만 자르면 **렌더된 주석이 새어 들어온다.** 탐지 결과가 그려진
+# 프레임에서는 라벨 글자가 박스 **위쪽**에, 테두리가 박스 경계 바깥으로 그려지기
+# 때문이다. 실측에서 크롭 세 장 모두에 옆 결함의 라벨이 걸렸다.
+MIN_OBSTACLE_MARGIN_PX = 24
+OBSTACLE_MARGIN_RATIO = 0.03
+
+
+def obstacle_margin(image_width: int, image_height: int) -> float:
+    """이미지 크기에 맞춘 여유. 큰 프레임은 라벨도 크게 그려진다."""
+    return max(
+        float(MIN_OBSTACLE_MARGIN_PX),
+        round(min(image_width, image_height) * OBSTACLE_MARGIN_RATIO),
+    )
+
+
+@dataclass(frozen=True)
+class Box:
+    """픽셀 좌표. x2 > x1, y2 > y1 을 전제한다."""
+
+    x1: float
+    y1: float
+    x2: float
+    y2: float
+
+    @property
+    def width(self) -> float:
+        return self.x2 - self.x1
+
+    @property
+    def height(self) -> float:
+        return self.y2 - self.y1
+
+    def overlaps_x(self, other: "Box") -> bool:
+        return other.x1 < self.x2 and other.x2 > self.x1
+
+    def overlaps_y(self, other: "Box") -> bool:
+        return other.y1 < self.y2 and other.y2 > self.y1
+
+
+def _expand_one(
+    rect: Box,
+    direction: str,
+    others: list[Box],
+    image_width: int,
+    image_height: int,
+    gap: float,
+) -> Box:
+    """한 방향으로 최대한 넓힌다. 다른 결함에 닿으면 `gap`만큼 앞에서 멈춘다.
+
+    현재 사각형을 기준으로 막는 결함을 판정하므로, 앞선 확장으로 범위에 새로 들어온
+    결함도 제대로 막는다. 확장만 하므로 `target` 포함은 자동으로 유지된다.
+    """
+    if direction == "left":
+        limits = [
+            other.x2 + gap
+            for other in others
+            if rect.overlaps_y(other) and other.x1 < rect.x2
+        ]
+        return Box(min(rect.x1, max([0.0, *limits])), rect.y1, rect.x2, rect.y2)
+
+    if direction == "right":
+        limits = [
+            other.x1 - gap
+            for other in others
+            if rect.overlaps_y(other) and other.x2 > rect.x1
+        ]
+        return Box(rect.x1, rect.y1, max(rect.x2, min([float(image_width), *limits])), rect.y2)
+
+    if direction == "top":
+        limits = [
+            other.y2 + gap
+            for other in others
+            if rect.overlaps_x(other) and other.y1 < rect.y2
+        ]
+        return Box(rect.x1, min(rect.y1, max([0.0, *limits])), rect.x2, rect.y2)
+
+    limits = [
+        other.y1 - gap for other in others if rect.overlaps_x(other) and other.y2 > rect.y1
+    ]
+    return Box(rect.x1, rect.y1, rect.x2, max(rect.y2, min([float(image_height), *limits])))
+
+
+# 네 방향을 넓히는 순서. 순서가 결과를 크게 바꾼다 — 예를 들어 위아래로 먼저 넓히면
+# 옆에 있는 결함을 세로 범위에서 피할 수 있어 훨씬 큰 사각형이 나온다. 전부 시도해서
+# 면적이 가장 큰 것을 고른다(24가지뿐이라 비용은 무시할 수준).
+_DIRECTIONS = ("left", "right", "top", "bottom")
+
+
+def expand_without_others(
+    target: Box,
+    others: list[Box],
+    *,
+    image_width: int,
+    image_height: int,
+    margin: float | None = None,
+) -> Box:
+    """`target`을 품는 **면적이 가장 큰** 사각형을 찾는다. `others`와는 겹치지 않는다.
+
+    관 전체 구조가 보이도록 최대한 넓게 잡는다. 판독 모델이 결함만 확대해서 보면
+    관 벽면·물 흐름·이음부 같은 맥락을 잃는다.
+
+    막는 결함에서는 `margin`만큼 물러난다. 좌표만 안 겹치게 자르면 렌더된 라벨 글자와
+    테두리가 크롭에 남는다(`obstacle_margin` 주석 참조). 이미지 경계에는 여유를 두지
+    않는다 — 거기엔 남의 주석이 없다.
+
+    여유를 주면 대상 박스를 잘라먹는 배치도 있다. 그때는 여유를 포기하고 박스 경계까지만
+    물러난다 — 대상 결함이 크롭에서 빠지는 것이 더 나쁘다.
+    """
+    from itertools import permutations
+
+    gap = obstacle_margin(image_width, image_height) if margin is None else margin
+    # 여유까지 부풀린 금지 영역. 이걸 건드리는 크롭에는 라벨 글자가 새어 들어온다.
+    forbidden = [
+        Box(other.x1 - gap, other.y1 - gap, other.x2 + gap, other.y2 + gap)
+        for other in others
+    ]
+
+    best: Box | None = None
+    best_key: tuple[int, float] | None = None
+    for order in permutations(_DIRECTIONS):
+        rect = target
+        for direction in order:
+            rect = _expand_one(rect, direction, others, image_width, image_height, gap)
+        rect = Box(
+            max(0.0, rect.x1),
+            max(0.0, rect.y1),
+            min(float(image_width), rect.x2),
+            min(float(image_height), rect.y2),
+        )
+        # 방향별 확장은 그 시점의 사각형만 보므로, 확장하지 않은 변이 우연히 다른 결함
+        # 가까이 남을 수 있다. 면적만 보고 고르면 그런 후보가 이긴다 — 실측에서 세로로
+        # 긴 크롭(429k)이 깨끗한 가로 크롭(390k)을 이기고 옆 라벨을 물고 들어왔다.
+        # 그래서 여유를 지킨 후보를 먼저 고르고, 그다음 면적을 본다.
+        clean = not any(rect.overlaps_x(zone) and rect.overlaps_y(zone) for zone in forbidden)
+        key = (1 if clean else 0, rect.width * rect.height)
+        if best_key is None or key > best_key:
+            best, best_key = rect, key
+
+    if best is None or best.width <= 0 or best.height <= 0:
+        logger.warning("크롭 확장 실패 — 바운딩 박스를 그대로 사용함")
+        return target
+    return best
+
+
+def crop_to_file(
+    source_bytes: bytes,
+    box: Box,
+    output_directory: Path,
+) -> tuple[str, int, int]:
+    """이미지를 잘라 파일로 저장하고 (파일명, 폭, 높이)를 돌려준다."""
+    from PIL import Image
+
+    with Image.open(io.BytesIO(source_bytes)) as opened:
+        source = opened.convert("RGB")
+        cropped = source.crop(
+            (int(box.x1), int(box.y1), int(round(box.x2)), int(round(box.y2)))
+        )
+        buffer = io.BytesIO()
+        cropped.save(buffer, format=CROP_FORMAT, quality=CROP_QUALITY, optimize=True)
+        data = buffer.getvalue()
+        size = cropped.size
+
+    output_directory.mkdir(parents=True, exist_ok=True)
+    filename = f"{uuid4().hex}.jpg"
+    (output_directory / filename).write_bytes(data)
+    return filename, size[0], size[1]
+
+
+def image_size(source_bytes: bytes) -> tuple[int, int]:
+    from PIL import Image
+
+    with Image.open(io.BytesIO(source_bytes)) as opened:
+        return opened.size
+
+
+def parse_detection_text(text: str) -> list[tuple[str, float, Box]]:
+    """YOLO 결과 텍스트를 파싱한다.
+
+        LABEL CONFIDENCE x1 y1 x2 y2
+
+    예: `SURFACE_DAMAGE 0.9931 605 892 841 1023`
+
+    좌표는 원본 이미지의 픽셀이다. 정규화 좌표(0~1)는 받지 않는다 — 둘을 섞으면
+    조용히 잘못된 영역을 자르게 되므로, 애매하면 거부하는 편이 낫다.
+    """
+    parsed: list[tuple[str, float, Box]] = []
+    for line_number, raw in enumerate(text.splitlines(), start=1):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        parts = line.split()
+        if len(parts) != 6:
+            raise ValueError(
+                f"{line_number}번째 줄 형식 오류 — "
+                "'LABEL CONFIDENCE x1 y1 x2 y2' 여야 합니다: " + line
+            )
+        label = parts[0].upper()
+        try:
+            confidence = float(parts[1])
+            x1, y1, x2, y2 = (float(value) for value in parts[2:])
+        except ValueError as error:
+            raise ValueError(f"{line_number}번째 줄 숫자 변환 실패: {line}") from error
+        if x2 <= x1 or y2 <= y1:
+            raise ValueError(f"{line_number}번째 줄 좌표가 뒤집혀 있음: {line}")
+        parsed.append((label, confidence, Box(x1, y1, x2, y2)))
+    if not parsed:
+        raise ValueError("탐지 결과가 비어 있습니다.")
+    return parsed
