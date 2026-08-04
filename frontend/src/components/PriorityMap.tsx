@@ -13,18 +13,16 @@ if (!import.meta.env.DEV) {
   maplibregl.setWorkerUrl(`${import.meta.env.BASE_URL}maplibre/maplibre-gl-worker.mjs`);
 }
 import type { FeatureCollection } from 'geojson';
-import { ChevronRight, Map as MapIcon, RefreshCw } from 'lucide-react';
+import { ChevronRight, Map as MapIcon, Play } from 'lucide-react';
 import {
   getDistrictDongs,
   getDongGeojson,
-  getPriorityBatch,
   getPriorityDistrictDetail,
   getPriorityDistricts,
   getPriorityGeojson,
   getPriorityHistory,
   getPrioritySido,
   getSidoBoundaryGeojson,
-  recalculatePriority,
   type AdminDong,
   type DongGeojson,
   type DongListResponse,
@@ -60,13 +58,13 @@ import {
   SidoListPanel,
 } from './priority/Panels';
 
-interface RecalcState {
-  batchId: string;
-  status: string;
-  message: string;
-}
-
-export default function PriorityMap({ active }: { active: boolean }) {
+export default function PriorityMap({
+  active,
+  onStartInspection,
+}: {
+  active: boolean;
+  onStartInspection: (sectionName: string | null) => void;
+}) {
   const [geojson, setGeojson] = useState<MunicipalityGeojson | null>(null);
   const [sidoBoundary, setSidoBoundary] = useState<SidoBoundaryGeojson | null>(null);
   const [list, setList] = useState<PriorityListResponse | null>(null);
@@ -89,15 +87,10 @@ export default function PriorityMap({ active }: { active: boolean }) {
   const [history, setHistory] = useState<PriorityHistoryResponse | null>(null);
   const [hovered, setHovered] = useState<string | null>(null);
   const [tooltip, setTooltip] = useState<{ x: number; y: number } | null>(null);
-  const [recalc, setRecalc] = useState<RecalcState | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
   const [detailError, setDetailError] = useState<string | null>(null);
   const [dongError, setDongError] = useState<string | null>(null);
   const loadedRef = useRef(false);
-  // state 가드는 POST 응답 후에야 세워져 비행 중 더블클릭이 통과합니다.
-  // ref 는 동기라 두 번째 클릭을 바로 막습니다.
-  const recalcBusyRef = useRef(false);
-  const pollTimerRef = useRef<number | null>(null);
 
   const mapBoxRef = useRef<HTMLDivElement | null>(null);
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
@@ -110,20 +103,6 @@ export default function PriorityMap({ active }: { active: boolean }) {
   const selectedCodeRef = useRef<string | null>(null);
   const dongHoverIdRef = useRef<number | null>(null);
   const enrichedRef = useRef<EnrichedData | null>(null);
-  // 재산정 폴링이 언마운트 뒤에도 setState 하지 않도록.
-  const aliveRef = useRef(true);
-  useEffect(() => {
-    aliveRef.current = true;
-    return () => {
-      aliveRef.current = false;
-      // 언마운트 후 남은 폴링 타이머를 회수합니다.
-      if (pollTimerRef.current != null) {
-        window.clearTimeout(pollTimerRef.current);
-        pollTimerRef.current = null;
-      }
-    };
-  }, []);
-
   // 탭이 처음 열릴 때 한 번만 로드합니다 (GeoJSON 1.28 MB).
   useEffect(() => {
     if (!active || (loadedRef.current && reloadKey === 0)) return;
@@ -794,6 +773,10 @@ export default function PriorityMap({ active }: { active: boolean }) {
     hoveredDong && dongInfo
       ? dongInfo.dongs.find((dong) => dong.adm_code === hoveredDong)
       : undefined;
+  const selectedDongData =
+    selectedDong && dongInfo
+      ? dongInfo.dongs.find((dong) => dong.adm_code === selectedDong)
+      : undefined;
   const hoveredName = useMemo(() => {
     if (!hovered || !geojson) return null;
     const feature = geojson.features.find((f) => f.properties.code === hovered);
@@ -859,81 +842,6 @@ export default function PriorityMap({ active }: { active: boolean }) {
     );
   };
 
-  const handleRecalculate = async () => {
-    if (recalcBusyRef.current) return;
-    if (recalc && (recalc.status === 'QUEUED' || recalc.status === 'RUNNING')) return;
-    recalcBusyRef.current = true;
-    try {
-      const accepted = await recalculatePriority(false, '대시보드 재산정');
-      setRecalc({
-        batchId: accepted.batch_id,
-        status: accepted.status,
-        message: '재산정 대기 중…',
-      });
-
-      // 완료까지 폴링합니다. 적재만(run_engine=false)이라 수 초면 끝납니다.
-      const startedAt = Date.now();
-      const poll = async () => {
-        if (!aliveRef.current) return;
-        if (Date.now() - startedAt > 120_000) {
-          recalcBusyRef.current = false;
-          setRecalc((prev) =>
-            prev ? { ...prev, status: 'FAILED', message: '폴링 시간 초과 (120초)' } : prev,
-          );
-          return;
-        }
-        try {
-          const batch = await getPriorityBatch(accepted.batch_id);
-          if (!aliveRef.current) return;
-          if (batch.status === 'COMPLETED') {
-            // 입력이 그대로면 순위도 그대로입니다. 예전에는 이 경우에도 옛
-            // 배치 대비 변동 수를 띄워서 "누를 때마다 순위가 바뀐다"로 읽혔습니다.
-            const shifts =
-              batch.input_changed === false
-                ? '변경 없음 — 입력 데이터가 직전과 같습니다'
-                : batch.changed_ranks != null
-                  ? `순위 변동 ${batch.changed_ranks}개 (최대 ${batch.max_rank_shift ?? 0}계단)`
-                  : '적재 완료 (첫 산정)';
-            recalcBusyRef.current = false;
-            setRecalc({
-              batchId: batch.batch_id,
-              status: batch.status,
-              message: shifts,
-            });
-            setReloadKey((prev) => prev + 1);
-            return;
-          }
-          if (batch.status === 'FAILED') {
-            recalcBusyRef.current = false;
-            setRecalc({
-              batchId: batch.batch_id,
-              status: batch.status,
-              message: batch.error ?? '재산정 실패',
-            });
-            return;
-          }
-          setRecalc({
-            batchId: batch.batch_id,
-            status: batch.status,
-            message: batch.status === 'RUNNING' ? '재산정 실행 중…' : '재산정 대기 중…',
-          });
-          pollTimerRef.current = window.setTimeout(() => void poll(), 1500);
-        } catch {
-          pollTimerRef.current = window.setTimeout(() => void poll(), 1500);
-        }
-      };
-      pollTimerRef.current = window.setTimeout(() => void poll(), 800);
-    } catch (caught) {
-      recalcBusyRef.current = false;
-      setRecalc({
-        batchId: '-',
-        status: 'FAILED',
-        message:
-          caught instanceof Error ? caught.message : '재산정 요청에 실패했습니다.',
-      });
-    }
-  };
-
   const meta = list?.meta ?? null;
   const grades = meta?.grades ?? {};
   const gradeLegend = Object.keys(grades)
@@ -943,44 +851,24 @@ export default function PriorityMap({ active }: { active: boolean }) {
     }))
     .sort((a, b) => b.grade - a.grade);
 
-  const recalcBusy =
-    recalc != null && (recalc.status === 'QUEUED' || recalc.status === 'RUNNING');
-
   return (
     // section 입니다. 셸이 이미 <main> 을 두고 있어서 여기서 또 열면
     // 문서에 main 이 두 개가 됩니다.
     <section className="flex-1 p-6 max-w-[1400px] w-full mx-auto">
-      {/* 상단: 제목 + 재산정 */}
+      {/* 상단: 제목 + 선택 동 검사 시작 */}
       <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
         <h2 className="text-lg font-bold text-[#1a1b20] flex items-center gap-2">
           <MapIcon className="w-5 h-5 text-[#0f458f]" />
           시군구별 점검 우선순위
         </h2>
-        <div className="flex items-center gap-3">
-          {recalc && (
-            // role="status" (aria-live): 완료·실패가 스크린리더에도 들리게.
-            <span
-              role="status"
-              className={`text-xs font-medium px-2.5 py-1 rounded-full ${
-                recalc.status === 'COMPLETED'
-                  ? 'bg-[#e3efe3] text-[#006300]'
-                  : recalc.status === 'FAILED'
-                    ? 'bg-[#fbe9e9] text-[#d03b3b]'
-                    : 'bg-[#eef3fd] text-[#0f458f]'
-              }`}
-            >
-              {recalc.message}
-            </span>
-          )}
-          <button
-            onClick={() => void handleRecalculate()}
-            disabled={recalcBusy}
-            className="flex items-center gap-1.5 px-3.5 py-2 text-sm font-semibold text-white bg-[#0f458f] rounded-lg shadow-sm hover:bg-[#0c3872] disabled:opacity-50 disabled:cursor-not-allowed transition-colors cursor-pointer"
-          >
-            <RefreshCw className={`w-4 h-4 ${recalcBusy ? 'animate-spin' : ''}`} />
-            재산정
-          </button>
-        </div>
+        <button
+          type="button"
+          onClick={() => onStartInspection(selectedDongData?.adm_name ?? null)}
+          className="flex items-center gap-1.5 px-3.5 py-2 text-sm font-semibold text-white bg-[#0f458f] rounded-lg shadow-sm hover:bg-[#0c3872] transition-colors cursor-pointer"
+        >
+          <Play className="w-4 h-4" fill="currentColor" />
+          검사 시작
+        </button>
       </div>
 
       {loadError && (

@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import PriorityMap from './components/PriorityMap';
 import {
-  Activity, ArrowLeft, ArrowRight,
-  CalendarDays, CircleStop, Clock3, FileBarChart, Home, LayoutDashboard, MapPin,
-  Menu, RotateCcw, Settings, ShieldCheck,
+  Activity, ArrowLeft, ArrowRight, Bot,
+  Box, CalendarDays, CircleStop, Clock3, FileBarChart, Home, LayoutDashboard, MapPin,
+  Menu, RotateCcw, ShieldCheck,
   SlidersHorizontal, Wifi, X,
 } from 'lucide-react';
 
-type Page = 'dashboard' | 'monitoring' | 'report' | 'priority';
+type Page = 'dashboard' | 'monitoring' | 'report' | 'threeD' | 'priority';
 type RobotState = 'ready' | 'running' | 'paused' | 'returning' | 'emergency';
 type Severity = 'Critical' | 'Warning' | 'Normal';
 
@@ -198,10 +198,11 @@ const toPercent = (value: number | undefined) => {
 };
 
 const navItems: Array<{ id: Page; label: string; icon: typeof LayoutDashboard }> = [
+  { id: 'priority', label: '우선순위', icon: MapPin },
   { id: 'dashboard', label: '대시보드', icon: LayoutDashboard },
   { id: 'monitoring', label: '모니터링', icon: Activity },
   { id: 'report', label: '보고서', icon: FileBarChart },
-  { id: 'priority', label: '우선순위', icon: MapPin },
+  { id: 'threeD', label: '3D', icon: Box },
 ];
 
 const severityStyle: Record<Severity, string> = {
@@ -378,7 +379,6 @@ function Sidebar({ page, setPage, open, setOpen, live, robotName }: { page: Page
           <div className="mini-progress"><i style={{ width: `${live.battery ?? 0}%` }} /></div>
           <div className="mini-battery"><span>배터리</span><b>{live.battery === undefined ? '--' : `${Math.round(live.battery)}%`}</b></div>
         </div>
-        <button className="sidebar-setting"><Settings size={19} /><span>시스템 설정</span></button>
         <div className="sidebar-version">PipeVision OS · v2.4.1</div>
       </aside>
     </>
@@ -397,7 +397,10 @@ function Header({ page, onMenu, operator }: { page: Page; onMenu: () => void; op
       ? '실시간 모니터링'
       : page === 'report'
         ? '검사 보고서'
+        : page === 'threeD'
+          ? '3D 뷰어'
         : '점검 우선순위';
+  const dateTimeLabel = `${now.getFullYear()}.${String(now.getMonth() + 1).padStart(2, '0')}.${String(now.getDate()).padStart(2, '0')} ${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}:${String(now.getSeconds()).padStart(2, '0')}`;
   return (
     <header className="top-header">
       <div className="header-title">
@@ -405,7 +408,7 @@ function Header({ page, onMenu, operator }: { page: Page; onMenu: () => void; op
         <div><div className="breadcrumb"><Home size={12} /> 하수관로 관리 <span>/</span> {pageTitle}</div><h1>{pageTitle}</h1></div>
       </div>
       <div className="header-right">
-        <div className="datetime"><Clock3 size={16} /><div><strong>{now.toLocaleTimeString('en-GB', { hour12: false })}</strong><span>{now.toLocaleDateString('en-US', { month: 'short', day: '2-digit', year: 'numeric' })}</span></div></div>
+        <div className="datetime"><Clock3 size={16} /><strong>{dateTimeLabel}</strong></div>
         <div className="profile"><div className="avatar">{operator?.name?.slice(0, 1) ?? '운'}</div><div><strong>{operator?.name ?? '운영자'}</strong><span>{operatorRoleLabel(operator?.role)}</span></div></div>
       </div>
     </header>
@@ -482,7 +485,10 @@ function DetectionSummary({ summary, inspectionActive }: { summary: AiSummaryDat
       <div className="ai-summary-header">
         <div><h3>진행 상황 요약</h3></div>
       </div>
-      <div className={`ai-summary-message ${tone}`}><Activity size={19} /><p>{message}</p></div>
+      <div className={`ai-summary-chat ${tone}`}>
+        <span className="ai-chatbot" aria-hidden="true"><Bot size={25} /></span>
+        <div className="ai-summary-bubble"><p>{message}</p></div>
+      </div>
       {inspectionActive && <time className="ai-summary-time">최근 업데이트&nbsp; {summary.time}</time>}
     </article>
   );
@@ -583,7 +589,7 @@ function ControlPanel({ state, onAction }: { state: RobotState; onAction: (state
       <div className="section-header exploration-round"><strong>로봇 제어</strong></div>
       <div className="control-grid">
         <button className={`control-btn start ${running ? 'pause' : paused ? 'resume' : ''}`} disabled={!inspectionActive} onClick={handleInspectionToggle}><i className={paused ? 'control-play-shape' : 'control-stop-shape'} /><span>{paused ? '점검 재개' : '점검 중지'}</span></button>
-        <button className="control-btn return" onClick={() => onAction('returning')}><RotateCcw size={20} /><span>로봇 복귀</span></button>
+        <button className="control-btn return" disabled={!inspectionActive} onClick={() => onAction('returning')}><RotateCcw size={20} /><span>로봇 복귀</span></button>
       </div>
       <div className="direction-control" aria-label="로봇 방향 제어">
         <div className="direction-pad">
@@ -750,6 +756,73 @@ function MonitoringPage({ defects, live, events, session, inspection, robotState
   return <><TopCards live={live} session={session} inspection={inspection} onOpenDashboard={() => setPage('dashboard')} /><section className="monitoring-grid"><RobotLog events={visibleEvents} active={inspectionActive} onForceStop={onForceStop} /><DefectTable defects={visibleDefects} selected={selected} setSelected={setSelected} /></section></>;
 }
 
+function ThreeDPage({ session, report: initialReport, reports }: { session: CloudSession | null; report: CloudReport | null; reports: CloudReport[] }) {
+  const defaultDate = initialReport?.inspection_date ?? session?.started_at?.slice(0, 10) ?? '';
+  const [selectedDate, setSelectedDate] = useState(defaultDate);
+  const [selectedReportId, setSelectedReportId] = useState(initialReport ? String(initialReport.id) : '');
+  const [calendarOpen, setCalendarOpen] = useState(false);
+  const [calendarMonth, setCalendarMonth] = useState(() => {
+    const date = defaultDate ? new Date(`${defaultDate}T00:00:00`) : new Date();
+    return new Date(date.getFullYear(), date.getMonth(), 1);
+  });
+
+  useEffect(() => {
+    setSelectedDate(defaultDate);
+    setSelectedReportId(initialReport ? String(initialReport.id) : '');
+    const date = defaultDate ? new Date(`${defaultDate}T00:00:00`) : new Date();
+    setCalendarMonth(new Date(date.getFullYear(), date.getMonth(), 1));
+  }, [defaultDate, initialReport]);
+
+  const reportsForDate = reports.filter((item) => item.inspection_date === selectedDate);
+  const reportDates = new Set(reports.flatMap((item) => item.inspection_date ? [item.inspection_date] : []));
+  const calendarYear = calendarMonth.getFullYear();
+  const calendarMonthIndex = calendarMonth.getMonth();
+  const leadingDays = new Date(calendarYear, calendarMonthIndex, 1).getDay();
+  const daysInMonth = new Date(calendarYear, calendarMonthIndex + 1, 0).getDate();
+  const calendarDays = Array.from({ length: leadingDays + daysInMonth }, (_, index) => index < leadingDays ? null : index - leadingDays + 1);
+  const calendarDateKey = (day: number) => `${calendarYear}-${String(calendarMonthIndex + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+
+  return (
+    <section className="three-d-page">
+      <div className="report-toolbar three-d-toolbar">
+        <div className="report-filters">
+          <div className="report-filter">
+            <span>날짜</span>
+            <div className="report-date-control">
+              <input type="text" value={selectedDate || '날짜 선택'} readOnly />
+              <button type="button" aria-label="달력 열기" onClick={() => setCalendarOpen((open) => !open)}><CalendarDays size={18} /></button>
+              {calendarOpen && (
+                <div className="report-calendar">
+                  <div className="report-calendar-header">
+                    <button type="button" aria-label="이전 달" onClick={() => setCalendarMonth(new Date(calendarYear, calendarMonthIndex - 1, 1))}><ArrowLeft size={16} /></button>
+                    <strong>{calendarYear}년 {calendarMonthIndex + 1}월</strong>
+                    <button type="button" aria-label="다음 달" onClick={() => setCalendarMonth(new Date(calendarYear, calendarMonthIndex + 1, 1))}><ArrowRight size={16} /></button>
+                  </div>
+                  <div className="report-calendar-weekdays">{['일', '월', '화', '수', '목', '금', '토'].map((day) => <span key={day}>{day}</span>)}</div>
+                  <div className="report-calendar-days">
+                    {calendarDays.map((day, index) => day === null ? <i key={`blank-${index}`} /> : (() => {
+                      const dateKey = calendarDateKey(day);
+                      const hasReport = reportDates.has(dateKey);
+                      return <button type="button" key={dateKey} className={`${hasReport ? 'has-report' : ''} ${selectedDate === dateKey ? 'selected' : ''}`} onClick={() => { setSelectedDate(dateKey); setSelectedReportId(''); setCalendarOpen(false); }}>{day}</button>;
+                    })())}
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+          <label className="report-filter">
+            <span>보고서 선택</span>
+            <select value={selectedReportId} onChange={(event) => setSelectedReportId(event.target.value)}>
+              <option value="">선택</option>
+              {reportsForDate.map((item) => <option key={String(item.id)} value={String(item.id)}>{item.report_no ?? `보고서 ${item.id}`} · {item.region ?? `세션 ${item.session_id}`}</option>)}
+            </select>
+          </label>
+        </div>
+      </div>
+    </section>
+  );
+}
+
 function ReportPage({ session, report: initialReport, reports }: { session: CloudSession | null; report: CloudReport | null; reports: CloudReport[] }) {
   const defaultDate = initialReport?.inspection_date ?? session?.started_at?.slice(0, 10) ?? '';
   const [selectedDate, setSelectedDate] = useState(defaultDate);
@@ -820,7 +893,9 @@ function ReportPage({ session, report: initialReport, reports }: { session: Clou
   const duration = session?.started_at && session?.ended_at
     ? Math.max(0, new Date(session.ended_at).getTime() - new Date(session.started_at).getTime())
     : undefined;
-  const durationLabel = report?.duration ?? (duration === undefined ? '--' : new Date(duration).toISOString().slice(11, 19));
+  const durationLabel = !report
+    ? '--:--:--'
+    : report.duration ?? (duration === undefined ? '--:--:--' : new Date(duration).toISOString().slice(11, 19));
   const inspectedDistance = reportDefects.reduce((maximum, defect) => {
     const value = Number.parseFloat(defect.distance);
     return Number.isFinite(value) ? Math.max(maximum, value) : maximum;
@@ -841,7 +916,7 @@ function ReportPage({ session, report: initialReport, reports }: { session: Clou
 }
 
 export default function App() {
-  const [page, setPage] = useState<Page>('dashboard');
+  const [page, setPage] = useState<Page>('priority');
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [defects, setDefects] = useState<Defect[]>([]);
   const [session, setSession] = useState<CloudSession | null>(null);
@@ -852,6 +927,7 @@ export default function App() {
   const [availableRobots, setAvailableRobots] = useState<CloudRobot[]>([]);
   const [availableOperators, setAvailableOperators] = useState<CloudOperator[]>([]);
   const [inspectionSetupOpen, setInspectionSetupOpen] = useState(false);
+  const [emergencyAlertOpen, setEmergencyAlertOpen] = useState(false);
   const [inspectionSetup, setInspectionSetup] = useState<InspectionSetupValues>(createInspectionSetupValues);
   const [configuredInspection, setConfiguredInspection] = useState<InspectionSetupValues | null>(null);
   const [serverLive, setServerLive] = useState<LiveData>({});
@@ -869,6 +945,7 @@ export default function App() {
   const [backendDown, setBackendDown] = useState(false);
   // Agent 연속 실패 횟수. 폴링 간격을 늘리는 데 씁니다.
   const agentFailuresRef = useRef(0);
+  const emergencyAlertShownRef = useRef(false);
 
   const live = useMemo(() => {
     const merged: LiveData = { ...serverLive };
@@ -1101,6 +1178,16 @@ export default function App() {
           ? 'emergency'
           : 'ready';
 
+  useEffect(() => {
+    const emergencyActive = live.missionState?.toUpperCase() === 'EMERGENCY_STOP';
+    if (emergencyActive && !emergencyAlertShownRef.current) {
+      emergencyAlertShownRef.current = true;
+      setEmergencyAlertOpen(true);
+      return;
+    }
+    if (!emergencyActive) emergencyAlertShownRef.current = false;
+  }, [live.missionState]);
+
   const handleRobotAction = useCallback(async (requestedState: RobotState, inspectionArea?: string) => {
     if (requestedState !== 'running') {
       setNotice('현재 AI Agent API에서 지원하지 않는 명령입니다.');
@@ -1122,14 +1209,33 @@ export default function App() {
     }
   }, [loadAgentData, session?.area, session?.region]);
 
-  const handleInspectionControl = useCallback((requestedState: RobotState) => {
-    setNotice(requestedState === 'paused'
-      ? '점검 중지 API가 아직 연결되지 않았습니다.'
-      : '점검 재개 API가 아직 연결되지 않았습니다.');
-  }, []);
+  const handleInspectionControl = useCallback(async (requestedState: RobotState) => {
+    const command = requestedState === 'paused'
+      ? { endpoint: 'pause', success: '점검이 중지되었습니다.', failure: '점검 중지 요청에 실패했습니다.' }
+      : requestedState === 'running'
+        ? { endpoint: 'resume', success: '점검이 재개되었습니다.', failure: '점검 재개 요청에 실패했습니다.' }
+        : requestedState === 'returning'
+          ? { endpoint: 'return', success: '로봇 복귀를 시작했습니다.', failure: '로봇 복귀 요청에 실패했습니다.' }
+          : null;
+    if (!command) return false;
+    try {
+      const response = await fetch(`${AGENT_API_URL}/api/mission/${command.endpoint}`, { method: 'POST' });
+      if (!response.ok) throw new Error();
+      setNotice(command.success);
+      void loadAgentData();
+      return true;
+    } catch {
+      setNotice(command.failure);
+      return false;
+    }
+  }, [loadAgentData]);
 
-  const openInspectionSetup = useCallback(() => {
-    setInspectionSetup(createInspectionSetupValues());
+  const openInspectionSetup = useCallback((sectionName: string | null) => {
+    if (!sectionName) {
+      setNotice('검사를 시작할 동을 선택해 주세요.');
+      return;
+    }
+    setInspectionSetup({ ...createInspectionSetupValues(), sectionName });
     setInspectionSetupOpen(true);
   }, []);
 
@@ -1144,18 +1250,20 @@ export default function App() {
     void handleRobotAction('running', submittedInspection.sectionName).then((started) => {
       if (started) {
         setConfiguredInspection({ ...submittedInspection, configuredAt: new Date().toISOString() });
+        setPage('dashboard');
       }
     });
   }, [handleRobotAction, inspectionSetup]);
 
   useEffect(() => { if (!notice) return; const timer = window.setTimeout(() => setNotice(null), 2800); return () => window.clearTimeout(timer); }, [notice]);
   const pageContent = useMemo(() => {
-    if (page === 'monitoring') return <MonitoringPage defects={defects} live={live} events={events} session={session} inspection={configuredInspection} robotState={robotState} setPage={setPage} onForceStop={() => handleInspectionControl('paused')} />;
+    if (page === 'monitoring') return <MonitoringPage defects={defects} live={live} events={events} session={session} inspection={configuredInspection} robotState={robotState} setPage={setPage} onForceStop={() => { void handleInspectionControl('paused').then((stopped) => { if (stopped) setPage('dashboard'); }); }} />;
     if (page === 'report') return <ReportPage session={session} report={report} reports={reports} />;
-    if (page === 'priority') return <PriorityMap active />;
+    if (page === 'threeD') return <ThreeDPage session={session} report={report} reports={reports} />;
+    if (page === 'priority') return <PriorityMap active onStartInspection={openInspectionSetup} />;
     return <DashboardPage defects={defects} robotState={robotState} onRobotAction={handleInspectionControl} setPage={setPage} live={live} aiSummary={aiSummary} session={session} inspection={configuredInspection} />;
-  }, [page, defects, robotState, live, events, session, report, reports, aiSummary, configuredInspection, handleInspectionControl, handleRobotAction]);
+  }, [page, defects, robotState, live, events, session, report, reports, aiSummary, configuredInspection, handleInspectionControl, openInspectionSetup]);
   const selectedRobot = availableRobots.find((item) => String(item.id) === configuredInspection?.robotId) ?? robot;
   const selectedOperator = availableOperators.find((item) => String(item.id) === configuredInspection?.operatorId) ?? operator;
-  return <div className="app-shell"><Sidebar page={page} setPage={setPage} open={sidebarOpen} setOpen={setSidebarOpen} live={live} robotName={selectedRobot?.name} /><div className="app-main"><Header page={page} onMenu={() => setSidebarOpen(true)} operator={selectedOperator} /><main className={`page-content ${page === 'priority' ? 'priority-page-content' : ''}`}>{pageContent}</main></div>{inspectionSetupOpen && <InspectionSetupModal values={inspectionSetup} robots={availableRobots} operators={availableOperators} onChange={updateInspectionSetup} onClose={() => setInspectionSetupOpen(false)} onSubmit={submitInspectionSetup} />}{backendDown && <div className="toast danger"><ShieldCheck size={18} />백엔드에 연결하지 못했습니다 — cloud_api 와 MongoDB 를 확인하세요</div>}{notice && <div className={`toast ${robotState === 'emergency' ? 'danger' : ''}`}><ShieldCheck size={18} />{notice}</div>}</div>;
+  return <div className="app-shell"><Sidebar page={page} setPage={setPage} open={sidebarOpen} setOpen={setSidebarOpen} live={live} robotName={selectedRobot?.name} /><div className="app-main"><Header page={page} onMenu={() => setSidebarOpen(true)} operator={selectedOperator} /><main className={`page-content ${page === 'priority' ? 'priority-page-content' : ''}`}>{pageContent}</main></div>{inspectionSetupOpen && <InspectionSetupModal values={inspectionSetup} robots={availableRobots} operators={availableOperators} onChange={updateInspectionSetup} onClose={() => setInspectionSetupOpen(false)} onSubmit={submitInspectionSetup} />}{emergencyAlertOpen && <div className="emergency-alert-backdrop"><section className="emergency-alert-modal" role="alertdialog" aria-modal="true" aria-labelledby="emergency-alert-title" aria-describedby="emergency-alert-message"><span className="emergency-alert-icon"><CircleStop size={34} /></span><h2 id="emergency-alert-title">서버 오류 발생</h2><p id="emergency-alert-message">로봇 자세 이상이 감지되어 긴급 정지를 시행했습니다.</p><button type="button" onClick={() => setEmergencyAlertOpen(false)}>확인</button></section></div>}{backendDown && <div className="toast danger"><ShieldCheck size={18} />백엔드에 연결하지 못했습니다 — cloud_api 와 MongoDB 를 확인하세요</div>}{notice && <div className={`toast notice-toast ${robotState === 'emergency' ? 'danger' : ''}`}>{notice}</div>}</div>;
 }
