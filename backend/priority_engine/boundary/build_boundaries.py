@@ -16,8 +16,6 @@ import paths  # noqa: E402
 # 반올림 후 정확히 일치해야 하며, 그래야 내부 경계가 상쇄됩니다.
 QUANTIZE = 7
 
-GWANGJU_SIDO_CODE = "29"
-
 # 광역시가 아닌 시도 = 일반구를 가질 수 있는 도. 이 목록의 시도에서
 # 이름이 '구'로 끝나는 시군구는 자치구가 아니라 일반구(행정구)입니다.
 METROPOLITAN_SIDO_CODES = {"11", "26", "27", "28", "29", "30", "31"}
@@ -383,7 +381,7 @@ def build(source: Path, out_dir: Path, tolerance: float, dong_tolerance: float) 
     by_municipality: dict[str, list] = defaultdict(list)
     sgg_meta: dict[str, dict] = {}
     muni_meta: dict[str, dict] = {}
-    gwangju_dongs: list[dict] = []
+    all_dongs: list[dict] = []
 
     for feature in features:
         properties = feature["properties"]
@@ -419,8 +417,7 @@ def build(source: Path, out_dir: Path, tolerance: float, dong_tolerance: float) 
             },
         )
 
-        if sido_code == GWANGJU_SIDO_CODE:
-            gwangju_dongs.append(feature)
+        all_dongs.append(feature)
 
     general_count = sum(1 for row in sgg_meta.values() if row["is_general_district"])
     print(
@@ -428,7 +425,7 @@ def build(source: Path, out_dir: Path, tolerance: float, dong_tolerance: float) 
         f"기초자치단체(일반구 통합) {len(by_municipality)}개  "
         f"일반구 {general_count}개"
     )
-    print(f"  광주 읍면동 {len(gwangju_dongs)}개")
+    print(f"  읍면동 {len(all_dongs)}개 (전국)")
 
     out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -446,13 +443,21 @@ def build(source: Path, out_dir: Path, tolerance: float, dong_tolerance: float) 
 
     # ---- 광주 읍면동 마스터
     dong_master = []
-    for feature in gwangju_dongs:
+    for feature in all_dongs:
         properties = feature["properties"]
+        # 동의 sgg 는 252 단위(일반구 분리) 코드입니다. 점수·지도가 쓰는 단위는
+        # 기초자치단체 229 이므로 여기서 통합해 둡니다 — 안 하면 수원시(41110)의
+        # 동들이 장안구(41111) 밑에 있어 조회가 전부 빗나갑니다.
+        muni_code, muni_name = to_municipality(
+            properties["sgg"], properties["sgg"][:2], properties["sggnm"]
+        )
         dong_master.append(
             {
                 "adm_code": properties["adm_cd2"],
-                "sgg_code": properties["sgg"],
-                "sgg_name": properties["sggnm"],
+                "sgg_code": muni_code,
+                "sgg_name": muni_name,
+                "sgg_detail_code": properties["sgg"],
+                "sgg_detail_name": properties["sggnm"],
                 "adm_name": properties["adm_nm"],
             }
         )
@@ -482,10 +487,11 @@ def build(source: Path, out_dir: Path, tolerance: float, dong_tolerance: float) 
         "시군구(일반구 분리)",
     )
 
-    # ---- 광주 읍면동 경계 (dissolve 없이 단순화만)
-    print("광주 읍면동 경계 단순화 중...")
+    # ---- 읍면동 경계 (전국, dissolve 없이 단순화만).
+    #      점수 단위는 시군구이므로 동은 경계·이름만 필요합니다.
+    print("읍면동 경계 단순화 중 (전국)...")
     dong_features = []
-    for feature in gwangju_dongs:
+    for feature in all_dongs:
         properties = feature["properties"]
         polygons = []
         for raw_ring in iter_polygon_rings(feature["geometry"]):
@@ -494,13 +500,17 @@ def build(source: Path, out_dir: Path, tolerance: float, dong_tolerance: float) 
                 polygons.append([ring])
         polygons = simplify_polygons(polygons, dong_tolerance)
 
+        # 마스터와 같은 이유로 기초자치단체 코드로 통합합니다.
+        muni_code, muni_name = to_municipality(
+            properties["sgg"], properties["sgg"][:2], properties["sggnm"]
+        )
         dong_features.append(
             {
                 "type": "Feature",
                 "properties": {
                     "adm_code": properties["adm_cd2"],
-                    "sgg_code": properties["sgg"],
-                    "sgg_name": properties["sggnm"],
+                    "sgg_code": muni_code,
+                    "sgg_name": muni_name,
                     "adm_name": properties["adm_nm"],
                 },
                 "geometry": {
@@ -513,11 +523,11 @@ def build(source: Path, out_dir: Path, tolerance: float, dong_tolerance: float) 
     repair_invalid(dong_features)
 
     write_json(
-        out_dir / paths.GWANGJU_DONGS_FILE,
+        out_dir / paths.ADMIN_DONGS_GEOJSON_FILE,
         {"type": "FeatureCollection", "features": dong_features},
     )
-    size = (out_dir / paths.GWANGJU_DONGS_FILE).stat().st_size
-    print(f"  → gwangju_dongs.geojson ({len(dong_features)}개, {size:,} bytes)")
+    size = (out_dir / paths.ADMIN_DONGS_GEOJSON_FILE).stat().st_size
+    print(f"  → {paths.ADMIN_DONGS_GEOJSON_FILE} ({len(dong_features)}개, {size:,} bytes)")
 
 
 def write_json(path: Path, payload) -> None:
@@ -555,5 +565,156 @@ def main() -> None:
     build(args.source, args.out, args.tolerance, args.dong_tolerance)
 
 
+# ---------------------------------------------------------------- 자체 검증
+
+
+def _square(x: float, y: float, size: float = 1.0) -> list[tuple[float, float]]:
+    """반시계 방향 정사각형 (열린 링). GeoJSON 외곽 규약과 같습니다."""
+    return [(x, y), (x + size, y), (x + size, y + size), (x, y + size)]
+
+
+def _self_test() -> int:
+    failures = 0
+
+    def check(label: str, condition: bool, detail: str = "") -> None:
+        nonlocal failures
+        if condition:
+            print(f"  [OK  ] {label}")
+        else:
+            failures += 1
+            print(f"  [FAIL] {label}  {detail}")
+
+    print("일반구 → 기초자치단체")
+    check("도의 '구'는 일반구", is_general_district("41", "수원시장안구"))
+    check("광역시의 '구'는 자치구", not is_general_district("29", "서구"))
+    check("군은 일반구 아님", not is_general_district("41", "양평군"))
+    check("수원시 장안구 → 수원시",
+          to_municipality("41111", "41", "수원시장안구") == ("41110", "수원시"))
+    check("청주시 상당구 → 청주시",
+          to_municipality("43111", "43", "청주시상당구") == ("43110", "청주시"))
+    check("자치구는 그대로",
+          to_municipality("29140", "29", "서구") == ("29140", "서구"))
+    check("일반 시·군은 그대로",
+          to_municipality("41830", "41", "양평군") == ("41830", "양평군"))
+
+    print()
+    print("링 정규화 (quantize_ring)")
+    ring = quantize_ring([[0, 0], [0, 0], [1.00000004, 0], [1, 1], [0, 1], [0, 0]])
+    check("연속 중복·닫힘 중복 제거, 좌표 양자화",
+          ring == [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)], str(ring))
+    check("소수 7자리 차이는 같은 정점 (인접 경계 상쇄의 전제)",
+          quantize_ring([[126.90000004, 35.1]]) == [(126.9, 35.1)],
+          str(quantize_ring([[126.90000004, 35.1]])))
+
+    print()
+    print("부호 면적 (signed_area)")
+    check("반시계 사각형 = +1", signed_area(_square(0, 0)) == 1.0)
+    check("시계 방향 = -1", signed_area(list(reversed(_square(0, 0)))) == -1.0)
+    check("삼각형 = 0.5", signed_area([(0, 0), (1, 0), (0, 1)]) == 0.5)
+
+    print()
+    print("점-폴리곤 포함 (point_in_ring)")
+    square = _square(0, 0)
+    check("내부", point_in_ring((0.5, 0.5), square))
+    check("외부", not point_in_ring((1.5, 0.5), square))
+    check("경계 바로 안쪽", point_in_ring((0.9999999, 0.5), square))
+    check("경계 바로 바깥쪽", not point_in_ring((1.0000001, 0.5), square))
+    check("꼭짓점 위쪽 바깥", not point_in_ring((0.5, 1.0000001), square))
+    triangle = [(0.0, 0.0), (2.0, 0.0), (1.0, 2.0)]
+    check("삼각형 내부", point_in_ring((1.0, 0.5), triangle))
+    check("삼각형 빗변 바깥", not point_in_ring((0.2, 1.5), triangle))
+
+    print()
+    print("dissolve: 공유 변 상쇄")
+    merged = dissolve_rings([_square(0, 0), _square(1, 0)])
+    check("인접 사각형 2개 → 링 1개", len(merged) == 1, str(len(merged)))
+    check("외곽 정점 6개 (공유 변 제거)", len(merged[0]) == 6, str(merged))
+    check("면적 보존 = 2", abs(signed_area(merged[0])) == 2.0,
+          str(signed_area(merged[0])))
+
+    grid = [_square(x, y) for x in (0, 1) for y in (0, 1)]
+    merged = dissolve_rings(grid)
+    check("2×2 격자 → 링 1개, 면적 4",
+          len(merged) == 1 and abs(signed_area(merged[0])) == 4.0, str(merged))
+    check("내부 정점 (1,1) 은 외곽에 없음", (1.0, 1.0) not in merged[0], str(merged[0]))
+
+    check("떨어진 사각형 2개는 링 2개",
+          len(dissolve_rings([_square(0, 0), _square(5, 0)])) == 2, "")
+    check("퇴화 링(정점<3)은 무시", dissolve_rings([[(0, 0), (1, 1)]]) == [], "")
+
+    print()
+    print("dissolve + 구멍 배정: 도넛 (3×3 격자에서 가운데 제거)")
+    donut = [
+        _square(x, y) for x in (0, 1, 2) for y in (0, 1, 2) if (x, y) != (1, 1)
+    ]
+    polygons = assign_holes(dissolve_rings(donut))
+    check("폴리곤 1개", len(polygons) == 1, str(len(polygons)))
+    check("외곽 + 구멍 링 2개", len(polygons[0]) == 2,
+          str([len(r) for r in polygons[0]]))
+    outer, hole = polygons[0][0], polygons[0][1]
+    check("외곽은 반시계(+9)", signed_area(outer) == 9.0, str(signed_area(outer)))
+    check("구멍은 시계(-1)", signed_area(hole) == -1.0, str(signed_area(hole)))
+    check("구멍이 외곽 내부에 있음", point_in_ring(hole[0], outer), "")
+
+    print()
+    print("구멍 배정 (assign_holes)")
+    big = _square(0, 0, 10)
+    small = _square(20, 0, 4)
+    hole_in_small = list(reversed(_square(21, 1)))  # 시계 = 구멍
+    polygons = assign_holes([big, small, hole_in_small])
+    check("외곽 2개 → 폴리곤 2개", len(polygons) == 2, str(len(polygons)))
+    with_hole = [p for p in polygons if len(p) == 2]
+    check("구멍은 가장 작은 포함 외곽에 붙음",
+          len(with_hole) == 1 and abs(signed_area(with_hole[0][0])) == 16.0,
+          str([abs(signed_area(p[0])) for p in polygons]))
+    orphan = assign_holes([big, list(reversed(_square(50, 50)))])
+    check("포함 외곽이 없는 구멍은 방향을 뒤집어 독립 폴리곤",
+          len(orphan) == 2 and all(signed_area(p[0]) > 0 for p in orphan),
+          str([signed_area(p[0]) for p in orphan]))
+
+    print()
+    print("단순화 (simplify_ring)")
+    dense = [
+        (0, 0), (0.5, 0), (1, 0), (1, 0.5), (1, 1), (0.5, 1), (0, 1), (0, 0.5)
+    ]
+    simplified = simplify_ring(dense, 0.01)
+    check("변 위의 점 제거", len(simplified) < len(dense),
+          f"{len(dense)} → {len(simplified)}")
+    check("꼭짓점 4개는 유지",
+          all(corner in simplified for corner in _square(0, 0)), str(simplified))
+    check("면적 보존", abs(signed_area(simplified)) == 1.0,
+          str(signed_area(simplified)))
+    check("열린 링 유지 (시작=끝 중복 없음)",
+          simplified[0] != simplified[-1], str(simplified))
+
+    spike = [(0, 0), (2, 0), (2, 2), (1, 0.5), (0, 2)]
+    kept = simplify_ring(spike, 0.01)
+    check("허용 오차보다 큰 요철은 유지", (1, 0.5) in kept, str(kept))
+
+    check("허용 오차 0 은 원본 그대로", simplify_ring(dense, 0.0) is dense)
+    check("정점 4개 이하는 원본 그대로",
+          simplify_ring(_square(0, 0), 5.0) == _square(0, 0), "")
+    thin = [(0, 0), (1, 0.001), (2, 0.002), (3, 0.001), (4, 0)]
+    check("붕괴하면(정점<4) 원본 유지 — 소면적 자치구 소실 방지",
+          simplify_ring(thin, 1.0) == thin, str(simplify_ring(thin, 1.0)))
+
+    print()
+    print("GeoJSON 좌표 변환")
+    coordinates = to_geojson_coordinates([[_square(0, 0)]])
+    check("링이 닫힘 (첫 점 = 끝 점)",
+          coordinates[0][0][0] == coordinates[0][0][-1], str(coordinates))
+    check("정점 수 = 열린 링 + 1", len(coordinates[0][0]) == 5, "")
+
+    print()
+    if failures:
+        print(f"실패 {failures}건")
+    else:
+        print("전부 통과")
+    return 1 if failures else 0
+
+
 if __name__ == "__main__":
-    main()
+    if len(sys.argv) > 1:
+        main()
+    else:
+        raise SystemExit(_self_test())

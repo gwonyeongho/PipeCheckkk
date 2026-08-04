@@ -19,13 +19,13 @@ REL_NS = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
 SHEET_MATERIAL = "2-3. 관종별현황"
 SHEET_DIAMETER = "2-4. 관경별현황"
 
-# 통계 기준연도. 파일명의 2024와 일치시킵니다.
-BASE_YEAR = 2024
+# 통계 기준연도. 원본 파일명의 판차(2025)와 일치시킵니다.
+BASE_YEAR = 2025
 
 # 연도 그룹 시작 컬럼과 간격 (계/매설연장/철거연장 3칸)
 YEAR_START_COL = 7
 YEAR_STRIDE = 3
-YEAR_COUNT = 30  # 1996년이전 + 1996~2024
+YEAR_COUNT = 31  # 1996년이전 + 1996~2025
 
 # 첫 그룹('1996년이전')을 대표하는 연도. 실제로는 1995년 이전 전체입니다.
 PRE_YEAR = 1995
@@ -33,7 +33,7 @@ PRE_YEAR = 1995
 TOTAL_COL = 4
 
 # 통계 전국 총계 (교차 검증용). 하수관로 CSV 집계값과 일치하는 것을 확인했습니다.
-NATIONAL_TOTAL_M = 173_717_492
+NATIONAL_TOTAL_M = 177_522_909
 
 # 집계행 표시. 시군구 단위가 아니므로 배제합니다.
 AGGREGATE_LABELS = {"합계", "소계", "시부", "군부", ""}
@@ -391,6 +391,9 @@ def aged_ratios(years: list[float], total: float, inconsistent: float = 0.0) -> 
     return {
         "aged_ratio_20y": round(aged_length(20) / year_sum, 6),
         "aged_ratio_25y": round(aged_25 / year_sum, 6),
+        # '1996년 이전' 그룹의 비율. 2024 기준으로 이름 붙인 필드라 2025 기준인
+        # 지금은 실제로 30년 이상입니다. 이름을 바꾸면 산출물 스키마가 바뀌어
+        # (참고용 필드) 이름은 유지하고 의미만 여기 적어 둡니다.
         "aged_ratio_29y": round(years[0] / year_sum, 6),
         "aged_length_25y_m": round(aged_25, 1),
         "pipe_mean_age_years": round(mean_age, 2),
@@ -643,5 +646,178 @@ def main() -> None:
     print(f"→ {args.out} ({len(records)}개)")
 
 
+# ---------------------------------------------------------------- 자체 검증
+
+
+def _years(**at_index: float) -> list[float]:
+    """YEAR_COUNT 길이의 연도별 연장. 인덱스 0 = 1996년이전(1995 대표)."""
+    years = [0.0] * YEAR_COUNT
+    for key, value in at_index.items():
+        years[int(key.lstrip("i"))] = value
+    return years
+
+
+def _self_test() -> int:
+    failures = 0
+
+    def check(label: str, condition: bool, detail: str = "") -> None:
+        nonlocal failures
+        if condition:
+            print(f"  [OK  ] {label}")
+        else:
+            failures += 1
+            print(f"  [FAIL] {label}  {detail}")
+
+    print("숫자 변환 (결측은 0: 연장 합산용)")
+    check("천단위 구분자", to_number("1,234.5") == 1234.5)
+    check("None → 0", to_number(None) == 0.0)
+    check("빈 문자열·'-' → 0", to_number("") == 0.0 and to_number("-") == 0.0)
+    check("쓰레기 값 → 0 (예외 없음)", to_number("점검중") == 0.0)
+
+    print()
+    print("엑셀 열 참조")
+    check("A → 0", Workbook.column_index("A1") == 0)
+    check("H → 7 (연도 그룹 시작)", Workbook.column_index("H3") == YEAR_START_COL)
+    check("Z → 25", Workbook.column_index("Z") == 25)
+    check("AA → 26 (자릿수 넘어감)", Workbook.column_index("AA10") == 26)
+
+    print()
+    print("행 → 시군구 코드 (resolve_row)")
+    from mapping.sgg_normalize import SggResolver
+
+    resolver = SggResolver.from_rows([
+        {"sgg_code": "29110", "sido_name": "광주광역시", "sgg_name": "동구",
+         "full_name": "광주광역시 동구"},
+        {"sgg_code": "46110", "sido_name": "전라남도", "sgg_name": "목포시",
+         "full_name": "전라남도 목포시"},
+    ])
+
+    check("도 지역 총계·연도 행 (region='합계')",
+          resolve_row(["전라남도", "목포시", "합계", "총계"], resolver) == "46110")
+    # 관종 행은 region='소계'로 들어옵니다. '소계'를 빼면 도 지역 관종이
+    # 전부 사라집니다 — 실제로 났던 버그의 회귀 검사입니다.
+    check("도 지역 관종 행 (region='소계') — 소계 누락 버그 회귀",
+          resolve_row(["전라남도", "목포시", "소계", "흄관"], resolver) == "46110")
+    check("광역시 자치구 (시군구 칸 공란, 행정구역명=자치구)",
+          resolve_row(["광주광역시", "", "동구", "총계"], resolver) == "29110")
+    check("시도 합계 행은 배제",
+          resolve_row(["광주광역시", "", "합계", "총계"], resolver) is None)
+    check("전국 행은 배제",
+          resolve_row(["전국", "", "", "총계"], resolver) is None)
+    check("빈 행은 배제", resolve_row([], resolver) is None)
+    check("집계행 라벨(시부)은 배제",
+          resolve_row(["전라남도", "시부", "합계", "총계"], resolver) is None)
+
+    print()
+    print("연도 그룹 읽기 (read_years)")
+    row = [""] * (YEAR_START_COL + YEAR_COUNT * YEAR_STRIDE)
+    row[YEAR_START_COL] = "300"          # i0: 계 300
+    row[YEAR_START_COL + 1] = "300"      #     매설 300 → 정상
+    row[YEAR_START_COL + 5 * YEAR_STRIDE] = "100"      # i5: 계 100
+    row[YEAR_START_COL + 5 * YEAR_STRIDE + 1] = "0"    #     매설 0 → 모순
+    years, inconsistent = read_years(row)
+    check("계 값이 연도 슬롯에 들어감", years[0] == 300.0 and years[5] == 100.0,
+          str((years[0], years[5])))
+    check("매설연장 없이 계만 있으면 모순으로 집계", inconsistent == 100.0,
+          str(inconsistent))
+    check("짧은 행은 0 채움 (예외 없음)", read_years(["x"] * 3) == ([0.0] * YEAR_COUNT, 0.0))
+
+    print()
+    print("노후율 산정: 정상 경로")
+    # 총계 1000, 연도 보고 800 (커버리지 0.8). i0=1996년이전(30년), i5=2000년(25년),
+    # i6=2001년(24년), i20=2015년(10년), i30=2025년(0년).
+    years = _years(i0=300, i5=100, i6=100, i20=200, i30=100)
+    got = aged_ratios(years, 1000.0)
+    check("게이트 통과 (결측 사유 없음)", got["age_missing_reason"] is None,
+          str(got["age_missing_reason"]))
+    # 분모는 연도 보고분(800)이어야 합니다. 총계(1000)로 나누면 미보고 200m가
+    # '신설'로 계산되어 노후율이 과소평가됩니다 — 실제로 났던 버그의 회귀 검사.
+    check("25년 이상 = 400/800 (총계 아닌 보고분으로 나눔 — 분모 버그 회귀)",
+          got["aged_ratio_25y"] == round(400 / 800, 6), str(got["aged_ratio_25y"]))
+    check("경계 연도(정확히 25년 경과)는 노후에 포함",
+          got["aged_length_25y_m"] == 400.0, str(got["aged_length_25y_m"]))
+    check("20년 기준 = 500/800", got["aged_ratio_20y"] == round(500 / 800, 6),
+          str(got["aged_ratio_20y"]))
+    check("1996년이전 비율 = 300/800", got["aged_ratio_29y"] == round(300 / 800, 6),
+          str(got["aged_ratio_29y"]))
+    check("기준 완화 순서: 20y ≥ 25y ≥ 1996년이전",
+          got["aged_ratio_20y"] >= got["aged_ratio_25y"] >= got["aged_ratio_29y"], "")
+    check("비율은 전부 [0,1]",
+          all(0.0 <= got[k] <= 1.0
+              for k in ("aged_ratio_20y", "aged_ratio_25y", "aged_ratio_29y")), "")
+    mean = (30 * 300 + 25 * 100 + 24 * 100 + 10 * 200 + 0 * 100) / 800
+    check("평균 경과연수 = 가중평균", got["pipe_mean_age_years"] == round(mean, 2),
+          str(got["pipe_mean_age_years"]))
+    check("커버리지 = 800/1000", got["year_coverage"] == 0.8, str(got["year_coverage"]))
+    check("원값(raw)도 함께 실림", got["aged_ratio_25y_raw"] == round(400 / 800, 6))
+
+    print()
+    print("품질 게이트 5종: 각각 발동해야 함 (미보고를 0%로 두면 구도심이 '최신'으로 읽힘)")
+
+    def gated(result: dict) -> bool:
+        return (
+            result["aged_ratio_25y"] is None
+            and result["pipe_mean_age_years"] is None
+            and result["age_missing_reason"] is not None
+        )
+
+    # 1. 연도별 보고 부족: 보고 400 < 총계 1000 × 0.5
+    got = aged_ratios(_years(i0=200, i10=200), 1000.0)
+    check("게이트 1: 연도별 보고 부족 → 결측",
+          gated(got) and "보고 부족" in got["age_missing_reason"],
+          str(got["age_missing_reason"]))
+    check("게이트 1: 커버리지는 그래도 기록", got["year_coverage"] == 0.4)
+    check("게이트 1: 대조용 원값은 유지", got["aged_ratio_25y_raw"] is not None)
+    check("총계 0 도 결측 (0-나눗셈 없음)",
+          gated(aged_ratios(_years(), 0.0)), "")
+
+    # 2. 내부 모순: 계≠매설−철거 가 총계의 30% 초과
+    got = aged_ratios(_years(i0=300, i5=100, i6=100, i20=200, i30=100), 1000.0,
+                      inconsistent=400.0)
+    check("게이트 2: 계만 기재(모순 40%) → 결측",
+          gated(got) and "신뢰 불가" in got["age_missing_reason"],
+          str(got["age_missing_reason"]))
+    check("게이트 2: 모순 30% 이하는 통과",
+          aged_ratios(_years(i0=300, i5=100, i6=100, i20=200, i30=100), 1000.0,
+                      inconsistent=200.0)["age_missing_reason"] is None, "")
+
+    # 3. 1996년이전 미보고: 역사 자료 없음
+    got = aged_ratios(_years(i10=400, i15=300, i20=300), 1000.0)
+    check("게이트 3: 1996년이전 0m → 결측",
+          gated(got) and "역사 자료" in got["age_missing_reason"],
+          str(got["age_missing_reason"]))
+
+    # 4. 몰아쓰기: 단일 연도가 총계의 50% 초과 (전주 75%, 여수 99.4% 사례)
+    got = aged_ratios(_years(i0=100, i10=600, i20=300), 1000.0)
+    check("게이트 4: 단일 연도 60% 집중 → 결측",
+          gated(got) and "몰아쓰기" in got["age_missing_reason"],
+          str(got["age_missing_reason"]))
+    check("게이트 4: `1996년이전` 집중은 몰아쓰기가 아님 (수십 년 합계)",
+          aged_ratios(_years(i0=700, i10=100, i20=200), 1000.0)
+          ["age_missing_reason"] is None, "")
+
+    # 5. 비현실적 평균: 평균 경과연수 1년 미만
+    got = aged_ratios(_years(i0=2, i29=499, i30=499), 1000.0)
+    check("게이트 5: 평균 경과연수 1년 미만 → 결측",
+          gated(got) and "비현실적" in got["age_missing_reason"],
+          str(got["age_missing_reason"]))
+
+    print()
+    print("콘크리트계 관종 (VR관 누락 버그의 고정)")
+    check("5종 전부 등록", CONCRETE_MATERIALS == {
+        "흄관", "PC관", "VR관", "레진콘크리트관", "철근콘크리트관(BOX형)"},
+        str(sorted(CONCRETE_MATERIALS)))
+
+    print()
+    if failures:
+        print(f"실패 {failures}건")
+    else:
+        print("전부 통과")
+    return 1 if failures else 0
+
+
 if __name__ == "__main__":
-    main()
+    if len(sys.argv) > 1:
+        main()
+    else:
+        raise SystemExit(_self_test())

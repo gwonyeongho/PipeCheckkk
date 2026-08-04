@@ -1,10 +1,10 @@
 from __future__ import annotations
 
-# 기관코드 두 개가 둘 다 라우팅됩니다 (더미 키로 확인: 1611000 → 500,
-# 1613000 → 401. 어느 쪽도 404가 아님). 유효한 키로만 판정되므로 probe.py가
-# 둘 다 시도합니다. 한쪽을 지우지 마세요.
-BASE_URL = "http://apis.data.go.kr/1611000/undergroundsafetyinfo01"
-BASE_URL_FALLBACK = "http://apis.data.go.kr/1613000/undergroundsafetyinfo01"
+# 실키로 확정(2026-08-03): 기관코드는 1613000, 스킴은 https 입니다.
+#   - 1611000 → NO_OPENAPI_SERVICE_ERROR(12). 더미 키 시절 500 이 온 것을
+#     "라우팅됨"으로 읽었는데 실제로는 서비스가 없습니다
+#   - http:// 는 응답이 없습니다(연결 후 무응답 → 타임아웃). https 만 씁니다
+BASE_URL = "https://apis.data.go.kr/1613000/undergroundsafetyinfo01"
 
 # ---- 오퍼레이션 (가이드 p.2 「상세기능 목록」 18종 전체)
 OPERATIONS = {
@@ -41,11 +41,15 @@ SUBSIDENCE_LIST_PARAMS = {
     "numOfRows": "페이지당 목록 수",
     "pageNo": "페이지번호",
 }
+# [실응답 확정 2026-08-03] 가이드 표기와 실제 키가 다릅니다. 실제가 기준입니다.
+#   siDo → sido · siGunGu → sigungu · sagoDetail → sagoReason
+# 리스트에 원인이 **이미 들어 있습니다**(가이드는 상세에만 있다고 적혀 있음).
+# 덕분에 시군구 집계는 상세 조회(N+1) 없이 리스트만으로 끝납니다.
 SUBSIDENCE_LIST_FIELDS = {
     "sagoNo": "사고번호",
-    "siDo": "시도명: 문자열 '서울특별시'",
-    "siGunGu": "시군구명: 문자열 '강남구'",
-    "sagoDetail": "상세 발생원인: 자유 텍스트",
+    "sido": "시도명: 문자열 '서울특별시'",
+    "sigungu": "시군구명: 문자열 '강남구'",
+    "sagoReason": "상세 발생원인: 자유 텍스트 (상세의 sagoDetail 과 같은 값)",
     "sagoDate": "발생일자 YYYYMMDD (선택 항목)",
     "no": "순번",
 }
@@ -59,10 +63,15 @@ SUBSIDENCE_INFO_PARAMS = {
 }
 SUBSIDENCE_INFO_FIELDS = {
     "sagoNo": "사고번호",
-    "siDo": "시도명",
-    "siGunGu": "시군구명",
+    "sido": "시도명",
+    "sigungu": "시군구명",
     "dong": "읍면동명: 문자열 '역삼동'",   # ← Level 2 조인 키
-    "addr": "상세주소 '12-1'",
+    "addr": "상세주소 '147-2앞 (봉은사로 86길)'",
+    # [실응답 확정 2026-08-03] 가이드에 없던 좌표 필드가 존재합니다. 다만 표본에서
+    # '0E-10'(=0, 미기재)이 나오므로 값이 채워진 비율을 세어보고 쓸지 판단하세요.
+    "sagoLat": "위도 (미기재 시 '0E-10')",
+    "sagoLon": "경도 (미기재 시 '0E-10')",
+    "trAmt": "복구비용 (가이드 미기재 필드)",
     "sagoDate": "발생일자",
     "sinkWidth": "발생규모 폭 (m)",
     "sinkExtend": "발생규모 연장 (m)",
@@ -87,16 +96,29 @@ PRIORITY_TARGET_LIST_PARAMS = {
     "numOfRows": "페이지당 목록 수",
     "pageNo": "페이지번호",
 }
+# [실응답 확정 2026-08-03] 가이드의 faciINo·faciNm 은 실제로 facilNo·facilNm 입니다.
+# 전국 등록 건수가 **5건**뿐이고 facilNm 이 지역명이 아니라 시설물명('오수관',
+# '가스관(평택LT~부곡)')이라 시군구로 붙일 근거가 없습니다 → 05 문서 참조.
 PRIORITY_TARGET_LIST_FIELDS = {
-    "faciINo": "시설물번호 'WSP2222-000001'",   # [!] faci + 대문자 I + No
-    "faciNm": "시설물명",
+    "facilNo": "시설물번호 'STP2002-000024'",
+    "facilNm": "시설물명 (지역명이 아님)",
     "heavyYmd": "중점관리대상 지정일",
     "heavyReason": "중점관리대상 사유",
     "mngNotifyYmd": "관리통보일",
     "no": "순번",
 }
 
-# 하수관 원인 필터. `sagoDetail`이 자유 텍스트 VARCHAR(2000)이라 문자열 매칭이
+# ---- 필드 별칭
+# 가이드 표기와 실응답 표기가 다르고, 리스트(sagoReason)와 상세(sagoDetail)도
+# 이름이 다릅니다. 어느 쪽이 와도 읽히도록 후보를 순서대로 둡니다 —
+# 앞에 있는 것이 실응답 표기입니다.
+SIDO_KEYS = ("sido", "siDo")
+SIGUNGU_KEYS = ("sigungu", "siGunGu")
+CAUSE_KEYS = ("sagoReason", "sagoDetail")
+FACILITY_NAME_KEYS = ("facilNm", "faciNm")
+
+
+# 하수관 원인 필터. 원인이 자유 텍스트 VARCHAR(2000)이라 문자열 매칭이
 # 유일한 방법입니다. 상수도(급수)와 하수도(배수)를 반드시 구분하세요 -
 # "상수도 파열"(가이드 예시)을 하수관으로 세면 우선순위가 오염됩니다.
 SEWER_CAUSE_KEYWORDS = ("하수관", "하수도", "오수관", "우수관", "합류관", "배수관")

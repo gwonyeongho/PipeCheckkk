@@ -17,8 +17,14 @@ CHARTS = ROOT / "charts"
 # `_20241231` 같은 데이터 기준일이 파일명에만 들어 있습니다.
 SEWER_CSV = RAW / "한국환경공단_하수관로시설별설치현황_20241231.csv"
 FACILITIES_CSV = RAW / "한국환경공단_공공하수처리시설 현황_20241231.csv"
-SEWER_STATS_XLSX = RAW / "2024 하수도통계(최종).xlsx"
-API_GUIDE_PDF = RAW / "지하안전정보_OPEN_API_활용가이드_v1.4.pdf"
+# 2026-07-31 공표된 2025판으로 교체. 시트가 이름으로 조회되므로(신규
+# '2-5. 맨홀현황' 추가) 파서 수정 없이 그대로 읽힙니다. 노후율 사용 가능
+# 구역이 155 → 171개로 늘었습니다(광주 동구 포함).
+SEWER_STATS_XLSX = RAW / "2025 하수도통계.xlsx"
+# 주민등록 인구·세대 (행정안전부, 활용신청 불필요, CP949). 읍면동 코드가
+# 행안부 10자리라 admin_dongs_master.json 의 adm_code 와 바로 붙습니다.
+POPULATION_CSV = RAW / "행정안전부_행정동별_주민등록인구_20260630.csv"
+HOUSEHOLDS_CSV = RAW / "행정안전부_행정동별_주민등록세대_20260630.csv"
 
 # ---- 산출물 파일명.
 # 전체 경로가 아니라 파일명을 상수로 둡니다. 파이프라인·분석이 `--data` 로
@@ -34,13 +40,18 @@ ADMIN_DONGS_MASTER_FILE = "admin_dongs_master.json"          # 광주 읍면동 
 # 경계 — 같은 빌드에서 생성. 프론트가 직접 읽습니다.
 MUNICIPALITY_BOUNDARIES_FILE = "municipality_boundaries.geojson"
 SGG_BOUNDARIES_FILE = "sgg_boundaries.geojson"
-GWANGJU_DONGS_FILE = "gwangju_dongs.geojson"
+ADMIN_DONGS_GEOJSON_FILE = "admin_dongs.geojson"           # 읍면동 (전국)
 
 # 수집 결과 — collectors/ 가 생성
 SEWER_BY_SGG_FILE = "sewer_by_sgg.json"
 PIPE_AGE_BY_SGG_FILE = "pipe_age_by_sgg.json"
+RAINFALL_BY_SGG_FILE = "rainfall_by_sgg.json"
+POPULATION_BY_SGG_FILE = "population_by_sgg.json"
+POPULATION_BY_DONG_FILE = "population_by_dong.json"
+MANHOLE_BY_SGG_FILE = "manhole_by_sgg.json"   # 집중강우 중점관리구역 (2025판 신설 시트)
 FACILITY_AGE_BY_SGG_FILE = "facility_age_by_sgg.json"
 SUBSIDENCE_BY_SGG_FILE = "subsidence_by_sgg.json"
+SUBSIDENCE_RECORDS_FILE = "subsidence_records.json"  # 건별 — API 가 읍면동 뷰에 적재
 SUBSIDENCE_CACHE_FILE = "subsidence_detail_cache.json"       # N+1 상세 조회 캐시
 
 # 산정·분석 결과
@@ -53,13 +64,12 @@ WEIGHTS_PREREGISTERED_FILE = "weights_preregistered.json"
 RAW_CHECKSUMS_FILE = "raw_checksums.json"
 
 # ---- 기본 디렉터리 기준 전체 경로. `--data` 를 받지 않는 곳에서 씁니다.
+# 쓰는 곳이 있는 것만 둡니다 — 새 사용처가 생기면 `DATA / <이름>_FILE` 로
+# 여기에 추가하세요.
 DISTRICTS_MASTER = DATA / DISTRICTS_MASTER_FILE
-DISTRICTS_MASTER_SGG = DATA / DISTRICTS_MASTER_SGG_FILE
 ADMIN_DONGS_MASTER = DATA / ADMIN_DONGS_MASTER_FILE
 
 MUNICIPALITY_BOUNDARIES = DATA / MUNICIPALITY_BOUNDARIES_FILE
-SGG_BOUNDARIES = DATA / SGG_BOUNDARIES_FILE
-GWANGJU_DONGS = DATA / GWANGJU_DONGS_FILE
 
 SEWER_BY_SGG = DATA / SEWER_BY_SGG_FILE
 PIPE_AGE_BY_SGG = DATA / PIPE_AGE_BY_SGG_FILE
@@ -67,9 +77,4 @@ FACILITY_AGE_BY_SGG = DATA / FACILITY_AGE_BY_SGG_FILE
 SUBSIDENCE_BY_SGG = DATA / SUBSIDENCE_BY_SGG_FILE
 SUBSIDENCE_CACHE = DATA / SUBSIDENCE_CACHE_FILE
 
-PRIORITY_SCORES = DATA / PRIORITY_SCORES_FILE
-PRIORITY_BY_SIDO = DATA / PRIORITY_BY_SIDO_FILE
-DATA_PROFILE = DATA / DATA_PROFILE_FILE
-
-WEIGHTS_PREREGISTERED = DATA / WEIGHTS_PREREGISTERED_FILE
 RAW_CHECKSUMS = DATA / RAW_CHECKSUMS_FILE
