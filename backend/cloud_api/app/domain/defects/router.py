@@ -8,10 +8,10 @@ from app.core.config import get_settings
 from app.db.sequence import get_next_sequence
 from app.domain.defects.cropping import (
     Box,
-    crop_to_file,
     expand_without_others,
     image_size,
     parse_detection_text,
+    render_defect_photo,
 )
 from app.domain.defects.schema import (
     DefectCaptureRequest,
@@ -141,10 +141,12 @@ def build_detection_documents(
     crop_directory: Path,
     defect_ids: list[int],
 ) -> list[dict]:
-    """결함마다 크롭을 만들고 저장할 문서를 조립한다.
+    """결함마다 사진을 만들고 저장할 문서를 조립한다.
 
-    크롭은 **다른 결함이 안 보이는 선에서 가장 크게** 잘라낸다. 박스에 딱 맞추면
-    관 벽면·물 흐름 같은 맥락이 사라져 판독 품질이 떨어진다.
+    남길 영역은 **다른 결함이 안 보이는 선에서 가장 넓게** 잡는다. 박스에 딱 맞추면
+    관 벽면·물 흐름 같은 맥락이 사라져 판독 품질이 떨어진다. 그 영역 밖은 검게
+    덮되 원본 크기는 유지한다 — 보고서 사진 상자가 고정 크기라 비율이 일정해야 하고,
+    결함의 위치와 관 둘레 대비 크기도 보여야 한다.
     """
     width, height = image_size(source_bytes)
     boxes = [
@@ -155,11 +157,11 @@ def build_detection_documents(
     documents: list[dict] = []
     for index, (item, box, defect_id) in enumerate(zip(items, boxes, defect_ids)):
         others = [other for position, other in enumerate(boxes) if position != index]
-        crop = expand_without_others(
+        region = expand_without_others(
             box, others, image_width=width, image_height=height
         )
-        filename, _crop_width, _crop_height = crop_to_file(
-            source_bytes, crop, crop_directory
+        filename, _photo_width, _photo_height = render_defect_photo(
+            source_bytes, region, crop_directory
         )
 
         documents.append(

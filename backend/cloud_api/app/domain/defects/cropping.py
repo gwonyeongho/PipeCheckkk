@@ -1,9 +1,12 @@
-"""결함별 크롭 — 다른 결함이 안 보이는 선에서 가장 크게 잘라낸다.
+"""결함별 사진 — 다른 결함이 안 보이는 선에서 가장 넓은 영역만 남긴다.
 
 탐지 모델이 한 프레임에서 결함 여러 개를 찾으면, 결함마다 그 결함만 담긴 사진이
-있어야 한다. 바운딩 박스에 딱 맞춰 자르면 주변 맥락(관 벽면, 물 흐름, 결함의 연장
-방향)이 사라져 판독 품질이 떨어지므로, **다른 결함 박스에 닿기 직전까지** 사방으로
-넓힌다.
+있어야 한다. 바운딩 박스만 남기면 주변 맥락(관 벽면, 물 흐름, 결함의 연장 방향)이
+사라져 판독 품질이 떨어지므로, **다른 결함 박스에 닿기 직전까지** 사방으로 넓힌다.
+
+영역 계산과 사진 생성이 나뉘어 있다. `expand_without_others` 가 남길 영역을 정하고,
+`render_defect_photo` 가 그 **밖을 검게 덮는다** — 잘라내지 않는다. 이유는
+`render_defect_photo` 주석에 있다.
 """
 
 from __future__ import annotations
@@ -166,23 +169,43 @@ def expand_without_others(
     return best
 
 
-def crop_to_file(
+def render_defect_photo(
     source_bytes: bytes,
     box: Box,
     output_directory: Path,
 ) -> tuple[str, int, int]:
-    """이미지를 잘라 파일로 저장하고 (파일명, 폭, 높이)를 돌려준다."""
+    """`box` 밖을 검게 덮은 사진을 저장하고 (파일명, 폭, 높이)를 돌려준다.
+
+    **잘라내지 않고 원본 크기를 유지한다.** 이유가 셋이다.
+
+    * 보고서 사진 상자(67.3 × 50.5mm)는 양식이 정한 고정 크기다. 잘라낸 이미지는
+      비율이 제각각이라(가로로 긴 1024×381, 세로로 긴 511×1024) 같은 상자에서
+      25mm ~ 67mm 로 들쭉날쭉해진다. 원본 비율이면 항상 같은 크기로 들어간다.
+    * 결함의 위치와 관 둘레 대비 크기가 보인다. 지침은 결함 위치를 시계 방향으로
+      기재하도록 하는데, 잘라낸 사진에는 그 기준이 될 관 둘레가 없다.
+    * 확대 효과가 거의 없다. 크롭 영역이 이미 화면의 37~77% 라, 잘라내도 결함이
+      종이에서 커지는 폭이 0.1 ~ 4mm 에 그쳤다. 파일을 두 벌 유지할 이유가 못 된다.
+
+    다른 결함은 크롭 영역 밖이므로 검은색에 함께 덮인다 — 따로 가릴 필요가 없고,
+    라벨 글자가 새어 들어오는 경로도 구조적으로 사라진다.
+    """
     from PIL import Image
 
     with Image.open(io.BytesIO(source_bytes)) as opened:
         source = opened.convert("RGB")
-        cropped = source.crop(
-            (int(box.x1), int(box.y1), int(round(box.x2)), int(round(box.y2)))
+        area = (
+            int(box.x1),
+            int(box.y1),
+            int(round(box.x2)),
+            int(round(box.y2)),
         )
+        photo = Image.new("RGB", source.size, (0, 0, 0))
+        photo.paste(source.crop(area), area)
+
         buffer = io.BytesIO()
-        cropped.save(buffer, format=CROP_FORMAT, quality=CROP_QUALITY, optimize=True)
+        photo.save(buffer, format=CROP_FORMAT, quality=CROP_QUALITY, optimize=True)
         data = buffer.getvalue()
-        size = cropped.size
+        size = photo.size
 
     output_directory.mkdir(parents=True, exist_ok=True)
     filename = f"{uuid4().hex}.jpg"
