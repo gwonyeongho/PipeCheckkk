@@ -151,12 +151,17 @@
 
   .shot { display: flex; flex-direction: column; gap: 1.2mm; margin: 0; }
 
+  /* 상자 크기는 양식이 정한 값이므로 고정이다. 사진은 `contain` 으로 넣는다 —
+     `cover` 는 상자를 채우려고 넘치는 부분을 잘라내는데, 결함별 크롭은 비율이
+     제각각이라(가로로 긴 1024x381, 세로로 긴 511x1024) 잘린 쪽에 결함이나 라벨이
+     들어 있었다. 판독 근거 사진에서 화면 밖으로 밀려나는 부분이 있으면 안 된다.
+     남는 자리는 배경색으로 남긴다. */
   .shot img {
     background: #111;
     border: 0.7px solid var(--rule);
     display: block;
     height: 50.5mm;
-    object-fit: cover;
+    object-fit: contain;
     width: 67.3mm;
   }
 
