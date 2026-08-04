@@ -1,4 +1,4 @@
-import { ChevronRight, CloudRain, X } from 'lucide-react';
+import { ChevronLeft, ChevronRight, CloudRain, X } from 'lucide-react';
 import type {
   AdminDong,
   DongListResponse,
@@ -21,6 +21,23 @@ const INDICATOR_HELP: Record<string, string> = {
   large_diameter_ratio: '지름 500mm 이상 굵은 관로의 비율 (굵을수록 터질 때 피해가 큼)',
   population: '이 구역의 주민등록 인구',
 };
+
+// 상위 단계로 돌아가는 버튼. 텍스트 화살표(←)는 lucide 아이콘과 굵기·정렬이
+// 어긋나고 `hover:underline` 은 링크로 읽혀서, 아이콘 + 테두리 있는 보조 버튼으로
+// 통일합니다. 이름은 목적지 하나뿐이면 화면 어디의 "전국"인지 모호하므로
+// aria-label 로 행동을 적습니다.
+function BackButton({ label, onClick }: { label: string; onClick: () => void }) {
+  return (
+    <button
+      onClick={onClick}
+      aria-label={`${label} 목록으로 돌아가기`}
+      className="shrink-0 flex items-center gap-0.5 pl-1 pr-2 py-1 text-[11px] font-semibold text-[#52514e] bg-[#f0f0f4] rounded-md hover:bg-[#eef3fd] hover:text-[#0f458f] transition-colors cursor-pointer"
+    >
+      <ChevronLeft className="w-3.5 h-3.5" />
+      {label}
+    </button>
+  );
+}
 
 export function SidoListPanel({
   rows,
@@ -90,12 +107,7 @@ export function DistrictListPanel({
     <div>
       <div className="flex items-center justify-between px-4 py-3 border-b border-[#eeeef2]">
         <h3 className="text-sm font-bold text-[#1a1b20]">{title}</h3>
-        <button
-          onClick={onBack}
-          className="text-xs font-medium text-[#0f458f] hover:underline cursor-pointer"
-        >
-          ← 전국
-        </button>
+        <BackButton label="전국" onClick={onBack} />
       </div>
       <ul className="max-h-[620px] overflow-y-auto divide-y divide-[#f4f4f7]">
         {rows.map((row) => (
@@ -104,11 +116,13 @@ export function DistrictListPanel({
               onClick={() => onSelect(row.sgg_code)}
               className="w-full flex items-center gap-3 px-4 py-2.5 text-left hover:bg-[#f6f8fd] transition-colors cursor-pointer"
             >
-              <span className="w-9 text-center shrink-0">
+              {/* w-11 + nowrap: 전국 순위가 세 자리(112 등)면 w-9 에서 "전국"과
+                  숫자가 두 줄로 갈라져 행 높이가 들쑥날쑥해집니다. */}
+              <span className="w-11 text-center shrink-0">
                 <span className="block text-sm font-bold text-[#0f458f] tabular-nums">
                   {row.sido_rank ?? '—'}
                 </span>
-                <span className="block text-[10px] text-[#898781] tabular-nums">
+                <span className="block text-[10px] text-[#898781] tabular-nums whitespace-nowrap">
                   전국 {row.rank}
                 </span>
               </span>
@@ -142,11 +156,13 @@ export function DistrictListPanel({
 export function DongListPanel({
   districtName,
   info,
+  selectedCode,
   onBack,
   onFocus,
 }: {
   districtName: string;
   info: DongListResponse | null;
+  selectedCode?: string | null;
   onBack: () => void;
   onFocus: (dong: AdminDong) => void;
 }) {
@@ -159,23 +175,27 @@ export function DongListPanel({
         <h3 className="text-sm font-bold text-[#1a1b20]">
           {districtName.split(' ').pop()} 읍면동
         </h3>
-        <button
-          onClick={onBack}
-          className="text-xs font-medium text-[#0f458f] hover:underline cursor-pointer"
-        >
-          ← 시군구
-        </button>
+        <BackButton label="시군구" onClick={onBack} />
       </div>
-      {/* 점수를 내지 않는 이유를 화면에 명시합니다 — 기획서 Level 2 설계. */}
-      <p className="px-4 py-2.5 text-[11px] leading-relaxed text-[#737782] bg-[#f8f9fc] border-b border-[#eeeef2]">
-        {info?.note ?? '읍면동은 점수화하지 않습니다.'}
-      </p>
+      {/* 동을 특정하지 못한 건을 숨기면 "이력 없음"이 거짓이 됩니다 — 없는 게
+          아니라 어느 동인지 모르는 것이므로 반드시 함께 말합니다. */}
+      {(info?.unlocated_count ?? 0) > 0 && (
+        <p className="px-4 py-2 text-[11px] leading-relaxed text-[#a16207] bg-[#fefce8] border-b border-[#eeeef2]">
+          주소가 불분명해 동을 특정하지 못한 침하 {info?.unlocated_count}건이 이
+          목록 어디에도 들어 있지 않습니다.
+        </p>
+      )}
       <ul className="max-h-[560px] overflow-y-auto divide-y divide-[#f4f4f7]">
         {rows.map((dong) => (
           <li key={dong.adm_code}>
             <button
               onClick={() => onFocus(dong)}
-              className="w-full flex items-center gap-3 px-4 py-2.5 text-left hover:bg-[#f6f8fd] transition-colors cursor-pointer"
+              aria-pressed={dong.adm_code === selectedCode}
+              className={`w-full flex items-center gap-3 px-4 py-2.5 text-left transition-colors cursor-pointer ${
+                dong.adm_code === selectedCode
+                  ? 'bg-[#eef3fd]'
+                  : 'hover:bg-[#f6f8fd]'
+              }`}
             >
               <span className="flex-1 min-w-0 text-sm font-medium text-[#1a1b20] truncate">
                 {dong.adm_name.split(' ').pop()}
@@ -191,7 +211,7 @@ export function DongListPanel({
                   )}
                 </span>
               ) : (
-                <span className="shrink-0 text-[11px] text-[#c3c2b7]">이력 없음</span>
+                <span className="shrink-0 text-[11px] text-[#c3c2b7]">확인된 이력 없음</span>
               )}
             </button>
           </li>
@@ -213,6 +233,7 @@ export function DetailPanel({
   dongTotal = 0,
   onShowDongs,
   history,
+  triggeredRank,
 }: {
   detail: PriorityScoreDetail | null;
   loading: boolean;
@@ -220,6 +241,8 @@ export function DetailPanel({
   dongTotal?: number;
   onShowDongs?: () => void;
   history?: PriorityHistoryResponse | null;
+  /** 강수까지 반영했을 때의 전국 순위. 목록 전체가 있어야 계산되므로 밖에서 받습니다. */
+  triggeredRank?: number | null;
 }) {
   if (loading || !detail) {
     return (
@@ -261,7 +284,12 @@ export function DetailPanel({
         <Stat label="전국 상위" value={topShare(detail.percentile)} />
       </div>
 
-      <RainTrigger features={detail.features} />
+      <RainTrigger
+        features={detail.features}
+        score={detail.score}
+        rank={detail.rank}
+        triggeredRank={triggeredRank}
+      />
 
       {dongTotal > 0 && onShowDongs && (
         <div className="px-4 py-2.5 border-b border-[#eeeef2]">
@@ -270,7 +298,6 @@ export function DetailPanel({
             className="w-full flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold text-[#0f458f] bg-[#eef3fd] hover:bg-[#dfe9fb] rounded-lg transition-colors cursor-pointer"
           >
             읍면동 {dongTotal}개 보기
-            <ChevronRight className="w-3.5 h-3.5" />
           </button>
         </div>
       )}
@@ -443,9 +470,20 @@ function HistorySparkline({
 
 // 최근 강수. 순위에 안 들어가는 값이라 설명 문장을 길게 붙였더니 오히려 읽히지
 // 않았습니다. 문장을 지우고 **백분위 한 마디**로 뜻이 통하게 바꿨습니다.
-function RainTrigger({ features }: { features: Record<string, number | null> }) {
+function RainTrigger({
+  features,
+  score,
+  rank,
+  triggeredRank,
+}: {
+  features: Record<string, number | null>;
+  score: number;
+  rank: number;
+  triggeredRank?: number | null;
+}) {
   const rainfall = features.rainfall_30d_mm;
   const nationalMean = features.rainfall_national_mean_mm;
+  const triggered = features.triggered_score;
 
   if (rainfall == null) return null;
 
@@ -460,22 +498,53 @@ function RainTrigger({ features }: { features: Record<string, number | null> }) 
           ? '평균보다 적음'
           : '평균 수준';
 
+  // 강수를 반영해도 점수가 사실상 그대로면(비가 적은 구역) 한 줄을 더 쓸 이유가
+  // 없습니다. 0.001 미만 차이는 표시 자리수에서 구분되지 않습니다.
+  const shift = triggered != null ? triggered - score : 0;
+  const showTriggered = triggered != null && shift >= 0.001;
+  const rankGain = triggeredRank != null ? rank - triggeredRank : null;
+
   return (
-    <div className="px-4 py-2.5 border-b border-[#eeeef2] flex items-center justify-between gap-2">
-      <div className="flex items-center gap-1.5 min-w-0">
-        <CloudRain className="w-3.5 h-3.5 text-[#737782] shrink-0" />
-        <span className="text-[11px] text-[#737782] truncate">
-          최근 30일 비 <span className="tabular-nums">{rainfall.toFixed(0)}</span>mm
-          {nationalMean != null && (
-            <span className="text-[#a5a3a0]">
-              {' '}
-              · 전국 평균 <span className="tabular-nums">{nationalMean.toFixed(0)}</span>mm
-            </span>
-          )}
-        </span>
+    <div className="px-4 py-2.5 border-b border-[#eeeef2] space-y-1">
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5 min-w-0">
+          <CloudRain className="w-3.5 h-3.5 text-[#737782] shrink-0" />
+          <span className="text-[11px] text-[#737782] truncate">
+            최근 30일 비 <span className="tabular-nums">{rainfall.toFixed(0)}</span>mm
+            {nationalMean != null && (
+              <span className="text-[#a5a3a0]">
+                {' '}
+                · 전국 평균 <span className="tabular-nums">{nationalMean.toFixed(0)}</span>mm
+              </span>
+            )}
+          </span>
+        </div>
+        {gapText && (
+          <span className="text-[11px] text-[#898781] shrink-0">{gapText}</span>
+        )}
       </div>
-      {gapText && (
-        <span className="text-[11px] text-[#898781] shrink-0">{gapText}</span>
+      {/* 강수는 순위·등급에 들어가지 않습니다. 이 줄은 "이번 달만 보면" 이라는
+          참고값이라, 위 순위 표기와 헷갈리지 않게 문구로 못박습니다. */}
+      {showTriggered && (
+        <p
+          className="pl-5 text-[11px] text-[#737782]"
+          title="강수는 시점에 따라 변하므로 순위·등급에는 반영하지 않습니다. 이번 달 투입 순서를 조정할 때만 참고하세요."
+        >
+          비까지 보면{' '}
+          <span className="tabular-nums text-[#52514e]">{score.toFixed(3)}</span> →{' '}
+          <span className="tabular-nums font-semibold text-[#0f458f]">
+            {triggered.toFixed(3)}
+          </span>
+          {rankGain != null && rankGain > 0 && (
+            <>
+              {' '}
+              <span className="tabular-nums">
+                ({rank}위 → {triggeredRank}위)
+              </span>
+            </>
+          )}
+          <span className="text-[#a5a3a0]"> · 순위 미반영</span>
+        </p>
       )}
     </div>
   );

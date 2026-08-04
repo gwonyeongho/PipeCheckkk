@@ -18,6 +18,8 @@ export interface PriorityMeta {
   admin_basis: string;
   occurrence_weights: Record<string, number>;
   impact: { features: string[]; floor: number; span: number };
+  /** 강수 트리거. applies_to_score=false 면 순위·등급에 반영되지 않습니다. */
+  rain_trigger: { span: number; applies_to_score: boolean; field: string };
   display_names: Record<string, string>;
   grades: Record<string, PriorityGradeBand>;
   coverage: Record<string, number>;
@@ -38,6 +40,8 @@ export interface PriorityScoreSummary {
   sido_rank: number | null;
   sido_count: number | null;
   pipe_total_length_km: number | null;
+  /** 최근 강수 반영 점수 (score × 최대 1.2). 순위·등급에는 쓰지 않습니다. */
+  triggered_score: number | null;
 }
 
 export interface PriorityScoreDetail extends PriorityScoreSummary {
@@ -154,23 +158,47 @@ export async function getPriorityGeojson(
   return municipalityGeojsonCache as MunicipalityGeojson;
 }
 
+export interface SidoBoundaryGeojson {
+  type: 'FeatureCollection';
+  features: Array<{
+    type: 'Feature';
+    properties: { code: string; sido_name: string; name: string };
+    geometry: { type: 'Polygon' | 'MultiPolygon'; coordinates: unknown };
+  }>;
+}
+
+// 시도 경계선(17개 폴리곤) — 시군구 경계와 마찬가지로 불변이라 모듈 캐시.
+let sidoBoundaryCache: SidoBoundaryGeojson | null = null;
+
+export async function getSidoBoundaryGeojson(
+  signal?: AbortSignal,
+): Promise<SidoBoundaryGeojson> {
+  if (sidoBoundaryCache) return sidoBoundaryCache;
+  const response = await apiRequest<string | SidoBoundaryGeojson>(
+    '/priority/sido/geojson',
+    { signal },
+  );
+  sidoBoundaryCache =
+    typeof response === 'string' ? JSON.parse(response) : response;
+  return sidoBoundaryCache as SidoBoundaryGeojson;
+}
+
 export interface AdminDong {
   adm_code: string;
   adm_name: string;
   sgg_code: string;
-  center_lat: number | null;
-  center_lng: number | null;
   subsidence_count: number;
   sewer_cause_count: number;
 }
 
+// Level 2 는 점수화하지 않습니다 — 읍면동 단위 지표가 침하 이력뿐.
 export interface DongListResponse {
   sgg_code: string;
   full_name: string;
-  // Level 2 는 점수화하지 않습니다 — 읍면동 단위 지표가 침하 이력뿐.
-  scored: boolean;
-  note: string;
   total: number;
+  // 동을 특정하지 못한 침하 건수. 0 이 아니면 "이력 없음"이 단정이 아니라는
+  // 뜻이므로 화면이 반드시 함께 말해야 합니다.
+  unlocated_count: number;
   dongs: AdminDong[];
 }
 
