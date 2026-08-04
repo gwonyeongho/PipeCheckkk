@@ -100,6 +100,66 @@ pipeline {
 
             cp "$DEPLOY_ENV_FILE" infra/docker/.env
 
+            # Deploy credential file can still contain legacy Mongo key names.
+            # Normalize them before compose interpolation to avoid hard-to-read failures.
+            get_env() {
+              awk -F= -v key="$1" '
+                /^[[:space:]]*#/ { next }
+                $1 == key {
+                  val = substr($0, index($0, "=") + 1)
+                  sub(/\r$/, "", val)
+                  print val
+                  exit
+                }
+              ' infra/docker/.env
+            }
+
+            set_env() {
+              key="$1"
+              value="$2"
+              file="$3"
+              awk -v key="$key" -v value="$value" '
+                BEGIN { replaced = 0 }
+                /^[[:space:]]*#/ { print; next }
+                $1 == key {
+                  print key "=" value
+                  replaced = 1
+                  next
+                }
+                { print }
+                END {
+                  if (!replaced) {
+                    print key "=" value
+                  }
+                }
+              ' "$file" > "$file.tmp"
+              mv "$file.tmp" "$file"
+            }
+
+            MONGO_USER_VALUE="$(get_env MONGO_USER || true)"
+            if [ -z "$MONGO_USER_VALUE" ]; then
+              LEGACY_MONGO_USER="$(get_env MONGO_INITDB_ROOT_USERNAME || true)"
+              if [ -n "$LEGACY_MONGO_USER" ]; then
+                set_env MONGO_USER "$LEGACY_MONGO_USER" infra/docker/.env
+                echo "Mapped legacy MONGO_INITDB_ROOT_USERNAME to MONGO_USER"
+              else
+                echo "DEPLOY_ENV_FILE is missing MONGO_USER (or legacy MONGO_INITDB_ROOT_USERNAME)."
+                exit 1
+              fi
+            fi
+
+            MONGO_PASSWORD_VALUE="$(get_env MONGO_PASSWORD || true)"
+            if [ -z "$MONGO_PASSWORD_VALUE" ]; then
+              LEGACY_MONGO_PASSWORD="$(get_env MONGO_INITDB_ROOT_PASSWORD || true)"
+              if [ -n "$LEGACY_MONGO_PASSWORD" ]; then
+                set_env MONGO_PASSWORD "$LEGACY_MONGO_PASSWORD" infra/docker/.env
+                echo "Mapped legacy MONGO_INITDB_ROOT_PASSWORD to MONGO_PASSWORD"
+              else
+                echo "DEPLOY_ENV_FILE is missing MONGO_PASSWORD (or legacy MONGO_INITDB_ROOT_PASSWORD)."
+                exit 1
+              fi
+            fi
+
             # 이 컨테이너의 docker-compose 는 이름만 v1 형식이고 실제로는 v2 다
             # (Compose v2.26.1). 최상단 name: 키와 ${VAR:?} 문법을 쓰므로 v2 가 필요하다.
             if ! command -v docker-compose >/dev/null 2>&1; then
