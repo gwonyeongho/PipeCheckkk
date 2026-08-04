@@ -854,7 +854,7 @@ export default function PriorityMap({
   return (
     // section 입니다. 셸이 이미 <main> 을 두고 있어서 여기서 또 열면
     // 문서에 main 이 두 개가 됩니다.
-    <section className="flex-1 p-6 max-w-[1400px] w-full mx-auto">
+    <section className="priority-page-shell flex-1 p-6 w-full">
       {/* 상단: 제목 + 선택 동 검사 시작 */}
       <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
         <h2 className="text-lg font-bold text-[#1a1b20] flex items-center gap-2">
@@ -925,7 +925,7 @@ export default function PriorityMap({
             {!dongSgg && (
               // -top-px: 폰트 메트릭 때문에 작은 글씨가 굵은 이름보다 낮게
               // 렌더링됩니다. 스크린샷으로 맞춘 광학 보정입니다.
-              <span className="relative -top-px text-xs text-[#737782]">
+              <span className="text-xs text-[#737782]">
                 시도 {currentSido.rank}위 · 시군구 {currentSido.district_count}개
               </span>
             )}
@@ -939,13 +939,13 @@ export default function PriorityMap({
             </span>
             {/* "점수 미산정"은 지도 좌하단 범례가 이미 말합니다 — 경로 줄에서
                 한 번 더 말하면 이름보다 주석이 길어져 경로가 읽히지 않습니다. */}
-            <span className="relative -top-px text-xs text-[#737782]">
+            <span className="text-xs text-[#737782]">
               읍면동 {dongInfo?.total ?? 0}개
             </span>
           </>
         )}
         {!viewSido && (
-          <span className="relative -top-px ml-1 text-xs text-[#898781]">
+          <span className="ml-1 text-xs text-[#898781]">
             시도를 클릭하면 시군구 단위로 들어갑니다
           </span>
         )}
@@ -956,13 +956,13 @@ export default function PriorityMap({
         )}
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-[1fr_380px] gap-4 items-start">
+      <div className="priority-layout grid gap-4 items-start">
         {/* 지도 */}
         <div
           ref={mapBoxRef}
           className="relative bg-white border border-[#e2e2e9] rounded-xl shadow-sm overflow-hidden"
         >
-          <div ref={mapContainerRef} className="w-full h-[640px]" />
+          <div ref={mapContainerRef} className="priority-map-frame w-full" />
           {!enriched && !loadError && (
             <div className="absolute inset-0 flex items-center justify-center bg-white text-sm text-[#737782]">
               경계·순위 데이터를 불러오는 중… (1.3 MB, 최초 1회)
@@ -1091,7 +1091,7 @@ export default function PriorityMap({
         </div>
 
         {/* 우측 패널 */}
-        <div className="bg-white border border-[#e2e2e9] rounded-xl shadow-sm overflow-hidden">
+        <div className="priority-side-panel bg-white border border-[#e2e2e9] rounded-xl shadow-sm overflow-hidden">
           {dongSgg ? (
             <DongListPanel
               districtName={dongDistrictName}
