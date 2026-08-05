@@ -746,7 +746,13 @@ function DefectTable({ defects, selected, setSelected }: { defects: Defect[]; se
 }
 
 function ReportDefectList({ defects, report, events, onDefectUpdate }: { defects: Defect[]; report: CloudReport | null; events: RobotEvent[]; onDefectUpdate: (defect: Defect) => void }) {
-  const severityGrade: Record<Severity, string> = { Critical: '1등급 (심각)', Warning: '2등급 (주의)', Normal: '3등급 (경미)' };
+  // 결함 심각도. 「N등급」을 붙이면 안 된다 — 환경부 지침에서 1~5등급은 **구간의
+  // 상태등급**이고 1이 가장 좋다. 개별 결함은 대/중/소로만 매기며 우리는 그것을
+  // 심각/주의/경미로 표시한다(보고서 양식과 같은 표기).
+  //
+  // 예전에는 '1등급 (심각)'이었다. 같은 보고서에서 결함 목록은 「1등급 (심각)」,
+  // 상태등급 표는 「4등급 (나쁨)」으로 나와 숫자 방향이 정반대였다.
+  const severityGrade: Record<Severity, string> = { Critical: '심각', Warning: '주의', Normal: '경미' };
   const [updatingDefectId, setUpdatingDefectId] = useState<string | null>(null);
   const repairStatusLabel = (status: string) => {
     const normalized = status.toUpperCase();
