@@ -1,5 +1,9 @@
 import type { Feature, FeatureCollection, Geometry } from 'geojson';
-import type { MunicipalityGeojson, PriorityScoreSummary } from '../../api/priority';
+import type {
+  DongGeojson,
+  MunicipalityGeojson,
+  PriorityScoreSummary,
+} from '../../api/priority';
 
 // 등급 1→5 순차 램프 (단일 색상, 밝음→어두움). 등급은 크기이므로 색상환을
 // 돌리지 않고 한 색의 명도만 씁니다. 5(최우선)가 가장 어둡습니다.
@@ -322,5 +326,154 @@ export function enrich(
     districtBounds,
     sidoLabels: { type: 'FeatureCollection', features: sidoLabelFeatures },
     sggLabels: { type: 'FeatureCollection', features: sggLabelFeatures },
+  };
+}
+
+// ── 읍면동 라벨 ──────────────────────────────────────────────────────────
+// 앵커는 "가장 넓은 내부 가로 구간의 가운데"입니다. 꼭짓점 평균을 쓰면 오목한
+// 동(초승달·ㄷ자)에서 앵커가 도형 밖으로 나가 이름이 옆 동 위에 찍힙니다
+// (전수조사에서 3,557개 중 73개). 이 방식은 앵커가 항상 내부이고, 그 자리에서
+// 실제로 쓸 수 있는 폭·높이까지 함께 나와서 라벨이 들어가는지 정확히 잽니다.
+
+export const DONG_LABEL_SIZE = 10.5;
+
+export interface DongLabelBox {
+  code: string;
+  name: string;
+  /** 앵커 위도에서의 내부 가로 구간 [왼쪽, 오른쪽] */
+  spanLon: [number, number];
+  /** 앵커 경도에서의 내부 세로 구간 [아래, 위] */
+  spanLat: [number, number];
+  anchor: [number, number];
+}
+
+export interface DongLabelData {
+  labels: FeatureCollection;
+  boxes: DongLabelBox[];
+}
+
+// 링을 y = lat 인 수평선으로 잘라 얻은 내부 구간들. 짝수-홀수 규칙이라
+// 정렬된 교점을 둘씩 묶으면 구간이 됩니다.
+function spansAtLat(ring: number[][], lat: number): Array<[number, number]> {
+  const crossings: number[] = [];
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i, i += 1) {
+    const [x1, y1] = ring[j];
+    const [x2, y2] = ring[i];
+    if (y1 > lat !== y2 > lat) {
+      crossings.push(x1 + ((lat - y1) * (x2 - x1)) / (y2 - y1));
+    }
+  }
+  crossings.sort((a, b) => a - b);
+  const spans: Array<[number, number]> = [];
+  for (let i = 0; i + 1 < crossings.length; i += 2) {
+    spans.push([crossings[i], crossings[i + 1]]);
+  }
+  return spans;
+}
+
+// x = lon 인 수직선으로 자른 뒤 lat 을 품는 구간. 세로 여유를 재는 데 씁니다.
+function spanAtLon(ring: number[][], lon: number, lat: number): [number, number] {
+  const crossings: number[] = [];
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i, i += 1) {
+    const [x1, y1] = ring[j];
+    const [x2, y2] = ring[i];
+    if (x1 > lon !== x2 > lon) {
+      crossings.push(y1 + ((lon - x1) * (y2 - y1)) / (x2 - x1));
+    }
+  }
+  crossings.sort((a, b) => a - b);
+  for (let i = 0; i + 1 < crossings.length; i += 2) {
+    if (crossings[i] <= lat && lat <= crossings[i + 1]) {
+      return [crossings[i], crossings[i + 1]];
+    }
+  }
+  return [lat, lat];
+}
+
+// 가로선을 여러 높이에서 훑어 가장 넓은 내부 구간을 고릅니다. 11 등분은
+// 실측으로 정한 값입니다 — 더 늘려도 앵커가 바뀌는 동이 없었습니다.
+const LABEL_SCAN_STEPS = 11;
+
+interface LabelPlacement {
+  anchor: [number, number];
+  spanLon: [number, number];
+  spanLat: [number, number];
+}
+
+function labelAnchorOf(ring: number[][]): LabelPlacement | null {
+  let minLat = Infinity;
+  let maxLat = -Infinity;
+  for (const [, lat] of ring) {
+    if (lat < minLat) minLat = lat;
+    if (lat > maxLat) maxLat = lat;
+  }
+  let best: { width: number; lon: number; lat: number; spanLon: [number, number] } | null = null;
+  for (let step = 1; step < LABEL_SCAN_STEPS; step += 1) {
+    const lat = minLat + ((maxLat - minLat) * step) / LABEL_SCAN_STEPS;
+    for (const [left, right] of spansAtLat(ring, lat)) {
+      const width = right - left;
+      if (!best || width > best.width) {
+        best = { width, lon: (left + right) / 2, lat, spanLon: [left, right] };
+      }
+    }
+  }
+  if (!best) return null;
+  return {
+    anchor: [best.lon, best.lat],
+    spanLon: best.spanLon,
+    spanLat: spanAtLon(ring, best.lon, best.lat),
+  };
+}
+
+export function dongLabels(features: DongGeojson['features']): DongLabelData {
+  const labelFeatures: Feature[] = [];
+  const boxes: DongLabelBox[] = [];
+
+  for (const feature of features) {
+    const rings: number[][][] =
+      feature.geometry.type === 'Polygon'
+        ? (feature.geometry.coordinates as number[][][])
+        : (feature.geometry.coordinates as number[][][][]).flat();
+
+    // 비지·섬으로 쪼개진 동은 가장 큰 조각에만 이름을 답니다.
+    let widest: { area: number; ring: number[][] } | null = null;
+    for (const ring of rings) {
+      if (ring.length === 0) continue;
+      let minLon = Infinity;
+      let maxLon = -Infinity;
+      let minLat = Infinity;
+      let maxLat = -Infinity;
+      for (const [lon, lat] of ring) {
+        if (lon < minLon) minLon = lon;
+        if (lon > maxLon) maxLon = lon;
+        if (lat < minLat) minLat = lat;
+        if (lat > maxLat) maxLat = lat;
+      }
+      const area = (maxLon - minLon) * (maxLat - minLat);
+      if (!widest || area > widest.area) widest = { area, ring };
+    }
+    if (!widest) continue;
+    const placed = labelAnchorOf(widest.ring);
+    if (!placed) continue;
+
+    // adm_name 은 "광주광역시 광산구 하남동" 처럼 전체 이름입니다.
+    const name = feature.properties.adm_name.split(' ').pop() ?? '';
+    labelFeatures.push({
+      type: 'Feature',
+      properties: { adm_code: feature.properties.adm_code, name },
+      geometry: { type: 'Point', coordinates: placed.anchor },
+    });
+    boxes.push({
+      code: feature.properties.adm_code,
+      name,
+      spanLon: placed.spanLon,
+      spanLat: placed.spanLat,
+      anchor: placed.anchor,
+    });
+  }
+
+  return {
+    labels: { type: 'FeatureCollection', features: labelFeatures },
+    boxes,
   };
 }

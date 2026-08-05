@@ -1,9 +1,9 @@
 // 우선순위 지도 드릴다운 e2e — `npm test` 에는 포함되지 않습니다 (.e2e.mjs).
 //
-// 필요한 것: ① vite dev 서버 (localhost:3000) ② priority API 백엔드
-// (로컬 8001 프록시). 실행:
+// 필요한 것: vite dev 서버뿐입니다 (프록시 기본값이 배포 API). 실행:
 //
 //   node tests/priority-map.e2e.mjs
+//   E2E_BASE_URL=http://localhost:3100 node tests/priority-map.e2e.mjs
 //
 // 지도 컴포넌트가 DEV 모드에서 노출하는 window.__priorityMap 으로
 // 경위도→픽셀을 변환해 실제 클릭 시나리오를 돌립니다:
@@ -86,6 +86,13 @@ check(
   '강수 반영 점수는 참고값임을 함께 표기',
   !detailText.includes('비까지 보면') || detailText.includes('순위 미반영'),
 );
+// 버튼을 누르기 전에, 클릭만으로 이미 동 경계가 떠 있어야 합니다.
+await page.waitForTimeout(1600);
+const dongOnSelect = await page.evaluate(
+  () => window.__priorityMap.queryRenderedFeatures({ layers: ['dongs-fill'] }).length,
+);
+check('시군구 클릭만으로 동 경계 표시', dongOnSelect > 0, String(dongOnSelect));
+
 const dongButton = page.getByRole('button', { name: /읍면동 \d+개 보기/ });
 await dongButton.waitFor({ timeout: 8000 });
 await dongButton.click();
@@ -94,6 +101,42 @@ const dongCount = await page.evaluate(
   () => window.__priorityMap.queryRenderedFeatures({ layers: ['dongs-fill'] }).length,
 );
 check('읍면동 폴리곤 렌더', dongCount > 0, String(dongCount));
+
+// 동 이름은 지금 줌에서 구역 안에 들어가는 것만 그립니다. 하나도 없으면
+// 라벨 판정이 너무 엄격하고, 동 수보다 많으면 판정이 아예 안 걸린 것입니다.
+const dongLabelShown = await page.evaluate(
+  () => (window.__priorityMap.getFilter('dong-labels')?.[2]?.[1] ?? []).length,
+);
+const dongTotal = Number(
+  (await page.textContent('body')).match(/읍면동\s*(\d+)\s*개/)?.[1] ?? 0,
+);
+check('동 이름 라벨 표시', dongLabelShown > 0, `${dongLabelShown}개`);
+// 이름끼리 겹치면 두 동 이름이 한 덩어리로 읽힙니다. 화면 사각형으로 실측.
+const labelClashes = await page.evaluate(() => {
+  const map = window.__priorityMap;
+  const boxes = map
+    .queryRenderedFeatures({ layers: ['dong-labels'] })
+    .map((feature) => {
+      const point = map.project(feature.geometry.coordinates);
+      const half = (feature.properties.name.length * 10.5) / 2;
+      return { x1: point.x - half, x2: point.x + half, y1: point.y - 5.25, y2: point.y + 5.25 };
+    });
+  const hits = [];
+  for (let i = 0; i < boxes.length; i += 1) {
+    for (let j = i + 1; j < boxes.length; j += 1) {
+      const a = boxes[i];
+      const b = boxes[j];
+      if (a.x1 < b.x2 && a.x2 > b.x1 && a.y1 < b.y2 && a.y2 > b.y1) hits.push([i, j]);
+    }
+  }
+  return hits.length;
+});
+check('동 이름끼리 겹치지 않음', labelClashes === 0, `${labelClashes}건`);
+check(
+  '이름은 동 수 이내로만 그림 (좁은 동은 생략)',
+  dongTotal > 0 && dongLabelShown <= dongTotal,
+  `${dongLabelShown}/${dongTotal}`,
+);
 
 // 동 클릭 = 선택 하이라이트 토글
 await clickLngLat(126.997, 37.56);
@@ -116,6 +159,36 @@ check(
         .length,
   )) === 0,
 );
+// 재클릭은 동 목록도 접고 시군구 상세로 돌려놓습니다 — 취소했는데 그 동의
+// 정보가 계속 떠 있으면 무엇이 선택된 상태인지 알 수 없습니다.
+check(
+  '같은 동 재클릭 시 시군구 상세로 복귀',
+  (await page.textContent('body')).includes('이 구역이 위험한 이유'),
+);
+
+// 지도에서 동을 클릭하면 우측도 동 목록으로 맞춰지고, 고른 행이 스크롤
+// 안쪽에 보여야 합니다 (목록이 침하 순이라 아래쪽 동은 가려집니다).
+await clickLngLat(126.997, 37.56);
+await page.waitForTimeout(1400);
+const syncState = await page.evaluate(() => {
+  const list = document.querySelector('ul.overflow-y-auto');
+  const row = list?.querySelector('li button[aria-pressed="true"]');
+  if (!list || !row) return { panel: !!list, row: false };
+  const lr = list.getBoundingClientRect();
+  const rr = row.getBoundingClientRect();
+  return { panel: true, row: true, visible: rr.top >= lr.top - 1 && rr.bottom <= lr.bottom + 1 };
+});
+check('지도에서 동 클릭 시 우측이 동 목록으로 동기화', syncState.panel && syncState.row, JSON.stringify(syncState));
+check('선택한 동 행이 목록 안에 보임', syncState.visible === true, JSON.stringify(syncState));
+
+// 동 이름을 우리가 그리는 동안에는 배경 상세 타일을 걷어냅니다 — 타일에도
+// 동 이름이 박혀 있어 같은 이름이 두 번 겹칩니다.
+const detailOpacity = await page.evaluate(() =>
+  window.__priorityMap.getLayer('basemap-detail')
+    ? window.__priorityMap.getPaintProperty('basemap-detail', 'raster-opacity')
+    : 0,
+);
+check('동 뷰에서 상세 타일 지명 제거', detailOpacity === 0, JSON.stringify(detailOpacity));
 
 // 동 목록 클릭 = 선택 + 그 동 경계로 줌 (좌표는 클라이언트의 동 GeoJSON에서)
 const zoomBeforeFocus = await page.evaluate(() => window.__priorityMap.getZoom());
@@ -182,31 +255,70 @@ await dongButton2.click();
 await page.waitForTimeout(1800);
 await page.getByRole('button', { name: '시군구 목록으로 돌아가기' }).click();
 await page.waitForTimeout(1000);
+// 시군구를 고르면 지도는 곧바로 동을 보여 줍니다. 패널만 상세로 돌아오므로
+// 동 경계는 그대로 남아 있어야 합니다.
 check(
-  '동 뷰 → 시군구 복귀 시 동 레이어 숨김',
+  '동 목록 → 상세 복귀 후에도 동 경계 유지',
   (await page.evaluate(
     () => window.__priorityMap.queryRenderedFeatures({ layers: ['dongs-fill'] }).length,
-  )) === 0,
+  )) > 0,
 );
 check(
   '복귀 후 상세 패널 유지',
   (await page.textContent('body')).includes('이 구역이 위험한 이유'),
 );
 
-// ── 재산정 플로우: 버튼 → 폴링 → 완료 메시지 ──
-// 입력 데이터가 그대로이므로 "변경 없음"이 와야 합니다. 예전 버그는 이 경우에도
-// 옛 배치 대비 변동 수를 띄워 "누를 때마다 순위가 바뀐다"로 읽혔습니다.
-await page.getByRole('button', { name: '재산정' }).click();
-await page.waitForFunction(
-  () => {
-    const el = document.querySelector('[role="status"]');
-    return el && /변경 없음|순위 변동|적재 완료|실패|초과/.test(el.textContent || '');
-  },
-  { timeout: 45000 },
+// ── 지도 → 점검 설정 연계: "검사 시작" ──
+// 동을 고르지 않으면 안내, 고르면 그 동이 점검 위치에 채워진 채 모달이 열립니다.
+await page.getByRole('button', { name: '검사 시작' }).click();
+await page.waitForTimeout(700);
+check(
+  '동 미선택 시 검사 시작 안내',
+  (await page.textContent('body')).includes('검사를 시작할 동을 선택'),
 );
-const recalcText = (await page.textContent('[role="status"]')) ?? '';
-check('재산정 완료', /변경 없음|순위 변동|적재 완료/.test(recalcText), recalcText);
-check('입력이 같으면 "변경 없음" 표시', recalcText.includes('변경 없음'), recalcText);
+
+const dongButton3 = page.getByRole('button', { name: /읍면동 \d+개 보기/ });
+await dongButton3.waitFor({ timeout: 8000 });
+await dongButton3.click();
+await page.waitForTimeout(1800);
+const dongRow = page.getByRole('button', { name: /확인된 이력 없음|침하 \d+건/ }).first();
+await dongRow.waitFor({ timeout: 8000 });
+// 목록 행은 "종로5·6가동침하 2건" 처럼 이름 뒤에 침하 요약이 붙습니다.
+const pickedDong = ((await dongRow.textContent()) ?? '')
+  .replace(/(확인된 이력 없음|침하\s*\d+건).*$/, '')
+  .trim();
+await dongRow.click();
+await page.waitForTimeout(800);
+await page.getByRole('button', { name: '검사 시작' }).click();
+await page.waitForSelector('[role="dialog"]', { timeout: 8000 });
+// 점검 위치는 시도까지 붙은 전체 이름으로 넘어갑니다.
+const sectionName = await page.inputValue('.inspection-setup-form input');
+check(
+  '선택한 동이 점검 위치로 넘어감',
+  sectionName.endsWith(pickedDong),
+  `모달=${sectionName} / 목록=${pickedDong}`,
+);
+// 구간을 미리 골라 두지 않으면 사용자가 한 번 더 눌러야 시작할 수 있습니다.
+const sectionValue = await page.inputValue('.inspection-setup-form select');
+check(
+  '점검 구간이 미리 선택됨',
+  sectionValue.includes(pickedDong),
+  `구간=${sectionValue}`,
+);
+await page.getByRole('button', { name: '팝업 닫기' }).click();
+await page.waitForTimeout(400);
+
+// ── 선택 해제하면 동 경계도 사라집니다 (동 표시가 선택에 매여 있음) ──
+await page.getByRole('button', { name: '시군구 목록으로 돌아가기' }).click();
+await page.waitForTimeout(700);
+await page.getByRole('button', { name: '상세 닫기' }).click();
+await page.waitForTimeout(1000);
+check(
+  '선택 해제 시 동 경계 숨김',
+  (await page.evaluate(
+    () => window.__priorityMap.queryRenderedFeatures({ layers: ['dongs-fill'] }).length,
+  )) === 0,
+);
 
 // ── 탭 이탈 → 재진입 (과거 "영영 불러오는 중" 버그의 경로) ──
 const otherTab = page
