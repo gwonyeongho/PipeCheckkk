@@ -16,6 +16,7 @@ from __future__ import annotations
 import base64
 import json
 import logging
+import time
 from http.client import IncompleteRead
 from typing import Any, Protocol
 from urllib.error import HTTPError, URLError
@@ -24,6 +25,23 @@ from urllib.request import Request, urlopen
 from app.core.config import get_settings
 
 logger = logging.getLogger(__name__)
+
+
+class TransientLLMError(RuntimeError):
+    """다시 걸면 될 가능성이 높은 실패. 연결·타임아웃·게이트웨이 과부하."""
+
+
+# 다시 걸어 볼 HTTP 상태. 429는 속도 제한, 5xx는 게이트웨이 쪽 문제다.
+# 400/401/403 은 요청이나 키가 잘못된 것이므로 재시도해도 같은 답이 온다.
+TRANSIENT_STATUS_CODES = frozenset({408, 425, 429, 500, 502, 503, 504})
+
+# 일시 오류일 때 호출을 몇 번까지 하는지(최초 호출 포함).
+#
+# 결함 하나가 실패하면 그 결함은 판독 없이 남고 원인은 로그에만 적힌다. 실제로
+# 「INFERENCE_FAILED」가 한 번 떴다가 사람이 재생성을 누르니 성공한 일이 있었다 —
+# 사람이 눌러서 되는 일이면 코드가 눌러야 한다.
+MAX_ATTEMPTS = 3
+RETRY_BACKOFF_S = 1.5
 
 # SSAFY GMS 프록시는 비전 요청 응답에서 본문 머리 28바이트(`{\n  "id": "chatcmpl-` +
 # id 앞 8자)를 떨어뜨리고, Content-Length는 원래 길이 그대로 보낸다. 텍스트 요청은
@@ -93,6 +111,45 @@ class OpenAICompatibleProvider:
         user_payload: dict[str, Any],
         image: tuple[str, bytes] | None = None,
         max_tokens: int = 1024,
+    ) -> str:
+        """일시 오류면 다시 걸고, 그 외에는 바로 올린다.
+
+        재시도를 파라미터 협상 루프(`_complete_once`) **밖에** 둔다. 안에 섞으면
+        「temperature 미지원」 같은 협상용 재시도와 「게이트웨이 과부하」 재시도가
+        같은 횟수를 나눠 쓰게 되어, 협상에 두 번 쓰면 일시 오류에는 한 번도 못 쓴다.
+        """
+        last: TransientLLMError | None = None
+        for attempt in range(1, MAX_ATTEMPTS + 1):
+            try:
+                return self._complete_once(
+                    system_prompt=system_prompt,
+                    user_payload=user_payload,
+                    image=image,
+                    max_tokens=max_tokens,
+                )
+            except TransientLLMError as error:
+                last = error
+                if attempt == MAX_ATTEMPTS:
+                    break
+                wait = RETRY_BACKOFF_S * attempt
+                logger.warning(
+                    "LLM 일시 오류 — %.1f초 후 재시도 (%d/%d): %s",
+                    wait,
+                    attempt,
+                    MAX_ATTEMPTS,
+                    error,
+                )
+                time.sleep(wait)
+        assert last is not None
+        raise last
+
+    def _complete_once(
+        self,
+        *,
+        system_prompt: str,
+        user_payload: dict[str, Any],
+        image: tuple[str, bytes] | None,
+        max_tokens: int,
     ) -> str:
         text = json.dumps(user_payload, ensure_ascii=False)
 
@@ -178,9 +235,14 @@ class OpenAICompatibleProvider:
                     "LLM 요청 거부됨: 게이트웨이가 본문을 파싱하지 못함 "
                     f"(본문 {len(request.data or b'') / 1024:.0f}KB — 크기 제한 의심). {detail}"
                 ) from error
+            if error.code in TRANSIENT_STATUS_CODES:
+                raise TransientLLMError(
+                    f"LLM 일시 오류: HTTP {error.code} {detail}"
+                ) from error
             raise RuntimeError(f"LLM 요청 거부됨: HTTP {error.code} {detail}") from error
         except (URLError, TimeoutError, OSError) as error:
-            raise RuntimeError(f"LLM 연결 실패: {error}") from error
+            # 연결·타임아웃은 거의 항상 일시적이다. 다시 걸면 대개 붙는다.
+            raise TransientLLMError(f"LLM 연결 실패: {error}") from error
 
         payload = self._loads(body)
         if not isinstance(payload, dict):

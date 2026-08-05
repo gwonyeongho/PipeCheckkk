@@ -122,6 +122,10 @@ class DefectObservation(BaseModel):
     photo_description: str | None = None
     source: Literal["vision", "metadata"]
     failure_code: ObservationFailure | None = None
+    # 실패 원인 원문(예외 종류와 메시지). 코드만 저장하면 서버 로그를 볼 수 없는
+    # 사람은 「INFERENCE_FAILED」만 보고 원인을 알 수 없다. 실제로 그 코드가 한 번
+    # 떴을 때 컨테이너가 재배포돼 로그가 사라져 원인을 특정하지 못했다.
+    failure_detail: str | None = Field(default=None, max_length=300)
 
 
 class ReportSummary(BaseModel):

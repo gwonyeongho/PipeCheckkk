@@ -131,6 +131,9 @@ def to_update_payload(summary: ReportSummary) -> dict[str, Any]:
                 "failure_code": (
                     observation.failure_code.value if observation.failure_code else None
                 ),
+                # 양식에는 싣지 않는다 — 발주처가 보는 문서에 예외 문구를 넣을 이유가
+                # 없다. API 로만 나가 원인을 되짚는 데 쓴다.
+                "failure_detail": observation.failure_detail,
             }
             for observation in summary.observations
         ],

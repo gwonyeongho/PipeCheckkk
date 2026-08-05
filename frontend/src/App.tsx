@@ -1064,9 +1064,12 @@ function ReportPage({ session, report: initialReport, reports }: { session: Clou
   const openReport = async (refresh = false) => {
     if (!report || pdfStage !== 'idle') return;
     const documentUrl = `${API_BASE_URL}/reports/${report.id}/document`;
+    // 「요약 재생성」은 창을 열지 않는다. 디버깅용으로 여러 번 누르는 버튼인데 누를
+    // 때마다 탭이 쌓인다. 결과는 PDF 로 받고, 화면으로 보려면 「보고서 열기」를 쓴다.
+    //
     // 새 창은 **클릭 처리 중에** 열어야 한다. await 뒤에 열면 사용자 동작과의 연결이
     // 끊겨 팝업 차단에 막힌다. 그래서 빈 창을 먼저 잡아 두고 나중에 주소를 넣는다.
-    const viewer = window.open('', '_blank');
+    const viewer = refresh ? null : window.open('', '_blank');
     setPdfError(null);
     setPdfStage(refresh ? 'summary' : 'pdf');
     try {
