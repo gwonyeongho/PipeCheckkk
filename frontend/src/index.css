@@ -397,7 +397,11 @@ button:focus-visible, select:focus-visible { outline: 3px solid rgba(79, 124, 24
 .report-toolbar .report-actions { margin-left: auto; }
 .report-page .report-toolbar .report-actions, .three-d-toolbar .report-actions { align-self: stretch; display: flex; align-items: center; }
 .report-toolbar .report-actions .outline-button { border-color: #dfe5ef; color: #111722; background: #fff; }
-.report-share { position: relative; }
+/* 기본 동작(보고서 열기)과 디버깅용(요약 재생성)을 나란히 두되 무게를 다르게 준다. */
+.report-share { position: relative; display: flex; align-items: center; gap: 10px; }
+.report-refresh-summary { height: 52px; padding: 0 14px; border: 1px solid #d5dbe7; border-radius: 11px; color: #596477; background: #fff; font-size: 12px; font-weight: 750; cursor: pointer; transition: background .18s ease, color .18s ease; }
+.report-refresh-summary:hover:not(:disabled) { color: #111722; background: #f3f5fa; }
+.report-refresh-summary:disabled { opacity: .45; cursor: not-allowed; }
 .report-share > .primary-button { min-width: 172px; height: 52px; display: grid; place-items: center; font-size: 14px; line-height: 1; }
 .report-share > .primary-button:disabled { opacity: .45; cursor: not-allowed; box-shadow: none; }
 /* 실패 문구는 버튼 아래에 겹치지 않게 띄운다. 버튼 폭이 고정이라 줄바꿈을 허용한다. */
