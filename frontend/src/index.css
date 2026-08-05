@@ -332,8 +332,34 @@ button:focus-visible, select:focus-visible { outline: 3px solid rgba(79, 124, 24
 .report-defect-pagination button:disabled { color: #bbc2ce; background: #fafbfc; cursor: not-allowed; }
 .report-defect-pagination strong { color: #fff; background: #3155a0; font-size: 13px; }
 .report-toolbar { min-height: 0; padding: 14px 16px; display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; border: 1px solid rgba(227,232,241,.95); border-radius: 18px; background: #fff; box-shadow: 0 7px 24px rgba(28,40,70,.045); }
-.three-d-page { display: grid; gap: 16px; align-content: start; }
-.three-d-viewer-panel { position: relative; min-height: 560px; height: calc(100vh - 280px); overflow: hidden; border: 1px solid rgba(227,232,241,.95); border-radius: 18px; background: #fff; box-shadow: 0 7px 24px rgba(28,40,70,.045); }
+/* 날짜 고르기(왼쪽) + 뷰어(오른쪽). 달력 폭이 292px 고정이라 왼쪽은 그것에
+   맞춰 고정하고 뷰어가 남는 폭을 전부 먹습니다. */
+.three-d-page { display: grid; grid-template-columns: 324px minmax(0, 1fr); gap: 16px; align-items: start; }
+.three-d-picker { display: grid; gap: 14px; padding: var(--card-pad); border: 1px solid rgba(227,232,241,.95); border-radius: 18px; background: #fff; box-shadow: 0 7px 24px rgba(28,40,70,.045); }
+.three-d-picker-block { display: grid; gap: 10px; }
+.three-d-picker-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.three-d-picker-title { display: inline-flex; align-items: center; gap: 6px; color: #111722; font-size: 14px; font-weight: 800; }
+.three-d-picker-note { color: #7c8698; font-size: 11px; font-weight: 700; }
+.three-d-calendar { padding: 10px; border: 1px solid #eef1f6; border-radius: 12px; background: #fcfdfe; }
+.three-d-calendar .report-calendar-days button { width: 100%; height: 32px; }
+.three-d-calendar .report-calendar-days i { width: 100%; height: 32px; }
+.three-d-calendar-legend { display: flex; align-items: center; gap: 6px; margin: 0; color: #7c8698; font-size: 11px; font-weight: 600; }
+.three-d-calendar-legend i.has-report { width: 12px; height: 12px; border-radius: 4px; background: #e8efff; box-shadow: inset 0 0 0 1px #c3d4f7; }
+.three-d-empty { margin: 0; padding: 14px 12px; border: 1px dashed #dfe5ef; border-radius: 10px; color: #8a94a6; font-size: 12px; font-weight: 600; text-align: center; }
+.three-d-report-list { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.three-d-report-list button { width: 100%; display: grid; gap: 2px; padding: 9px 11px; border: 1px solid #e6eaf1; border-radius: 10px; background: #fff; text-align: left; cursor: pointer; }
+.three-d-report-list button:hover { border-color: #c9d6f5; background: #f7f9ff; }
+.three-d-report-list button.selected { border-color: var(--blue); background: #eef3ff; box-shadow: inset 2px 0 var(--blue); }
+.three-d-report-list strong { color: #111722; font-size: 12px; font-weight: 800; }
+.three-d-report-list span { color: #7c8698; font-size: 11px; font-weight: 600; }
+.three-d-generate { width: 100%; height: 42px; }
+.three-d-generate:disabled { opacity: .5; cursor: not-allowed; }
+.three-d-generate-hint { margin: -8px 0 0; color: #8a94a6; font-size: 11px; font-weight: 600; text-align: center; }
+.three-d-viewer-panel { position: relative; min-height: 560px; height: calc(100vh - 220px); overflow: hidden; border: 1px solid rgba(227,232,241,.95); border-radius: 18px; background: #fff; box-shadow: 0 7px 24px rgba(28,40,70,.045); }
+@media (max-width: 1180px) {
+  .three-d-page { grid-template-columns: minmax(0, 1fr); }
+  .three-d-viewer-panel { height: calc(100vh - 420px); }
+}
 .three-d-viewer-canvas { position: absolute; inset: 0; }
 .three-d-viewer-canvas canvas { display: block; width: 100% !important; height: 100% !important; }
 .three-d-viewer-placeholder { position: absolute; inset: 0; display: grid; place-items: center; align-content: center; gap: 14px; padding: 24px; background: #fff; color: #667185; font-size: 14px; font-weight: 700; text-align: center; }
@@ -353,7 +379,8 @@ button:focus-visible, select:focus-visible { outline: 3px solid rgba(79, 124, 24
 .report-calendar { width: 292px; position: absolute; z-index: 80; top: calc(100% + 8px); left: 0; padding: 14px; border: 1px solid #dfe5ef; border-radius: 14px; background: #fff; box-shadow: 0 16px 40px rgba(24,37,65,.18); }
 .report-calendar-header { display: grid; grid-template-columns: 34px 1fr 34px; align-items: center; margin-bottom: 10px; }
 .report-calendar-header strong { color: #111722; font-size: 14px; text-align: center; }
-.report-calendar-header button { width: 34px; height: 34px; border: 0; border-radius: 8px; color: #111722; background: #f5f7fa; }
+/* place-items 없이 두면 svg 가 인라인 기준선에 붙어 상자 안에서 위로 치우칩니다. */
+.report-calendar-header button { width: 34px; height: 34px; display: grid; place-items: center; border: 0; border-radius: 8px; color: #111722; background: #f5f7fa; }
 .report-calendar-weekdays, .report-calendar-days { display: grid; grid-template-columns: repeat(7, 1fr); gap: 4px; }
 .report-calendar-weekdays { margin-bottom: 5px; }
 .report-calendar-weekdays span { color: #111722; font-size: 10px; font-weight: 700; text-align: center; }

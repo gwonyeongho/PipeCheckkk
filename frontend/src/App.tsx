@@ -822,7 +822,6 @@ function ThreeDPage({ session, report: initialReport, reports }: { session: Clou
   const defaultDate = initialReport?.inspection_date ?? session?.started_at?.slice(0, 10) ?? '';
   const [selectedDate, setSelectedDate] = useState(defaultDate);
   const [selectedReportId, setSelectedReportId] = useState(initialReport ? String(initialReport.id) : '');
-  const [calendarOpen, setCalendarOpen] = useState(false);
   const [viewerStatus, setViewerStatus] = useState<ViewerStatus>('idle');
   const [viewerError, setViewerError] = useState('');
   const [loadProgress, setLoadProgress] = useState(0);
@@ -848,6 +847,8 @@ function ThreeDPage({ session, report: initialReport, reports }: { session: Clou
   const daysInMonth = new Date(calendarYear, calendarMonthIndex + 1, 0).getDate();
   const calendarDays = Array.from({ length: leadingDays + daysInMonth }, (_, index) => index < leadingDays ? null : index - leadingDays + 1);
   const calendarDateKey = (day: number) => `${calendarYear}-${String(calendarMonthIndex + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+  // 그 달에 보고서가 있는 날이 몇 날인지 — 헤더에 적어 달을 넘겨야 할지 알려준다.
+  const monthReportDays = [...reportDates].filter((date) => date.startsWith(`${calendarYear}-${String(calendarMonthIndex + 1).padStart(2, '0')}`)).length;
 
   useEffect(() => () => {
     void splatViewerRef.current?.dispose().catch(() => {});
@@ -893,52 +894,92 @@ function ThreeDPage({ session, report: initialReport, reports }: { session: Clou
 
   return (
     <section className="three-d-page">
-      <div className="report-toolbar three-d-toolbar">
-        <div className="report-filters">
-          <div className="report-filter">
-            <span>날짜</span>
-            <div className="report-date-control">
-              <input type="text" value={selectedDate || '날짜 선택'} readOnly />
-              <button type="button" aria-label="달력 열기" onClick={() => setCalendarOpen((open) => !open)}><CalendarDays size={18} /></button>
-              {calendarOpen && (
-                <div className="report-calendar">
-                  <div className="report-calendar-header">
-                    <button type="button" aria-label="이전 달" onClick={() => setCalendarMonth(new Date(calendarYear, calendarMonthIndex - 1, 1))}><ArrowLeft size={16} /></button>
-                    <strong>{calendarYear}년 {calendarMonthIndex + 1}월</strong>
-                    <button type="button" aria-label="다음 달" onClick={() => setCalendarMonth(new Date(calendarYear, calendarMonthIndex + 1, 1))}><ArrowRight size={16} /></button>
-                  </div>
-                  <div className="report-calendar-weekdays">{['일', '월', '화', '수', '목', '금', '토'].map((day) => <span key={day}>{day}</span>)}</div>
-                  <div className="report-calendar-days">
-                    {calendarDays.map((day, index) => day === null ? <i key={`blank-${index}`} /> : (() => {
-                      const dateKey = calendarDateKey(day);
-                      const hasReport = reportDates.has(dateKey);
-                      return <button type="button" key={dateKey} className={`${hasReport ? 'has-report' : ''} ${selectedDate === dateKey ? 'selected' : ''}`} onClick={() => { setSelectedDate(dateKey); setSelectedReportId(''); setCalendarOpen(false); }}>{day}</button>;
-                    })())}
-                  </div>
-                </div>
-              )}
+      {/* 달력을 접어 두면 어느 날짜에 점검 기록이 있는지 열어 보기 전엔 알 수
+          없다. 상시 노출하고 보고서 있는 날을 표시해 날짜부터 고르게 한다. */}
+      <aside className="three-d-picker">
+        <div className="three-d-picker-block">
+          <header className="three-d-picker-head">
+            <span className="three-d-picker-title"><CalendarDays size={16} />점검 날짜</span>
+            <span className="three-d-picker-note">{monthReportDays > 0 ? `이 달 기록 ${monthReportDays}일` : '이 달 기록 없음'}</span>
+          </header>
+          <div className="three-d-calendar">
+            <div className="report-calendar-header">
+              <button type="button" aria-label="이전 달" onClick={() => setCalendarMonth(new Date(calendarYear, calendarMonthIndex - 1, 1))}><ArrowLeft size={16} /></button>
+              <strong>{calendarYear}년 {calendarMonthIndex + 1}월</strong>
+              <button type="button" aria-label="다음 달" onClick={() => setCalendarMonth(new Date(calendarYear, calendarMonthIndex + 1, 1))}><ArrowRight size={16} /></button>
+            </div>
+            <div className="report-calendar-weekdays">{['일', '월', '화', '수', '목', '금', '토'].map((day) => <span key={day}>{day}</span>)}</div>
+            <div className="report-calendar-days">
+              {calendarDays.map((day, index) => day === null ? <i key={`blank-${index}`} /> : (() => {
+                const dateKey = calendarDateKey(day);
+                const hasReport = reportDates.has(dateKey);
+                return (
+                  <button
+                    type="button"
+                    key={dateKey}
+                    aria-pressed={selectedDate === dateKey}
+                    title={hasReport ? `${dateKey} — 점검 기록 있음` : `${dateKey} — 점검 기록 없음`}
+                    className={`${hasReport ? 'has-report' : ''} ${selectedDate === dateKey ? 'selected' : ''}`}
+                    onClick={() => { setSelectedDate(dateKey); setSelectedReportId(''); }}
+                  >
+                    {day}
+                  </button>
+                );
+              })())}
             </div>
           </div>
-          <label className="report-filter">
-            <span>보고서 선택</span>
-            <select value={selectedReportId} onChange={(event) => setSelectedReportId(event.target.value)}>
-              <option value="">선택</option>
-              {reportsForDate.map((item) => <option key={String(item.id)} value={String(item.id)}>{item.report_no ?? `보고서 ${item.id}`} · {item.region ?? `세션 ${item.session_id}`}</option>)}
-            </select>
-          </label>
+          <p className="three-d-calendar-legend"><i className="has-report" />점검 기록 있는 날</p>
         </div>
-        <div className="report-actions report-share">
-          <button className="primary-button" disabled={viewerStatus === 'loading' || viewerStatus === 'ready'} onClick={() => void startViewer()}>
-            {viewerStatus === 'loading' ? '3D 모델 로딩 중' : viewerStatus === 'ready' ? '생성 완료' : '생성'}
-          </button>
+
+        <div className="three-d-picker-block">
+          <header className="three-d-picker-head">
+            <span className="three-d-picker-title">보고서</span>
+            <span className="three-d-picker-note">{selectedDate || '날짜 미선택'}</span>
+          </header>
+          {reportsForDate.length === 0 ? (
+            <p className="three-d-empty">{selectedDate ? '이 날짜에는 점검 보고서가 없습니다.' : '달력에서 날짜를 고르세요.'}</p>
+          ) : (
+            <ul className="three-d-report-list">
+              {reportsForDate.map((item) => {
+                const id = String(item.id);
+                return (
+                  <li key={id}>
+                    <button
+                      type="button"
+                      aria-pressed={selectedReportId === id}
+                      className={selectedReportId === id ? 'selected' : ''}
+                      onClick={() => setSelectedReportId(id)}
+                    >
+                      {/* R- 접두어는 모든 번호에 똑같이 붙어 정보가 없습니다. */}
+                      <strong>{item.report_no?.replace(/^R-/, '') ?? `보고서 ${item.id}`}</strong>
+                      <span>{item.region ?? `세션 ${item.session_id}`}</span>
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
         </div>
-      </div>
+
+        {/* 보고서를 고르지 않고 생성하면 어느 점검의 결과인지 알 수 없습니다. */}
+        <button
+          className="primary-button three-d-generate"
+          disabled={!selectedReportId || viewerStatus === 'loading' || viewerStatus === 'ready'}
+          onClick={() => void startViewer()}
+        >
+          {viewerStatus === 'loading' ? '3D 모델 로딩 중' : viewerStatus === 'ready' ? '생성 완료' : '3D 재구성 생성'}
+        </button>
+        {!selectedReportId && viewerStatus === 'idle' && (
+          <p className="three-d-generate-hint">보고서를 선택하면 생성할 수 있습니다.</p>
+        )}
+      </aside>
+
       <div className="three-d-viewer-panel">
         <div className="three-d-viewer-canvas" ref={viewerContainerRef} />
         {viewerStatus !== 'ready' && (
           <div className="three-d-viewer-placeholder">
             {viewerStatus === 'loading' && <><span className="three-d-viewer-spinner" /><p>3D 모델을 불러오는 중입니다{loadProgress > 0 ? ` (${loadProgress}%)` : ''}</p></>}
-            {viewerStatus === 'idle' && <p>생성 버튼을 누르면 3D 재구성 결과가 표시됩니다.</p>}
+            {viewerStatus === 'idle' && <p>날짜와 보고서를 고른 뒤 생성을 누르면 3D 재구성 결과가 표시됩니다.</p>}
             {viewerStatus === 'error' && <p className="three-d-viewer-error">{viewerError || '3D 모델을 불러오지 못했습니다.'}</p>}
           </div>
         )}
@@ -1000,7 +1041,7 @@ function ReportPage({ session, report: initialReport, reports }: { session: Clou
       const blobUrl = URL.createObjectURL(await response.blob());
       const link = document.createElement('a');
       link.href = blobUrl;
-      link.download = `${report.report_no ?? `report-${report.id}`}.pdf`;
+      link.download = `${report.report_no?.replace(/^R-/, '') ?? `report-${report.id}`}.pdf`;
       document.body.appendChild(link);
       link.click();
       link.remove();
@@ -1026,7 +1067,7 @@ function ReportPage({ session, report: initialReport, reports }: { session: Clou
       <div className="report-toolbar">
         <div className="report-filters">
           <div className="report-filter"><span>날짜</span><div className="report-date-control"><input type="text" value={selectedDate || '날짜 선택'} readOnly /><button type="button" aria-label="달력 열기" onClick={() => setCalendarOpen((open) => !open)}><CalendarDays size={18} /></button>{calendarOpen && <div className="report-calendar"><div className="report-calendar-header"><button type="button" aria-label="이전 달" onClick={() => setCalendarMonth(new Date(calendarYear, calendarMonthIndex - 1, 1))}><ArrowLeft size={16} /></button><strong>{calendarYear}년 {calendarMonthIndex + 1}월</strong><button type="button" aria-label="다음 달" onClick={() => setCalendarMonth(new Date(calendarYear, calendarMonthIndex + 1, 1))}><ArrowRight size={16} /></button></div><div className="report-calendar-weekdays">{['일', '월', '화', '수', '목', '금', '토'].map((day) => <span key={day}>{day}</span>)}</div><div className="report-calendar-days">{calendarDays.map((day, index) => day === null ? <i key={`blank-${index}`} /> : (() => { const dateKey = calendarDateKey(day); const hasReport = reportDates.has(dateKey); return <button type="button" key={dateKey} className={`${hasReport ? 'has-report' : ''} ${selectedDate === dateKey ? 'selected' : ''}`} onClick={() => { setSelectedDate(dateKey); setSelectedReportId(''); setCalendarOpen(false); }}>{day}</button>; })())}</div></div>}</div></div>
-          <label className="report-filter"><span>보고서 선택</span><select value={selectedReportId} onChange={(event) => setSelectedReportId(event.target.value)}><option value="">선택</option>{reportsForDate.map((item) => <option key={String(item.id)} value={String(item.id)}>{item.report_no ?? `보고서 ${item.id}`} · {item.region ?? `세션 ${item.session_id}`}</option>)}</select></label>
+          <label className="report-filter"><span>보고서 선택</span><select value={selectedReportId} onChange={(event) => setSelectedReportId(event.target.value)}><option value="">선택</option>{reportsForDate.map((item) => <option key={String(item.id)} value={String(item.id)}>{item.report_no?.replace(/^R-/, '') ?? `보고서 ${item.id}`} · {item.region ?? `세션 ${item.session_id}`}</option>)}</select></label>
         </div>
         <div className="report-actions report-share"><button className="primary-button" disabled={!report || downloadingPdf} onClick={() => void downloadReportPdf()}>{downloadingPdf ? 'PDF 생성 중' : '보고서 공유'}</button></div>
       </div>
