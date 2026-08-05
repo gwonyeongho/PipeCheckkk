@@ -104,7 +104,7 @@ def compute_grades(
     1단계 단위구간(결함점수 최대값) → 2단계 조사구간(단위구간 등급 평균).
     실제 계산은 `grading.py`에 있다 — 지침 조항과 1:1로 대응시켜 두려는 것이다.
     """
-    from .grading import average_grade, build_segments, is_score_estimated
+    from .grading import average_grade, build_segments, is_flexible_pipe
 
     segments = build_segments(facts, pipe_type=pipe_type, pipe_length_m=pipe_length_m)
     structural = average_grade([segment.structural_grade for segment in segments])
@@ -120,7 +120,11 @@ def compute_grades(
         operational_grade=max(1, min(5, round(operational))),
         segment_count=len(segments),
         segment_length_m=segments[0].end_m - segments[0].start_m if segments else 2.5,
-        uses_estimated_scores=any(is_score_estimated(defect) for defect in facts.defects),
+        score_basis=(
+            f"표 5.6 {'연성관' if is_flexible_pipe(pipe_type) else '강성관'} · 표 5.8"
+        ),
+        # 자동 탐지에서는 관경·관둘레를 재지 못해 결함 등급이 언제나 근사다.
+        uses_estimated_scores=True,
     )
 
 

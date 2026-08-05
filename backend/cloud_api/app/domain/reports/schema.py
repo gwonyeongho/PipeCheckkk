@@ -59,7 +59,9 @@ class ReportSummaryUpdateRequest(BaseModel):
     operational_grade_class: int | None = Field(default=None, ge=1, le=5)
     segment_count: int | None = Field(default=None, ge=1)
     segment_length_m: float | None = Field(default=None, gt=0.0)
-    # 결함점수 배점에 지침 미확인 추정값이 섞였는지. 근거를 밝히는 데 쓴다.
+    # 쓴 배점표. 예: "표 5.6 연성관 · 표 5.8"
+    grade_score_basis: str | None = Field(default=None, max_length=64)
+    # 결함 등급(대/중/소)을 관경·관둘레 대신 면적 비율로 정했는지. 각주에 밝힌다.
     grade_scores_estimated: bool | None = None
     summary_model: str | None = Field(default=None, max_length=64)
 
@@ -107,6 +109,7 @@ class ReportResponse(BaseModel):
     operational_grade_class: int | None = None
     segment_count: int | None = None
     segment_length_m: float | None = None
+    grade_score_basis: str | None = None
     grade_scores_estimated: bool | None = None
     summary_model: str | None = None
 

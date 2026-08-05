@@ -11,10 +11,17 @@
 - 최저 등급은 **1등급**이다. 결함이 없으면 0점이고 0~9점은 1등급(매우 좋음)이다.
   0등급은 지침에 존재하지 않는다.
 
-⚠️ **결함점수 배점표는 지침 제5장 「결함판독」에 있고, 아직 확보하지 못했다.**
-아래 `_CONFIRMED_SCORES`는 제6장 표 6.5 산정 예시에서 실제로 확인된 값만 담았고,
-나머지는 `_ESTIMATED_SCORES`로 분리해 표시했다. 제5장을 확보하면 두 표를 합쳐
-`_CONFIRMED_SCORES` 하나로 정리하면 된다.
+결함점수 배점은 지침 **제5장 표 5.6(구조적) · 표 5.8(운영적)** 을 그대로 옮겼다.
+표 5.6은 **강성관과 연성관 배점이 다르므로** 관종으로 갈라 쓴다.
+
+한 가지 주의 — 제6장 표 6.5 산정 **예시**에는 표면손상(SD) 중 등급이 30점으로 적혀
+있는데, 제5장 배점표는 강성관 35점 / 연성관 20점이다. 지침 안에서 어긋나므로 배점표인
+제5장을 따랐다. (예전에 이 30점을 「확인값」으로 잘못 넣어 두었다.)
+
+⚠️ 아직 지침과 다른 곳이 하나 남아 있다. 지침 1.1.2는 결함 등급(대/중/소)을
+**관경(D) 변화율 또는 관둘레(C) 손실율 25% / 10%** 로 판정한다. 우리는 그 값을 재지
+못해 바운딩박스가 화면에서 차지하는 면적 비율로 대신한다(`defects/severity.py`).
+등급을 고르는 기준이 다르므로, 배점표가 맞아도 최종 등급은 근사치다.
 """
 
 from __future__ import annotations
@@ -37,41 +44,75 @@ MIN_GRADE = 1
 MAX_GRADE = 5
 MAX_DEFECT_SCORE = 100
 
-# 지침 표 6.5 산정 예시에서 확인된 결함점수. 우리 결함 종류로 대응시킨 것이다.
-#   CL(균열-길이)   소 4  · 중 12
-#   SD(표면손상)    중 30
-#   DS(퇴적-토사)   소 3  · DE(퇴적) 중 15
-#   TO(임시 장애물) 대 50
-_CONFIRMED_SCORES: dict[tuple[DefectType, Severity], int] = {
-    (DefectType.CRACK, Severity.NORMAL): 4,
-    (DefectType.CRACK, Severity.WARNING): 12,
-    (DefectType.SURFACE_DAMAGE, Severity.WARNING): 30,
-    (DefectType.DEBRIS, Severity.NORMAL): 3,
-    (DefectType.DEBRIS, Severity.WARNING): 15,
-    (DefectType.BLOCKAGE, Severity.CRITICAL): 50,
+# 우리 결함 종류를 지침 결함코드에 대응시킨 것. 대응이 곧 배점을 정하므로 근거를 남긴다.
+#
+#   CRACK          → CL 균열-길이 (표 5.6). YOLO 가 잡는 균열은 축방향 선형이고,
+#                    CL 은 연속결함으로 분류돼 우리 탐지 형태와 맞는다. 원주방향(CC)이나
+#                    복합(CM)은 방향을 구분해야 하는데 지금 탐지기는 구분하지 않는다.
+#   SURFACE_DAMAGE → SD 표면손상 (표 5.6)
+#   DEBRIS         → DS 토사퇴적 (표 5.8)
+#   ROOT           → RT 뿌리침입 (표 5.8)
+#   BLOCKAGE       → PB 막힘 (표 5.8). 아래 주석 참고 — 대 등급만 존재한다.
+#   OTHER          → 대응 코드 없음. 0점.
+#
+# 표 5.6 구조적 결함은 강성관/연성관 배점이 다르다. (대, 중, 소) 순서로 적는다.
+_RIGID_STRUCTURAL_SCORES: dict[DefectType, tuple[int, int, int]] = {
+    DefectType.CRACK: (35, 12, 4),            # 표 5.6 CL 강성관
+    DefectType.SURFACE_DAMAGE: (60, 35, 20),  # 표 5.6 SD 강성관
+}
+_FLEXIBLE_STRUCTURAL_SCORES: dict[DefectType, tuple[int, int, int]] = {
+    DefectType.CRACK: (40, 15, 5),            # 표 5.6 CL 연성관
+    DefectType.SURFACE_DAMAGE: (45, 20, 10),  # 표 5.6 SD 연성관
 }
 
-# 확인되지 못한 칸. 같은 결함의 소/중/대가 등급 구간을 한 단계씩 올라가는 패턴
-# (CL 4→12, DS 3→15)에 맞춰 해당 구간 안의 값으로 잡았다. **지침 확인 전까지 임시값이다.**
-_ESTIMATED_SCORES: dict[tuple[DefectType, Severity], int] = {
-    (DefectType.CRACK, Severity.CRITICAL): 30,
-    (DefectType.SURFACE_DAMAGE, Severity.NORMAL): 10,
-    (DefectType.SURFACE_DAMAGE, Severity.CRITICAL): 50,
-    (DefectType.DEBRIS, Severity.CRITICAL): 40,
-    (DefectType.BLOCKAGE, Severity.NORMAL): 15,
-    (DefectType.BLOCKAGE, Severity.WARNING): 30,
-    (DefectType.ROOT, Severity.NORMAL): 5,
-    (DefectType.ROOT, Severity.WARNING): 15,
-    (DefectType.ROOT, Severity.CRITICAL): 40,
-    (DefectType.OTHER, Severity.NORMAL): 3,
-    (DefectType.OTHER, Severity.WARNING): 12,
-    (DefectType.OTHER, Severity.CRITICAL): 30,
+# 표 5.8 운영적 결함은 관종 구분이 없다.
+#
+# 막힘(PB)은 「통수능 50% 이상 저하」 하나뿐이고 대 등급 100점만 있다. 그보다 약한
+# 장애물은 지침이 임시장애물(TO, 대 50 / 중 25 / 소 5)로 따로 다룬다. 우리 탐지기는
+# 둘을 구분하지 않으므로, BLOCKAGE 의 중·소는 TO 배점을 쓴다. 100점을 그대로 세 등급에
+# 쓰면 작은 장애물 하나가 구간을 5등급으로 만든다.
+_OPERATIONAL_SCORES: dict[DefectType, tuple[int, int, int]] = {
+    DefectType.DEBRIS: (45, 15, 3),      # 표 5.8 DS
+    DefectType.ROOT: (65, 33, 13),       # 표 5.8 RT
+    DefectType.BLOCKAGE: (100, 25, 5),   # 표 5.8 PB 대 + TO 중·소
 }
 
+_SEVERITY_ORDER: tuple[Severity, ...] = (Severity.CRITICAL, Severity.WARNING, Severity.NORMAL)
+
+
+def _expand(table: dict[DefectType, tuple[int, int, int]]) -> dict[tuple[DefectType, Severity], int]:
+    return {
+        (defect_type, severity): score
+        for defect_type, scores in table.items()
+        for severity, score in zip(_SEVERITY_ORDER, scores)
+    }
+
+
+# 관종을 모를 때 쓰는 표. 국내 하수관로에 흄관·콘크리트관이 가장 흔하므로 강성관을
+# 기본으로 둔다 (`DEFAULT_SEGMENT_LENGTH_M` 이 흄관 기준인 것과 같은 이유).
 DEFECT_SCORES: dict[tuple[DefectType, Severity], int] = {
-    **_ESTIMATED_SCORES,
-    **_CONFIRMED_SCORES,
+    **_expand(_RIGID_STRUCTURAL_SCORES),
+    **_expand(_OPERATIONAL_SCORES),
 }
+FLEXIBLE_DEFECT_SCORES: dict[tuple[DefectType, Severity], int] = {
+    **_expand(_FLEXIBLE_STRUCTURAL_SCORES),
+    **_expand(_OPERATIONAL_SCORES),
+}
+
+# 연성관 관종. 표 5.6 의 연성관 열을 쓴다.
+FLEXIBLE_PIPE_KEYWORDS: tuple[str, ...] = ("PVC", "VG", "PE", "PP", "연성")
+
+
+def is_flexible_pipe(pipe_type: str | None) -> bool:
+    """관종 문자열이 연성관인지. 「PVC관(VG1)」처럼 표기가 섞여 오므로 부분 일치로 본다."""
+    if not pipe_type:
+        return False
+    upper = pipe_type.upper()
+    return any(keyword in upper for keyword in FLEXIBLE_PIPE_KEYWORDS)
+
+
+def scores_for_pipe(pipe_type: str | None) -> dict[tuple[DefectType, Severity], int]:
+    return FLEXIBLE_DEFECT_SCORES if is_flexible_pipe(pipe_type) else DEFECT_SCORES
 
 # 지침 1.1.1: 구조적 / 운영적 결함을 나눠 각각 판정한다.
 STRUCTURAL_DEFECTS = frozenset({DefectType.CRACK, DefectType.SURFACE_DAMAGE})
@@ -91,14 +132,14 @@ SEGMENT_LENGTH_BY_PIPE_TYPE: dict[str, float] = {
 DEFAULT_SEGMENT_LENGTH_M = 2.5
 
 
-def defect_score(defect: DefectFact) -> int:
-    """결함 1건의 결함점수. 표에 없으면 0으로 두어 등급을 부풀리지 않는다."""
-    return DEFECT_SCORES.get((defect.defect_type, defect.severity), 0)
+def defect_score(defect: DefectFact, pipe_type: str | None = None) -> int:
+    """결함 1건의 결함점수. 표에 없으면 0으로 두어 등급을 부풀리지 않는다.
 
-
-def is_score_estimated(defect: DefectFact) -> bool:
-    """이 결함의 배점이 지침 확인값이 아니라 임시 추정값인지."""
-    return (defect.defect_type, defect.severity) in _ESTIMATED_SCORES
+    `OTHER`가 0점이 되는 것은 의도한 결과다. 지침에 대응 코드가 없는 결함에 점수를
+    지어내면 등급이 근거 없이 오르내린다. 지침도 판단할 수 없는 이상항목은 상태항목
+    (특이사항 SC)으로 기록하고 점수를 주지 않는다.
+    """
+    return scores_for_pipe(pipe_type).get((defect.defect_type, defect.severity), 0)
 
 
 def grade_for_score(score: float) -> int:
@@ -172,10 +213,20 @@ def build_segments(
     segments: list[SegmentGrade] = []
     for index, defects in enumerate(buckets):
         structural = max(
-            (defect_score(d) for d in defects if d.defect_type in STRUCTURAL_DEFECTS), default=0
+            (
+                defect_score(d, pipe_type)
+                for d in defects
+                if d.defect_type in STRUCTURAL_DEFECTS
+            ),
+            default=0,
         )
         operational = max(
-            (defect_score(d) for d in defects if d.defect_type in OPERATIONAL_DEFECTS), default=0
+            (
+                defect_score(d, pipe_type)
+                for d in defects
+                if d.defect_type in OPERATIONAL_DEFECTS
+            ),
+            default=0,
         )
         segments.append(
             SegmentGrade(

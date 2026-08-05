@@ -142,6 +142,7 @@ def to_update_payload(summary: ReportSummary) -> dict[str, Any]:
         "operational_grade_class": summary.grades.operational_grade,
         "segment_count": summary.grades.segment_count,
         "segment_length_m": summary.grades.segment_length_m,
+        "grade_score_basis": summary.grades.score_basis,
         "grade_scores_estimated": summary.grades.uses_estimated_scores,
         "summary_model": summary.source_model,
     }
