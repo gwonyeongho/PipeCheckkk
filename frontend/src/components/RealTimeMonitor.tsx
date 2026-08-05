@@ -26,7 +26,6 @@ interface AgentMissionSnapshot {
   agentReason?: string;
   reasonCode?: string | null;
   distanceM?: number | null;
-  batteryPercent?: number | null;
   reportAvailable?: boolean;
   controlMode?: string;
 }
@@ -336,7 +335,6 @@ export default function RealTimeMonitor({
     state: 'IDLE',
     message: 'AI Agent 서버 연결을 확인하고 있습니다.',
     distanceM: null,
-    batteryPercent: null,
     reportAvailable: false,
     controlMode: 'simulation-no-motor',
   });
@@ -428,7 +426,6 @@ export default function RealTimeMonitor({
   // Simulation states
   const [distance, setDistance] = useState<number>(0.00);
   const [speed, setSpeed] = useState<number>(0.00);
-  const [battery, setBattery] = useState<number | null>(null);
   const [latency, setLatency] = useState<number | null>(null);
   const [timeStr, setTimeStr] = useState<string>('14:55:04');
   const [dateStr, setDateStr] = useState<string>(() => {
@@ -518,7 +515,6 @@ export default function RealTimeMonitor({
     setStatus(ui.status as DashboardStatus);
     setShowResultPopup(ui.showResult);
     setDistance(Number.isFinite(mission.distanceM) ? Number(mission.distanceM) : 0);
-    setBattery(Number.isFinite(mission.batteryPercent) ? Number(mission.batteryPercent) : null);
   };
 
   useEffect(() => {
@@ -755,7 +751,7 @@ export default function RealTimeMonitor({
     return () => clearInterval(tInterval);
   }, []);
 
-  // Motor telemetry is not connected yet. Never fabricate distance, speed, battery, or movement.
+  // Motor telemetry is not connected yet. Never fabricate distance, speed, or movement.
   useEffect(() => {
     setSpeed(0);
     if (intervalRef.current) clearInterval(intervalRef.current);
@@ -779,13 +775,12 @@ export default function RealTimeMonitor({
       setStatus('점검 전');
       setDistance(0.00);
       setSpeed(0.00);
-      setBattery(null);
       setDefects([]);
       const now = new Date();
       const curTime = now.toTimeString().split(' ')[0];
       setLogs([
         { time: curTime, text: '신규 카메라 관제 세션이 준비되었습니다.', type: 'info' },
-        { time: curTime, text: '모터·초음파·배터리 telemetry는 아직 연결되지 않았습니다.', type: 'warn' }
+        { time: curTime, text: '모터·초음파 telemetry는 아직 연결되지 않았습니다.', type: 'warn' }
       ]);
     }
   }, [newInspectionTrigger]);
@@ -873,7 +868,6 @@ export default function RealTimeMonitor({
       setInspectionStartTime(autoTime);
       setDistance(0);
       setSpeed(0);
-      setBattery(null);
       setDefects([]);
       setCompletedInspectionLogs([]);
       setShowSetupPopup(false);
@@ -1527,10 +1521,6 @@ export default function RealTimeMonitor({
                   <span className={`font-bold ${driveStatus.latestCommand?.safetyApproved ? 'text-emerald-600' : 'text-amber-600'}`}>{driveUi.safetyLabel}</span>
                 </div>
                 <div className="flex justify-between">
-                  <span className="text-[#737782] font-medium">실측 속도·배터리</span>
-                  <span className="font-mono font-bold text-[#1a1b20]">미연동 · {battery === null ? '미연동' : `${battery}%`}</span>
-                </div>
-                <div className="flex justify-between">
                   <span className="text-[#737782] font-medium">원본 카메라 상태 응답</span>
                   <span className="font-mono font-bold text-[#0f458f]">{latency === null ? '확인 중' : `${latency}ms`}</span>
                 </div>
@@ -1827,10 +1817,6 @@ export default function RealTimeMonitor({
                 <div className="flex justify-between">
                   <span className="text-[#737782]">결함 탐지</span>
                   <span className="text-[#1a1b20] font-bold">현재 개발 범위 제외</span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-[#737782]">잔여 배터리</span>
-                  <span className="text-[#1a1b20] font-mono">{resultUi.batteryLabel}</span>
                 </div>
               </div>
             </div>

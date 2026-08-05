@@ -124,7 +124,6 @@ export interface ApiRobotStatus {
   model?: string;
   status?: string;
   connected?: boolean;
-  battery_percent?: number;
   control_mode?: string;
   active_session_id?: number | null;
   communication_latency_ms?: number;

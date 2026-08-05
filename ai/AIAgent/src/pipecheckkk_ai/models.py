@@ -213,6 +213,5 @@ class MissionSnapshot(ApiModel):
     started_at: datetime | None = None
     ended_at: datetime | None = None
     distance_m: float | None = None
-    battery_percent: float | None = None
     report_available: bool = False
     control_mode: str = "simulation-no-motor"

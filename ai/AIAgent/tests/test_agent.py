@@ -59,7 +59,6 @@ def test_complete_mission_stops_then_marks_completed_without_fake_metrics() -> N
     assert snapshot.agent_action == "STOP"
     assert snapshot.reason_code == "OPERATOR_COMPLETED"
     assert snapshot.distance_m is None
-    assert snapshot.battery_percent is None
     assert snapshot.report_available is False
     assert snapshot.ended_at is not None
 

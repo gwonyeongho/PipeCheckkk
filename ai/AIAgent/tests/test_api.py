@@ -830,7 +830,6 @@ def test_start_and_blocked_flow_is_exposed_as_truthful_api_state() -> None:
     assert started.status_code == 200
     assert started.json()["state"] == "RUNNING"
     assert started.json()["distanceM"] is None
-    assert started.json()["batteryPercent"] is None
     assert started.json()["controlMode"] == "simulation-no-motor"
 
     failed = client.post(
@@ -974,7 +973,6 @@ def test_complete_and_reset_endpoints_drive_completion_modal_state() -> None:
     assert completed.status_code == 200
     assert completed.json()["state"] == "COMPLETED"
     assert completed.json()["distanceM"] is None
-    assert completed.json()["batteryPercent"] is None
     assert completed.json()["reportAvailable"] is False
     assert client.post("/api/mission/start", json={"area": "다른 관로"}).status_code == 409
 

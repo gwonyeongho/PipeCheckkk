@@ -1070,7 +1070,7 @@ export default function PriorityMap({
           className="flex items-center gap-1.5 px-3.5 py-2 text-sm font-semibold text-white bg-[#0f458f] rounded-lg shadow-sm hover:bg-[#0c3872] transition-colors cursor-pointer"
         >
           <Play className="w-4 h-4" fill="currentColor" />
-          검사 시작
+          점검 시작
         </button>
       </div>
 

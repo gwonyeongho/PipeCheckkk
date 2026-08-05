@@ -1,6 +1,7 @@
 import { type MouseEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as GaussianSplats3D from '@mkkellogg/gaussian-splats-3d';
 import PriorityMap from './components/PriorityMap';
+import { useSessionState } from './hooks/useSessionState';
 import { sectionOptionsFor } from './data/inspectionSections';
 import {
   Activity, ArrowLeft, ArrowRight, Bot,
@@ -25,24 +26,20 @@ interface Defect {
 }
 
 interface LiveData {
-  battery?: number;
   speed?: number;
   tilt?: number;
   roll?: number;
   pitch?: number;
   yaw?: number;
   distance?: number;
-  cpu?: number;
   temperature?: number;
   latency?: number;
   voltage?: number;
   operatingMinutes?: number;
   missionState?: string;
-  inspectionMode?: string;
   section?: string;
   detectionConfidence?: number;
   inspectionProgress?: number;
-  robotStatus?: string;
 }
 
 interface RobotEvent {
@@ -348,26 +345,12 @@ const operatorRoleLabel = (role?: string) => {
 const defectTypeLabel = (type: string) => {
   const labels: Record<string, string> = {
     crack: '균열',
-    'joint defect': '이음부 결함',
     corrosion: '부식',
     blockage: '막힘',
     'surface damage': '표면 손상',
     unknown: '미분류',
   };
   return labels[type.toLowerCase().replaceAll('_', ' ')] ?? type;
-};
-
-const inspectionModeLabel = (mode?: string) => {
-  if (!mode) return '--';
-  const labels: Record<string, string> = {
-    auto: '자율 검사',
-    autonomous: '자율 검사',
-    'simulation-no-motor': '시뮬레이션',
-    simulation: '시뮬레이션',
-    'real-motor': '실제 모터 제어',
-    manual: '수동 제어',
-  };
-  return labels[mode.toLowerCase()] ?? mode;
 };
 
 const defectStatusLabel = (status: string) => {
@@ -424,6 +407,7 @@ function StatusDot({ online = true }: { online?: boolean }) {
 }
 
 function Sidebar({ page, setPage, open, setOpen, live, robotName }: { page: Page; setPage: (page: Page) => void; open: boolean; setOpen: (value: boolean) => void; live: LiveData; robotName?: string }) {
+  const agentConnected = Boolean(live.missionState);
   return (
     <>
       {open && <button className="sidebar-backdrop" aria-label="메뉴 닫기" onClick={() => setOpen(false)} />}
@@ -438,10 +422,8 @@ function Sidebar({ page, setPage, open, setOpen, live, robotName }: { page: Page
         </nav>
         <div className="sidebar-spacer" />
         <div className="robot-mini">
-          <div className="robot-mini-head"><span><StatusDot online={Boolean(live.missionState)} /> {live.missionState ? '로봇 연결됨' : '연결 대기 중'}</span><Wifi size={15} /></div>
-          <strong>{robotName ?? '로봇 --'}</strong><small>{live.latency === undefined ? '서버 데이터 연결' : `연결됨 · ${Math.round(live.latency)} ms`}</small>
-          <div className="mini-progress"><i style={{ width: `${live.battery ?? 0}%` }} /></div>
-          <div className="mini-battery"><span>배터리</span><b>{live.battery === undefined ? '--' : `${Math.round(live.battery)}%`}</b></div>
+          <div className="robot-mini-head"><span><StatusDot online={agentConnected} /> {agentConnected ? '서버 연결' : '서버 연결 대기'}</span><Wifi size={15} /></div>
+          <strong>{robotName ?? '로봇 --'}</strong><small>{agentConnected ? 'AI Agent 서버 정상' : 'AI Agent 서버 응답 없음'}</small>
         </div>
         <div className="sidebar-version">PipeVision OS · v2.4.1</div>
       </aside>
@@ -479,7 +461,7 @@ function Header({ page, onMenu, operator }: { page: Page; onMenu: () => void; op
   );
 }
 
-function TopCards({ live, session, inspection, summary, onOpenDashboard }: { live: LiveData; session: CloudSession | null; inspection: InspectionSetupValues | null; summary?: AiSummaryData; onOpenDashboard?: () => void }) {
+function TopCards({ live, session, inspection, agentConnected, summary, onOpenDashboard, onForceStop }: { live: LiveData; session: CloudSession | null; inspection: InspectionSetupValues | null; agentConnected: boolean; summary?: AiSummaryData; onOpenDashboard?: () => void; onForceStop?: () => void }) {
   const missionState = textValue(live.missionState, session?.status)?.toUpperCase();
   const inspectionActive = Boolean(missionState && ['RUNNING', 'PAUSED', 'RETURNING', 'DRIVING'].includes(missionState));
   const startedAt = inspectionActive ? textValue(inspection?.configuredAt, session?.started_at) : undefined;
@@ -505,10 +487,13 @@ function TopCards({ live, session, inspection, summary, onOpenDashboard }: { liv
         </div>
       </article>
       {summary ? <DetectionSummary summary={summary} inspectionActive={inspectionActive} /> : (
-        <article className="card info-card robot-card">
-          <div className="card-heading"><div><h3>로봇 정보</h3></div><span className="online-chip"><StatusDot online={Boolean(live.robotStatus || live.missionState)} /> {live.robotStatus || live.missionState ? '서버 연결' : '연결 대기'}</span></div>
-          <div className="robot-info-grid"><div><span>로봇 상태</span><strong className="green-text">{missionStateLabel(live.robotStatus ?? live.missionState)}</strong></div><div><span>검사 모드</span><strong>Auto</strong></div><div><span>속도</span><strong>{formatNumber(live.speed, 2)} <small>m/s</small></strong></div><div><span>기울기</span><strong>{formatNumber(live.tilt)} <small>%</small></strong></div></div>
-        </article>
+        <div className="robot-card-layout">
+          <article className="card info-card robot-card">
+            <div className="card-heading"><div><h3>로봇 정보</h3></div></div>
+            <div className="robot-info-grid"><div><span>서버 연결</span><strong className={agentConnected ? 'green-text' : ''}>{agentConnected ? '연결됨' : '연결 안 됨'}</strong></div><div><span>기울기</span><strong className="tilt-axis-values"><small>X:</small> {formatNumber(live.roll)} <small>Y:</small> {formatNumber(live.pitch)} <small>Z:</small> {formatNumber(live.yaw)}</strong></div><div><span>속도</span><strong>{formatNumber(live.speed, 2)} <small>m/s</small></strong></div></div>
+          </article>
+          {onForceStop && <article className="card info-card emergency-stop-card"><div className="card-heading"><div><h3>긴급 정지</h3></div></div><div className="emergency-stop-body"><button type="button" className="robot-force-stop" disabled={!inspectionActive} onClick={onForceStop}>STOP</button></div></article>}
+        </div>
       )}
     </section>
   );
@@ -700,7 +685,7 @@ function DonutChart({ segments, total }: { segments: Array<{ value: number; colo
 }
 
 function DefectStatistics({ defects }: { defects: Defect[] }) {
-  const categoryDefinitions = [['Crack', '균열', '#4F7CF7'], ['Joint Defect', '이음부 결함', '#8B5CF6'], ['Surface Damage', '표면 손상', '#2ECC71']] as const;
+  const categoryDefinitions = [['Crack', '균열', '#4F7CF7'], ['Blockage', '막힘', '#8B5CF6'], ['Surface Damage', '표면 손상', '#2ECC71']] as const;
   const categories = categoryDefinitions.map(([name, label, color]) => {
     const count = defects.filter((item) =>
       item.type.toLowerCase().includes(name.toLowerCase().split(' ')[0])
@@ -722,13 +707,13 @@ function DefectStatistics({ defects }: { defects: Defect[] }) {
   );
 }
 
-function DashboardPage({ defects, robotState, onRobotAction, setPage, live, aiSummary, session, inspection, onEndInspection, ending }: { defects: Defect[]; robotState: RobotState; onRobotAction: (state: RobotState) => void; setPage: (page: Page) => void; live: LiveData; aiSummary: AiSummaryData; session: CloudSession | null; inspection: InspectionSetupValues | null; onEndInspection: () => void; ending: boolean }) {
-  return <><TopCards live={live} session={session} inspection={inspection} summary={aiSummary} /><section className="dashboard-grid"><CameraFeed live={live} onOpenMonitoring={() => setPage('monitoring')} /><ControlPanel state={robotState} onAction={onRobotAction} onEndInspection={onEndInspection} ending={ending} /><DefectStatistics defects={defects} /></section></>;
+function DashboardPage({ defects, robotState, onRobotAction, setPage, live, agentConnected, aiSummary, session, inspection, onEndInspection, ending }: { defects: Defect[]; robotState: RobotState; onRobotAction: (state: RobotState) => void; setPage: (page: Page) => void; live: LiveData; agentConnected: boolean; aiSummary: AiSummaryData; session: CloudSession | null; inspection: InspectionSetupValues | null; onEndInspection: () => void; ending: boolean }) {
+  return <><TopCards live={live} session={session} inspection={inspection} agentConnected={agentConnected} summary={aiSummary} /><section className="dashboard-grid"><CameraFeed live={live} onOpenMonitoring={() => setPage('monitoring')} /><ControlPanel state={robotState} onAction={onRobotAction} onEndInspection={onEndInspection} ending={ending} /><DefectStatistics defects={defects} /></section></>;
 }
 
-function RobotLog({ events, active, onForceStop }: { events: RobotEvent[]; active: boolean; onForceStop: () => void }) {
+function RobotLog({ events, active }: { events: RobotEvent[]; active: boolean }) {
   const dragScroll = useDragScroll<HTMLDivElement>();
-  return <article className="card log-card"><div className="section-header"><div><h2>로봇 로그</h2></div><button type="button" className="force-stop-button" disabled={!active} onClick={onForceStop}><CircleStop size={17} /><span>강제 중지</span></button></div><div className="log-list draggable-scroll" {...dragScroll}>{events.length === 0 ? <div className="empty-state">{active ? '수신된 로봇 이벤트가 없습니다.' : '검사 시작 후 실시간 로그가 표시됩니다.'}</div> : events.map((event) => <div className={`log-item ${event.level}`} key={event.id}><time>{event.time}</time><i /><div><strong>{eventCategoryLabel(event.category)}</strong><span>{event.message}</span></div></div>)}</div></article>;
+  return <article className="card log-card"><div className="section-header"><div><h2>로봇 로그</h2></div></div><div className="log-list draggable-scroll" {...dragScroll}>{events.length === 0 ? <div className="empty-state">{active ? '수신된 로봇 이벤트가 없습니다.' : '검사 시작 후 실시간 로그가 표시됩니다.'}</div> : events.map((event) => <div className={`log-item ${event.level}`} key={event.id}><time>{event.time}</time><i /><div><strong>{eventCategoryLabel(event.category)}</strong><span>{event.message}</span></div></div>)}</div></article>;
 }
 
 function DefectTable({ defects, selected, setSelected }: { defects: Defect[]; selected: Defect | null; setSelected: (defect: Defect) => void }) {
@@ -736,40 +721,31 @@ function DefectTable({ defects, selected, setSelected }: { defects: Defect[]; se
   return (
     <article className="card defect-table-card">
       <div className="section-header"><div><h2>탐지 결함 목록</h2></div></div>
-      <div className="table-scroll draggable-scroll" {...dragScroll}><table className="defect-table"><thead><tr><th>결함 이미지</th><th>결함 유형</th><th>심각도</th><th>거리</th><th>탐지 시각</th><th>신뢰도</th><th>상태</th></tr></thead><tbody>
+      <div className="table-scroll draggable-scroll" {...dragScroll}><table className="defect-table"><thead><tr><th>결함 이미지</th><th>결함 유형</th><th>탐지 시각</th><th>신뢰도</th><th>상태</th></tr></thead><tbody>
         {defects.length === 0
-          ? <tr><td colSpan={7}><div className="empty-state">현재 세션에서 조회된 결함이 없습니다.</div></td></tr>
-          : defects.map((defect) => <tr key={defect.id} className={selected?.id === defect.id ? 'selected' : ''} onClick={() => setSelected(defect)}><td><div className="defect-thumb">{defect.image && <img src={defect.image} alt="" onError={(event) => { event.currentTarget.style.display = 'none'; }} />}<span>{defect.id}</span></div></td><td><strong>{defectTypeLabel(defect.type)}</strong></td><td><span className={severityStyle[defect.severity]}>{severityLabel[defect.severity]}</span></td><td>{defect.distance}</td><td>{defect.time}</td><td><div className="confidence-cell"><strong>{defect.confidence === undefined ? '--' : `${defect.confidence.toFixed(1)}%`}</strong><div><i style={{ width: `${defect.confidence ?? 0}%` }} /></div></div></td><td><span className="status-text"><StatusDot online={defect.severity !== 'Critical'} />{defectStatusLabel(defect.status)}</span></td></tr>)}
+          ? <tr><td colSpan={5}><div className="empty-state">현재 세션에서 조회된 결함이 없습니다.</div></td></tr>
+          : defects.map((defect) => <tr key={defect.id} className={selected?.id === defect.id ? 'selected' : ''} onClick={() => setSelected(defect)}><td><div className="defect-thumb">{defect.image && <img src={defect.image} alt="" onError={(event) => { event.currentTarget.style.display = 'none'; }} />}<span>{defect.id}</span></div></td><td><strong>{defectTypeLabel(defect.type)}</strong></td><td>{defect.time}</td><td><div className="confidence-cell"><strong>{defect.confidence === undefined ? '--' : `${defect.confidence.toFixed(1)}%`}</strong><div><i style={{ width: `${defect.confidence ?? 0}%` }} /></div></div></td><td><span className="status-text"><StatusDot online={defect.severity !== 'Critical'} />{defectStatusLabel(defect.status)}</span></td></tr>)}
       </tbody></table></div>
     </article>
   );
 }
 
-function ReportDefectList({ defects, report, events, onDefectUpdate }: { defects: Defect[]; report: CloudReport | null; events: RobotEvent[]; onDefectUpdate: (defect: Defect) => void }) {
-  // 결함 심각도. 「N등급」을 붙이면 안 된다 — 환경부 지침에서 1~5등급은 **구간의
-  // 상태등급**이고 1이 가장 좋다. 개별 결함은 대/중/소로만 매기며 우리는 그것을
-  // 심각/주의/경미로 표시한다(보고서 양식과 같은 표기).
-  //
-  // 예전에는 '1등급 (심각)'이었다. 같은 보고서에서 결함 목록은 「1등급 (심각)」,
-  // 상태등급 표는 「4등급 (나쁨)」으로 나와 숫자 방향이 정반대였다.
-  const severityGrade: Record<Severity, string> = { Critical: '심각', Warning: '주의', Normal: '경미' };
+function ReportDefectList({ defects, report, onDefectUpdate }: { defects: Defect[]; report: CloudReport | null; onDefectUpdate: (defect: Defect) => void }) {
+  const severityGrade: Record<Severity, string> = { Critical: '1등급 (심각)', Warning: '2등급 (주의)', Normal: '3등급 (경미)' };
   const [updatingDefectId, setUpdatingDefectId] = useState<string | null>(null);
-  const repairStatusLabel = (status: string) => {
-    const normalized = status.toUpperCase();
-    if (normalized === 'IN_PROGRESS') return '보수 중';
-    if (normalized === 'NOT_NEEDED') return '보수 보류';
-    if (normalized === 'COMPLETED') return '보수 완료';
-    return '보수 전';
-  };
-  const nextRepairAction = (status: string) => {
-    const normalized = status.toUpperCase();
-    if (normalized === 'IN_PROGRESS') return { label: '보수 완료', status: 'COMPLETED' } as const;
-    if (normalized === 'COMPLETED' || normalized === 'NOT_NEEDED') return { label: '보수 보류', status: 'BEFORE' } as const;
-    return { label: '보수 필요', status: 'IN_PROGRESS' } as const;
-  };
-  const updateRepairStatus = async (defect: Defect) => {
+  const [openRepairMenuId, setOpenRepairMenuId] = useState<string | null>(null);
+  const repairStatusOptions = [
+    { label: '보수 전', status: 'BEFORE' },
+    { label: '보수 중', status: 'IN_PROGRESS' },
+    { label: '보수 완료', status: 'COMPLETED' },
+  ] as const;
+  const repairStatusLabel = (status: string) => repairStatusOptions.find((option) => option.status === status.toUpperCase())?.label ?? '보수 전';
+  const updateRepairStatus = async (defect: Defect, nextStatus: (typeof repairStatusOptions)[number]) => {
     if (updatingDefectId) return;
-    const nextStatus = nextRepairAction(defect.status);
+    if (defect.status.toUpperCase() === nextStatus.status) {
+      setOpenRepairMenuId(null);
+      return;
+    }
     setUpdatingDefectId(defect.id);
     try {
       const response = await fetch(`${API_BASE_URL}/defects/${defect.id}`, {
@@ -780,6 +756,7 @@ function ReportDefectList({ defects, report, events, onDefectUpdate }: { defects
       if (!response.ok) throw new Error();
       const updated = mapDefectRows([await response.json()])[0];
       if (updated) onDefectUpdate(updated);
+      setOpenRepairMenuId(null);
     } catch {
       // 서버 상태를 유지하고 버튼을 다시 활성화합니다.
     } finally {
@@ -793,18 +770,17 @@ function ReportDefectList({ defects, report, events, onDefectUpdate }: { defects
         {defects.length === 0
           ? <div className="empty-state">선택한 보고서에서 조회된 결함이 없습니다.</div>
           : defects.map((defect) => (
-            <article className="report-defect-detail" key={defect.id}>
+            <article className={`report-defect-detail ${openRepairMenuId === defect.id ? 'repair-menu-open' : ''}`} key={defect.id}>
               <div className="report-defect-visual">
                 {defect.image ? <img src={defect.image} alt={`${defectTypeLabel(defect.type)} 결함`} onError={(event) => { event.currentTarget.style.display = 'none'; }} /> : <div className="report-defect-image-empty">결함 이미지 없음</div>}
               </div>
               <div className="report-defect-info">
-                <div className="report-defect-title"><h3>{defectTypeLabel(defect.type)}</h3><span className={severityStyle[defect.severity]}>{severityGrade[defect.severity]}</span><span className="report-defect-status">{repairStatusLabel(defect.status)}</span></div>
-                <div className="report-defect-meta"><div><span>날짜</span><strong>{report?.inspection_date ?? '정보 없음'}</strong></div><div><span>시간</span><strong>{defect.time}</strong></div><div><span>위치 구간</span><strong>{defect.distance === '--' ? '정보 없음' : `출발점 기준 ${defect.distance}`}</strong></div><div><span>결함 내역</span><strong>{defectTypeLabel(defect.type)}</strong></div></div>
-                <div className="report-defect-actions"><button type="button" disabled={updatingDefectId === defect.id} onClick={() => void updateRepairStatus(defect)}>{updatingDefectId === defect.id ? '처리 중' : nextRepairAction(defect.status).label}</button></div>
-              </div>
-              <div className="report-defect-timeline">
-                <div className="report-timeline-header"><strong>점검 로그 타임라인</strong><span>이상 징후 탐지 이력</span></div>
-                <div className="report-timeline-events">{events.length === 0 ? <div className="report-timeline-empty">조회된 점검 로그가 없습니다.</div> : events.slice(0, 5).map((event) => <div className="report-timeline-event" key={event.id}><time>{event.time}</time><i /><div><strong>{eventCategoryLabel(event.category)}</strong><p>{event.message}</p></div></div>)}</div>
+                <div className="report-defect-title"><h3>{defectTypeLabel(defect.type)}</h3><span className={severityStyle[defect.severity]}>{severityGrade[defect.severity]}</span></div>
+                <div className="report-defect-meta"><div><span>날짜</span><strong>{report?.inspection_date ?? '정보 없음'}</strong></div><div><span>시간</span><strong>{defect.time}</strong></div><div><span>결함 내역</span><strong>{defectTypeLabel(defect.type)}</strong></div></div>
+                <div className="report-defect-actions">
+                  <button type="button" className="repair-status-toggle" disabled={updatingDefectId === defect.id} aria-expanded={openRepairMenuId === defect.id} onClick={() => setOpenRepairMenuId((current) => current === defect.id ? null : defect.id)}><span>{updatingDefectId === defect.id ? '처리 중' : repairStatusLabel(defect.status)}</span><i aria-hidden="true">▼</i></button>
+                  {openRepairMenuId === defect.id && <div className="repair-status-menu">{repairStatusOptions.map((option) => <button type="button" className={defect.status.toUpperCase() === option.status ? 'active' : ''} onClick={() => void updateRepairStatus(defect, option)} key={option.status}>{option.label}</button>)}</div>}
+                </div>
               </div>
             </article>
           ))}
@@ -813,12 +789,12 @@ function ReportDefectList({ defects, report, events, onDefectUpdate }: { defects
   );
 }
 
-function MonitoringPage({ defects, live, events, session, inspection, robotState, setPage, onForceStop }: { defects: Defect[]; live: LiveData; events: RobotEvent[]; session: CloudSession | null; inspection: InspectionSetupValues | null; robotState: RobotState; setPage: (page: Page) => void; onForceStop: () => void }) {
+function MonitoringPage({ defects, live, agentConnected, events, session, inspection, robotState, setPage, onForceStop }: { defects: Defect[]; live: LiveData; agentConnected: boolean; events: RobotEvent[]; session: CloudSession | null; inspection: InspectionSetupValues | null; robotState: RobotState; setPage: (page: Page) => void; onForceStop: () => void }) {
   const inspectionActive = robotState === 'running' || robotState === 'paused' || robotState === 'returning';
   const visibleDefects = inspectionActive ? defects : [];
   const visibleEvents = inspectionActive ? events : [];
-  const [selected, setSelected] = useState<Defect | null>(null);
-  return <><TopCards live={live} session={session} inspection={inspection} onOpenDashboard={() => setPage('dashboard')} /><section className="monitoring-grid"><RobotLog events={visibleEvents} active={inspectionActive} onForceStop={onForceStop} /><DefectTable defects={visibleDefects} selected={selected} setSelected={setSelected} /></section></>;
+  const [selected, setSelected] = useSessionState<Defect | null>('pipecheck.monitoring.selected-defect', null);
+  return <><TopCards live={live} session={session} inspection={inspection} agentConnected={agentConnected} onOpenDashboard={() => setPage('dashboard')} onForceStop={onForceStop} /><section className="monitoring-grid"><RobotLog events={visibleEvents} active={inspectionActive} /><DefectTable defects={visibleDefects} selected={selected} setSelected={setSelected} /></section></>;
 }
 
 type ViewerStatus = 'idle' | 'loading' | 'ready' | 'error';
@@ -829,8 +805,9 @@ const SPLAT_SCENE = 'p3_w3';
 
 function ThreeDPage({ session, report: initialReport, reports }: { session: CloudSession | null; report: CloudReport | null; reports: CloudReport[] }) {
   const defaultDate = initialReport?.inspection_date ?? session?.started_at?.slice(0, 10) ?? '';
-  const [selectedDate, setSelectedDate] = useState(defaultDate);
-  const [selectedReportId, setSelectedReportId] = useState(initialReport ? String(initialReport.id) : '');
+  const [selectedDate, setSelectedDate] = useSessionState('pipecheck.3d.selected-date', defaultDate);
+  const [selectedReportId, setSelectedReportId] = useSessionState('pipecheck.3d.selected-report', initialReport ? String(initialReport.id) : '');
+  const [generatedReportId, setGeneratedReportId] = useSessionState('pipecheck.3d.generated-report', '');
   const [viewerStatus, setViewerStatus] = useState<ViewerStatus>('idle');
   const [viewerError, setViewerError] = useState('');
   const [loadProgress, setLoadProgress] = useState(0);
@@ -842,11 +819,14 @@ function ThreeDPage({ session, report: initialReport, reports }: { session: Clou
   });
 
   useEffect(() => {
-    setSelectedDate(defaultDate);
-    setSelectedReportId(initialReport ? String(initialReport.id) : '');
-    const date = defaultDate ? new Date(`${defaultDate}T00:00:00`) : new Date();
-    setCalendarMonth(new Date(date.getFullYear(), date.getMonth(), 1));
-  }, [defaultDate, initialReport]);
+    if (!defaultDate) return;
+    setSelectedDate((current) => current || defaultDate);
+    setSelectedReportId((current) => current || (initialReport ? String(initialReport.id) : ''));
+    setCalendarMonth((current) => selectedDate ? current : (() => {
+      const date = new Date(`${defaultDate}T00:00:00`);
+      return new Date(date.getFullYear(), date.getMonth(), 1);
+    })());
+  }, [defaultDate, initialReport?.id, selectedDate]);
 
   const reportsForDate = reports.filter((item) => item.inspection_date === selectedDate);
   const reportDates = new Set(reports.flatMap((item) => item.inspection_date ? [item.inspection_date] : []));
@@ -892,6 +872,7 @@ function ThreeDPage({ session, report: initialReport, reports }: { session: Clou
         onProgress: (percent) => setLoadProgress(Math.round(percent)),
       });
       viewer.start();
+      setGeneratedReportId(selectedReportId);
       setViewerStatus('ready');
     } catch (error) {
       void splatViewerRef.current?.dispose().catch(() => {});
@@ -900,6 +881,11 @@ function ThreeDPage({ session, report: initialReport, reports }: { session: Clou
       setViewerStatus('error');
     }
   };
+
+  useEffect(() => {
+    if (viewerStatus !== 'idle' || !selectedReportId || generatedReportId !== selectedReportId) return;
+    void startViewer();
+  }, [generatedReportId, selectedReportId, viewerStatus]);
 
   return (
     <section className="three-d-page">
@@ -999,9 +985,8 @@ function ThreeDPage({ session, report: initialReport, reports }: { session: Clou
 
 function ReportPage({ session, report: initialReport, reports }: { session: CloudSession | null; report: CloudReport | null; reports: CloudReport[] }) {
   const defaultDate = initialReport?.inspection_date ?? session?.started_at?.slice(0, 10) ?? '';
-  const [selectedDate, setSelectedDate] = useState(defaultDate);
-  const [selectedReportId, setSelectedReportId] = useState(initialReport ? String(initialReport.id) : '');
-  const [calendarOpen, setCalendarOpen] = useState(false);
+  const [selectedDate, setSelectedDate] = useSessionState('pipecheck.report.selected-date', defaultDate);
+  const [selectedReportId, setSelectedReportId] = useSessionState('pipecheck.report.selected-report', initialReport ? String(initialReport.id) : '');
   // 'summary' = 요약 생성 중(LLM), 'pdf' = PDF 렌더링 중. 단계를 나눠 보여 주는 이유는
   // 둘의 소요 시간이 각각 20~35초 / 23~58초라 어디쯤인지 모르면 멈춘 것처럼 보인다.
   const [pdfStage, setPdfStage] = useState<'idle' | 'summary' | 'pdf'>('idle');
@@ -1011,30 +996,27 @@ function ReportPage({ session, report: initialReport, reports }: { session: Clou
     return new Date(date.getFullYear(), date.getMonth(), 1);
   });
   useEffect(() => {
-    setSelectedDate(defaultDate);
-    setSelectedReportId(initialReport ? String(initialReport.id) : '');
-    const date = defaultDate ? new Date(`${defaultDate}T00:00:00`) : new Date();
-    setCalendarMonth(new Date(date.getFullYear(), date.getMonth(), 1));
-  }, [defaultDate, initialReport]);
+    if (!defaultDate) return;
+    setSelectedDate((current) => current || defaultDate);
+    setSelectedReportId((current) => current || (initialReport ? String(initialReport.id) : ''));
+    setCalendarMonth((current) => selectedDate ? current : (() => {
+      const date = new Date(`${defaultDate}T00:00:00`);
+      return new Date(date.getFullYear(), date.getMonth(), 1);
+    })());
+  }, [defaultDate, initialReport?.id, selectedDate]);
   const reportsForDate = reports.filter((item) => item.inspection_date === selectedDate);
   const report = reports.find((item) => String(item.id) === selectedReportId) ?? null;
   const [reportDefects, setReportDefects] = useState<Defect[]>([]);
-  const [reportEvents, setReportEvents] = useState<RobotEvent[]>([]);
   useEffect(() => {
     if (!report) {
       setReportDefects([]);
-      setReportEvents([]);
       return;
     }
     const controller = new AbortController();
-    Promise.allSettled([
-      fetch(`${API_BASE_URL}/sessions/${String(report.session_id)}/defects`, { cache: 'no-store', signal: controller.signal }).then((response) => response.ok ? response.json() : Promise.reject()),
-      fetch(`${API_BASE_URL}/sessions/${String(report.session_id)}/drive-logs`, { cache: 'no-store', signal: controller.signal }).then((response) => response.ok ? response.json() : Promise.reject()),
-    ]).then(([defectResult, eventResult]) => {
-      if (controller.signal.aborted) return;
-      setReportDefects(defectResult.status === 'fulfilled' ? mapDefectRows(defectResult.value) : []);
-      setReportEvents(eventResult.status === 'fulfilled' ? mapDriveLogRows(eventResult.value) : []);
-    });
+    fetch(`${API_BASE_URL}/sessions/${String(report.session_id)}/defects`, { cache: 'no-store', signal: controller.signal })
+      .then((response) => response.ok ? response.json() : Promise.reject())
+      .then((rows) => { if (!controller.signal.aborted) setReportDefects(mapDefectRows(rows)); })
+      .catch(() => {});
     return () => controller.abort();
   }, [report]);
   const reportDates = new Set(reports.flatMap((item) => item.inspection_date ? [item.inspection_date] : []));
@@ -1044,6 +1026,7 @@ function ReportPage({ session, report: initialReport, reports }: { session: Clou
   const daysInMonth = new Date(calendarYear, calendarMonthIndex + 1, 0).getDate();
   const calendarDays = Array.from({ length: leadingDays + daysInMonth }, (_, index) => index < leadingDays ? null : index - leadingDays + 1);
   const calendarDateKey = (day: number) => `${calendarYear}-${String(calendarMonthIndex + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+  const monthReportDays = [...reportDates].filter((date) => date.startsWith(`${calendarYear}-${String(calendarMonthIndex + 1).padStart(2, '0')}`)).length;
   // 보고서 생성 — 요약을 새로 만들고, HTML 을 먼저 띄운 뒤 PDF 를 받는다.
   //
   // 세 단계를 **순서대로** 밟는 이유가 있다. PDF 렌더는 사진 3장 기준 23~58초가 걸리고
@@ -1053,35 +1036,22 @@ function ReportPage({ session, report: initialReport, reports }: { session: Clou
   // `refresh=true` 는 **1단계에만** 붙인다. 서버의 요약 잠금은 `refresh` 가 켜져 있으면
   // 재확인을 건너뛰므로, 두 요청에 다 붙이면 LLM 이 두 번 돌고 HTML 과 PDF 의 요약이
   // 달라진다. 동시에 보내도 같은 문제가 생겨 순차로 처리한다.
-  // 보고서 열기 — 만들어진 HTML 을 새 창에 띄우고, PDF 는 렌더 후 자동 다운로드.
-  //
-  // 요약(LLM)은 **점검 종료 팝업이 이미 백그라운드로 돌려 두었다.** 그래서 여기서는
-  // `refresh` 를 붙이지 않는다 — 붙이면 매번 20~35초가 더 걸리고 팝업이 만든 요약을
-  // 버리게 된다. 아직 안 끝났으면 서버의 요약 잠금이 기다려 주고, 애초에 없었으면
-  // 그때 생성한다.
-  //
-  // `refresh` 를 참으로 주면 요약을 새로 만든다. 디버깅용 「요약 재생성」 버튼이 쓴다.
-  const openReport = async (refresh = false) => {
+  const generateReport = async () => {
     if (!report || pdfStage !== 'idle') return;
     const documentUrl = `${API_BASE_URL}/reports/${report.id}/document`;
-    // 「요약 재생성」은 창을 열지 않는다. 디버깅용으로 여러 번 누르는 버튼인데 누를
-    // 때마다 탭이 쌓인다. 결과는 PDF 로 받고, 화면으로 보려면 「보고서 열기」를 쓴다.
-    //
     // 새 창은 **클릭 처리 중에** 열어야 한다. await 뒤에 열면 사용자 동작과의 연결이
     // 끊겨 팝업 차단에 막힌다. 그래서 빈 창을 먼저 잡아 두고 나중에 주소를 넣는다.
-    const viewer = refresh ? null : window.open('', '_blank');
+    const viewer = window.open('', '_blank');
     setPdfError(null);
-    setPdfStage(refresh ? 'summary' : 'pdf');
+    setPdfStage('summary');
     try {
-      if (refresh) {
-        const refreshed = await fetch(`${documentUrl}?refresh=true`);
-        if (!refreshed.ok) throw new Error('보고서 요약 생성에 실패했습니다.');
-        setPdfStage('pdf');
-      }
+      const refreshed = await fetch(`${documentUrl}?refresh=true`);
+      if (!refreshed.ok) throw new Error('보고서 요약 생성에 실패했습니다.');
 
-      // 요약이 저장돼 있으면 0.1초 안에 뜬다. 없으면 서버가 여기서 만든다.
+      // 요약이 저장됐으므로 이 요청은 즉시 끝난다.
       if (viewer) viewer.location.href = documentUrl;
 
+      setPdfStage('pdf');
       const response = await fetch(`${documentUrl}.pdf`);
       if (!response.ok) throw new Error('PDF 렌더링에 실패했습니다.');
       const blobUrl = URL.createObjectURL(await response.blob());
@@ -1100,50 +1070,82 @@ function ReportPage({ session, report: initialReport, reports }: { session: Clou
       setPdfStage('idle');
     }
   };
-  const critical = reportDefects.filter((item) => item.severity === 'Critical').length;
+  const defectTypeCountMap = reportDefects.reduce<Record<string, number>>((counts, defect) => {
+    const label = defectTypeLabel(defect.type);
+    counts[label] = (counts[label] ?? 0) + 1;
+    return counts;
+  }, {});
+  const defectTypeCounts = ['막힘', '균열', '표면 손상'].map((type) => [type, defectTypeCountMap[type] ?? 0] as const);
+  const reportDefectColor = (type: string) => type === '균열' ? '#6478f3' : type === '막힘' ? '#845cf5' : type === '표면 손상' ? '#67c574' : '#8a94a6';
   const duration = session?.started_at && session?.ended_at
     ? Math.max(0, new Date(session.ended_at).getTime() - new Date(session.started_at).getTime())
     : undefined;
   const durationLabel = !report
     ? '--:--:--'
     : report.duration ?? (duration === undefined ? '--:--:--' : new Date(duration).toISOString().slice(11, 19));
-  const inspectedDistance = reportDefects.reduce((maximum, defect) => {
-    const value = Number.parseFloat(defect.distance);
-    return Number.isFinite(value) ? Math.max(maximum, value) : maximum;
-  }, 0);
+  const formatInspectionTime = (value?: string) => {
+    if (!value) return '--:--:--';
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return '--:--:--';
+    return date.toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
+  };
+  const inspectionTimeLabel = `${formatInspectionTime(session?.started_at)} ~ ${formatInspectionTime(session?.ended_at)} (${durationLabel})`;
   return (
     <section className="report-page">
-      <div className="report-toolbar">
-        <div className="report-filters">
-          <div className="report-filter"><span>날짜</span><div className="report-date-control"><input type="text" value={selectedDate || '날짜 선택'} readOnly /><button type="button" aria-label="달력 열기" onClick={() => setCalendarOpen((open) => !open)}><CalendarDays size={18} /></button>{calendarOpen && <div className="report-calendar"><div className="report-calendar-header"><button type="button" aria-label="이전 달" onClick={() => setCalendarMonth(new Date(calendarYear, calendarMonthIndex - 1, 1))}><ArrowLeft size={16} /></button><strong>{calendarYear}년 {calendarMonthIndex + 1}월</strong><button type="button" aria-label="다음 달" onClick={() => setCalendarMonth(new Date(calendarYear, calendarMonthIndex + 1, 1))}><ArrowRight size={16} /></button></div><div className="report-calendar-weekdays">{['일', '월', '화', '수', '목', '금', '토'].map((day) => <span key={day}>{day}</span>)}</div><div className="report-calendar-days">{calendarDays.map((day, index) => day === null ? <i key={`blank-${index}`} /> : (() => { const dateKey = calendarDateKey(day); const hasReport = reportDates.has(dateKey); return <button type="button" key={dateKey} className={`${hasReport ? 'has-report' : ''} ${selectedDate === dateKey ? 'selected' : ''}`} onClick={() => { setSelectedDate(dateKey); setSelectedReportId(''); setCalendarOpen(false); }}>{day}</button>; })())}</div></div>}</div></div>
-          <label className="report-filter"><span>보고서 선택</span><select value={selectedReportId} onChange={(event) => setSelectedReportId(event.target.value)}><option value="">선택</option>{reportsForDate.map((item) => <option key={String(item.id)} value={String(item.id)}>{item.report_no?.replace(/^R-/, '') ?? `보고서 ${item.id}`} · {item.region ?? `세션 ${item.session_id}`}</option>)}</select></label>
+      <aside className="three-d-picker report-picker">
+        <div className="three-d-picker-block">
+          <header className="three-d-picker-head">
+            <span className="three-d-picker-title"><CalendarDays size={16} />점검 날짜</span>
+            <span className="three-d-picker-note">{monthReportDays > 0 ? `이 달 기록 ${monthReportDays}일` : '이 달 기록 없음'}</span>
+          </header>
+          <div className="three-d-calendar">
+            <div className="report-calendar-header">
+              <button type="button" aria-label="이전 달" onClick={() => setCalendarMonth(new Date(calendarYear, calendarMonthIndex - 1, 1))}><ArrowLeft size={16} /></button>
+              <strong>{calendarYear}년 {calendarMonthIndex + 1}월</strong>
+              <button type="button" aria-label="다음 달" onClick={() => setCalendarMonth(new Date(calendarYear, calendarMonthIndex + 1, 1))}><ArrowRight size={16} /></button>
+            </div>
+            <div className="report-calendar-weekdays">{['일', '월', '화', '수', '목', '금', '토'].map((day) => <span key={day}>{day}</span>)}</div>
+            <div className="report-calendar-days">
+              {calendarDays.map((day, index) => day === null ? <i key={`blank-${index}`} /> : (() => {
+                const dateKey = calendarDateKey(day);
+                const hasReport = reportDates.has(dateKey);
+                return <button type="button" key={dateKey} aria-pressed={selectedDate === dateKey} className={`${hasReport ? 'has-report' : ''} ${selectedDate === dateKey ? 'selected' : ''}`} onClick={() => { setSelectedDate(dateKey); setSelectedReportId(''); }}>{day}</button>;
+              })())}
+            </div>
+          </div>
+          <p className="three-d-calendar-legend"><i className="has-report" />점검 기록 있는 날</p>
         </div>
-        <div className="report-actions report-share">
-          <button className="primary-button" disabled={!report || pdfStage !== 'idle'} onClick={() => void openReport()}>
-            {pdfStage === 'summary' ? '요약 생성 중…' : pdfStage === 'pdf' ? 'PDF 렌더링 중…' : '보고서 열기'}
-          </button>
-          {/* 요약을 강제로 다시 만든다. 결함 데이터를 바꿔가며 문장이 어떻게 나오는지
-              확인할 때 쓴다 — 평소 경로는 팝업이 만들어 둔 요약을 그대로 쓴다. */}
-          <button
-            type="button"
-            className="report-refresh-summary"
-            disabled={!report || pdfStage !== 'idle'}
-            title="LLM 을 다시 호출해 종합 평가와 사진 판독을 새로 만듭니다 (20~35초)"
-            onClick={() => void openReport(true)}
-          >
-            요약 재생성
-          </button>
-          {pdfError && <p className="report-share-error" role="alert">{pdfError}</p>}
+        <div className="three-d-picker-block">
+          <header className="three-d-picker-head">
+            <span className="three-d-picker-title">보고서</span>
+            <span className="three-d-picker-note">{selectedDate || '날짜 미선택'}</span>
+          </header>
+          {reportsForDate.length === 0 ? (
+            <p className="three-d-empty">{selectedDate ? '이 날짜에는 점검 보고서가 없습니다.' : '달력에서 날짜를 고르세요.'}</p>
+          ) : (
+            <ul className="three-d-report-list">
+              {reportsForDate.map((item) => {
+                const id = String(item.id);
+                return <li key={id}><button type="button" aria-pressed={selectedReportId === id} className={selectedReportId === id ? 'selected' : ''} onClick={() => setSelectedReportId(id)}><strong>{item.report_no?.replace(/^R-/, '') ?? `보고서 ${item.id}`}</strong><span>{item.region ?? `세션 ${item.session_id}`}</span></button></li>;
+              })}
+            </ul>
+          )}
         </div>
+
+        <button className="primary-button three-d-generate" disabled={!report || pdfStage !== 'idle'} onClick={() => void generateReport()}>{pdfStage === 'summary' ? '요약 생성 중…' : pdfStage === 'pdf' ? 'PDF 렌더링 중…' : '보고서 생성'}</button>
+        {pdfError && <p className="report-picker-error" role="alert">{pdfError}</p>}
+      </aside>
+
+      <div className="report-page-content">
+        <div className="report-kpis"><article className="card"><div className="report-kpi-heading"><span>전체 결함</span><span>{report?.total_defect_count ?? reportDefects.length}건</span></div><div className="report-defect-counts">{defectTypeCounts.map(([type, count]) => <div key={type}><i className="report-defect-count-dot" aria-hidden="true" style={{ background: reportDefectColor(type) }} /><b>{type}</b><span className="report-defect-count-bar"><i style={{ width: `${reportDefects.length ? count / reportDefects.length * 100 : 0}%`, background: reportDefectColor(type) }} /></span><b>{count}건</b></div>)}</div></article><article className="card"><span>검사 시간</span><strong>{inspectionTimeLabel}</strong></article></div>
+        <ReportDefectList defects={reportDefects} report={report} onDefectUpdate={(updatedDefect) => setReportDefects((current) => current.map((item) => item.id === updatedDefect.id ? updatedDefect : item))} />
       </div>
-      <div className="report-kpis"><article className="card"><span>검사 거리</span><strong>{inspectedDistance > 0 ? inspectedDistance.toFixed(1) : '--'} <small>m</small></strong><small>결함 최종 위치 기준</small></article><article className="card"><span>전체 결함</span><strong>{report?.total_defect_count ?? reportDefects.length}</strong><small>심각 결함 {report?.critical_defect_count ?? critical}건</small></article><article className="card"><span>검사 시간</span><strong>{durationLabel}</strong><small>{missionStateLabel(session?.status)}</small></article></div>
-      <ReportDefectList defects={reportDefects} report={report} events={reportEvents} onDefectUpdate={(updatedDefect) => setReportDefects((current) => current.map((item) => item.id === updatedDefect.id ? updatedDefect : item))} />
     </section>
   );
 }
 
 export default function App() {
-  const [page, setPage] = useState<Page>('priority');
+  const [page, setPage] = useSessionState<Page>('pipecheck.current-page', 'priority');
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [defects, setDefects] = useState<Defect[]>([]);
   const [session, setSession] = useState<CloudSession | null>(null);
@@ -1156,13 +1158,14 @@ export default function App() {
   const [inspectionSetupOpen, setInspectionSetupOpen] = useState(false);
   const [emergencyAlertOpen, setEmergencyAlertOpen] = useState(false);
   const [inspectionSetup, setInspectionSetup] = useState<InspectionSetupValues>(createInspectionSetupValues);
-  const [configuredInspection, setConfiguredInspection] = useState<InspectionSetupValues | null>(null);
+  const [configuredInspection, setConfiguredInspection] = useSessionState<InspectionSetupValues | null>('pipecheck.configured-inspection', null);
   // 점검 종료 후 뜨는 결과 팝업. 여기서만 보고서 생성과 새 점검으로 갈라진다.
   const [inspectionResultOpen, setInspectionResultOpen] = useState(false);
   const [endingInspection, setEndingInspection] = useState(false);
   const [creatingReport, setCreatingReport] = useState(false);
   const [serverLive, setServerLive] = useState<LiveData>({});
   const [agentLive, setAgentLive] = useState<LiveData>({});
+  const [agentConnected, setAgentConnected] = useState(false);
   const [serverEvents, setServerEvents] = useState<RobotEvent[]>([]);
   const [agentEvents, setAgentEvents] = useState<RobotEvent[]>([]);
   const [aiSummary, setAiSummary] = useState<AiSummaryData>({
@@ -1251,10 +1254,8 @@ export default function App() {
         tilt: numericValue(imu.pitch),
         distance: finalPosition || undefined,
         missionState: textValue(current.status, latestLog.agent_state),
-        inspectionMode: textValue(current.mode),
         section: current.district_id === undefined ? `세션 ${current.id}` : `검사 구역 ${current.district_id}`,
         detectionConfidence: confidenceValues.length ? confidenceValues.reduce((sum, value) => sum + value, 0) / confidenceValues.length : undefined,
-        robotStatus: textValue(currentRobot?.status),
       });
       setServerEvents(driveLogs.map((log, index) => {
         const timestamp = textValue(log.logged_at, log.timestamp);
@@ -1286,6 +1287,7 @@ export default function App() {
         fetch(`${AGENT_API_URL}/api/progress-summary`, { cache: 'no-store' }).then((response) => response.ok ? response.json() : Promise.reject()),
       ]);
       const mission = asRecord(missionResult.status === 'fulfilled' ? missionResult.value : {});
+      setAgentConnected(missionResult.status === 'fulfilled');
       const drive = asRecord(driveResult.status === 'fulfilled' ? driveResult.value : {});
       const yolo = asRecord(yoloResult.status === 'fulfilled' ? yoloResult.value : {});
       const observation = asRecord(drive.latestObservation ?? drive.latest_observation);
@@ -1315,25 +1317,26 @@ export default function App() {
       } else {
         setAiSummary((current) => ({ ...current, message: 'Qwen 안내 멘트 상태를 불러오지 못했습니다.', tone: 'error' }));
       }
-      setAgentLive({
-        battery: numericValue(mission.batteryPercent, mission.battery_percent, drive.batteryPercent),
+      const nextAgentLive: LiveData = {
         speed: numericValue(drive.speedMps, drive.speed_mps, command.speed, mission.speedMps),
         tilt: numericValue(observation.inclineDegrees, observation.pitchDegrees, imu.pitch),
         roll: numericValue(observation.roll, imu.roll),
         pitch: numericValue(observation.pitchDegrees, observation.pitch, imu.pitch),
         yaw: numericValue(observation.yaw, imu.yaw),
         distance: numericValue(mission.distanceM, mission.distance_m, drive.distanceM),
-        cpu: numericValue(drive.cpuPercent, drive.cpu_usage, mission.cpuPercent),
         temperature: numericValue(drive.temperatureC, drive.temperature_c, mission.temperatureC),
         latency: numericValue(drive.latencyMs, drive.latency_ms, result.latencyMs, result.latency_ms),
         voltage: numericValue(drive.voltage, mission.voltage),
         operatingMinutes: numericValue(mission.remainingOperatingMinutes, mission.remaining_minutes),
         missionState: textValue(mission.state),
-        inspectionMode: textValue(mission.controlMode, mission.control_mode, drive.controlMode, drive.control_mode),
         section: textValue(mission.area, session?.area, session?.region, session?.district_id === undefined ? undefined : `검사 구역 ${session.district_id}`),
         detectionConfidence: toPercent(numericValue(result.confidence, yolo.confidence)),
         inspectionProgress: toPercent(numericValue(mission.progress, mission.progressPercent, mission.progress_percent)),
-      });
+      };
+      setAgentLive((current) => Object.fromEntries([
+        ...Object.entries(current),
+        ...Object.entries(nextAgentLive).filter(([, value]) => value !== undefined && value !== null),
+      ]) as LiveData);
       if (logsResult.status === 'fulfilled') {
         setAgentEvents(asArray(logsResult.value).map((event, index) => {
           const timestamp = textValue(event.timestamp, event.created_at);
@@ -1345,11 +1348,10 @@ export default function App() {
             level: textValue(event.level, event.severity) ?? 'info',
           };
         }).reverse());
-      } else {
-        setAgentEvents([]);
       }
       agentFailuresRef.current = 0;
     } catch (error) {
+      setAgentConnected(false);
       // 연결이 끊기면 필드가 비는 것으로 표현되지만, 실패를 세어 폴링 간격을
       // 늘립니다. 2초 고정이면 Agent 가 없을 때 콘솔이 거부 로그로 가득 차고
       // 진짜 에러가 묻힙니다.
@@ -1638,12 +1640,12 @@ export default function App() {
 
   useEffect(() => { if (!notice) return; const timer = window.setTimeout(() => setNotice(null), 2800); return () => window.clearTimeout(timer); }, [notice]);
   const pageContent = useMemo(() => {
-    if (page === 'monitoring') return <MonitoringPage defects={defects} live={live} events={events} session={session} inspection={configuredInspection} robotState={robotState} setPage={setPage} onForceStop={() => { void handleInspectionControl('paused').then((stopped) => { if (stopped) setPage('dashboard'); }); }} />;
+    if (page === 'monitoring') return <MonitoringPage defects={defects} live={live} agentConnected={agentConnected} events={events} session={session} inspection={configuredInspection} robotState={robotState} setPage={setPage} onForceStop={() => { void handleInspectionControl('paused').then((stopped) => { if (stopped) setPage('dashboard'); }); }} />;
     if (page === 'report') return <ReportPage session={session} report={report} reports={reports} />;
     if (page === 'threeD') return <ThreeDPage session={session} report={report} reports={reports} />;
     if (page === 'priority') return <PriorityMap active onStartInspection={openInspectionSetup} />;
-    return <DashboardPage defects={defects} robotState={robotState} onRobotAction={handleInspectionControl} setPage={setPage} live={live} aiSummary={aiSummary} session={session} inspection={configuredInspection} onEndInspection={() => { void handleEndInspection(); }} ending={endingInspection} />;
-  }, [page, defects, robotState, live, events, session, report, reports, aiSummary, configuredInspection, handleInspectionControl, openInspectionSetup, handleEndInspection, endingInspection]);
+    return <DashboardPage defects={defects} robotState={robotState} onRobotAction={handleInspectionControl} setPage={setPage} live={live} agentConnected={agentConnected} aiSummary={aiSummary} session={session} inspection={configuredInspection} onEndInspection={() => { void handleEndInspection(); }} ending={endingInspection} />;
+  }, [page, defects, robotState, live, agentConnected, events, session, report, reports, aiSummary, configuredInspection, handleInspectionControl, openInspectionSetup, handleEndInspection, endingInspection]);
   const selectedRobot = availableRobots.find((item) => String(item.id) === configuredInspection?.robotId) ?? robot;
   const selectedOperator = availableOperators.find((item) => String(item.id) === configuredInspection?.operatorId) ?? operator;
   return <div className="app-shell"><Sidebar page={page} setPage={setPage} open={sidebarOpen} setOpen={setSidebarOpen} live={live} robotName={selectedRobot?.name} /><div className="app-main"><Header page={page} onMenu={() => setSidebarOpen(true)} operator={selectedOperator} /><main className={`page-content ${page === 'priority' ? 'priority-page-content' : ''}`}>{pageContent}</main></div>{inspectionSetupOpen && <InspectionSetupModal values={inspectionSetup} robots={availableRobots} operators={availableOperators} onChange={updateInspectionSetup} onClose={() => setInspectionSetupOpen(false)} onSubmit={submitInspectionSetup} />}{inspectionResultOpen && <div className="inspection-setup-backdrop"><section className="inspection-result-modal" role="dialog" aria-modal="true" aria-labelledby="inspection-result-title"><span className="inspection-result-icon"><CircleCheck size={34} /></span><h2 id="inspection-result-title">점검이 종료되었습니다</h2><p className="inspection-result-summary">{configuredInspection?.section ?? configuredInspection?.sectionName ?? '점검 구간 미지정'} · 결함 {defects.length}건</p><div className="inspection-result-actions"><button type="button" className="inspection-cancel" disabled={creatingReport} onClick={() => { void handleNewInspection(); }}>새로운 점검</button><button type="button" className="inspection-submit" disabled={creatingReport} onClick={() => { void handleCreateReportAndReset(); }}>{creatingReport ? '보고서 생성 중…' : '보고서 생성'}</button></div></section></div>}{emergencyAlertOpen && <div className="emergency-alert-backdrop"><section className="emergency-alert-modal" role="alertdialog" aria-modal="true" aria-labelledby="emergency-alert-title" aria-describedby="emergency-alert-message"><span className="emergency-alert-icon"><CircleStop size={34} /></span><h2 id="emergency-alert-title">서버 오류 발생</h2><p id="emergency-alert-message">로봇 자세 이상이 감지되어 긴급 정지를 시행했습니다.</p><button type="button" onClick={() => setEmergencyAlertOpen(false)}>확인</button></section></div>}{backendDown && <div className="toast danger"><ShieldCheck size={18} />백엔드에 연결하지 못했습니다 — cloud_api 와 MongoDB 를 확인하세요</div>}{notice && <div className={`toast notice-toast ${robotState === 'emergency' ? 'danger' : ''}`}>{notice}</div>}</div>;
