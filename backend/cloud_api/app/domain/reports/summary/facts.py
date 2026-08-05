@@ -124,14 +124,23 @@ def compute_grades(
     )
 
 
-def allowed_distances(facts: SessionFacts) -> set[str]:
+def allowed_distances(facts: SessionFacts, grades: StateGrades | None = None) -> set[str]:
     """서술이 인용해도 되는 거리 값.
 
-    환각 위치를 걸러내는 데 쓴다. 모델은 실제 결함 위치만 언급할 수 있다.
+    환각 위치를 걸러내는 데 쓴다. **모델에게 준 값은 환각이 아니다** — 결함 위치와,
+    입력에 들어가는 단위구간 길이(`segmentLengthM`)가 여기 포함된다. 구간 길이를
+    빼두면 모델이 "구간당 4.0m"라고 정직하게 인용해도 위치 환각으로 걷어차이고
+    요약이 규칙 기반으로 강등된다(실측에서 3회 연속 발생).
     """
     allowed: set[str] = set()
+
+    def add(value: float) -> None:
+        allowed.add(f"{value:g}")
+        allowed.add(f"{value:.1f}")
+        allowed.add(str(int(value)))
+
     for defect in facts.defects:
-        allowed.add(f"{defect.position_m:g}")
-        allowed.add(f"{defect.position_m:.1f}")
-        allowed.add(str(int(defect.position_m)))
+        add(defect.position_m)
+    if grades is not None:
+        add(grades.segment_length_m)
     return allowed

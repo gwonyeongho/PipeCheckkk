@@ -24,7 +24,11 @@ _STYLE_RULE = (
 NARRATIVE_SYSTEM_PROMPT = (
     "너는 하수관로 점검 보고서의 종합 평가 문단 작성기다. "
     "입력 JSON에 있는 사실만 사용해 한국어로 작성한다. "
-    "assessment는 관로 상태를 서술하는 3~5문장으로 쓰고, "
+    # 한 덩어리 문단으로 받으면 등급·점수·권고가 한 줄에 뭉쳐 읽기 어렵다.
+    # 조사보고서는 항목을 줄로 나눠 적으므로 줄바꿈까지 모델이 넣게 한다.
+    # 마크다운 금지 규칙이 있으므로 글머리 기호(-, •)는 쓰지 않고 줄바꿈만 쓴다.
+    "assessment는 관로 상태를 서술하는 3~5개 항목으로 쓰고, 항목마다 줄바꿈(\\n)으로 "
+    "나눈다. 한 항목은 한 문장이며 글머리 기호나 번호를 붙이지 않는다. "
     "recommendations는 조치 권고를 1~4개 항목으로 각각 한 문장씩 쓴다. "
     + _STYLE_RULE
     + "입력에 없는 거리, 수치, 결함 종류, 관 규격, 맨홀 정보를 만들지 않는다. "
@@ -86,7 +90,9 @@ _MARKDOWN_MARKERS = ("**", "##", "- ", "* ")
 # "25.8m"는 잡고 "40%"는 넘긴다 — 퍼센트 뒤 m가 붙는 경우가 없으므로 안전.
 _DISTANCE_PATTERN = re.compile(r"(\d+(?:\.\d+)?)\s*m\b")
 # 평서형 종결("~다." / 문장 끝 "~다") 탐지 — 개조식 위반 신호.
-_DECLARATIVE_PATTERN = re.compile(r"다\s*[.!?]|다\s*$")
+# MULTILINE 이라야 줄마다 끝을 본다. 종합 평가가 여러 줄로 오므로, 없으면 문자열
+# 맨 끝 줄만 검사하고 중간 줄의 평서형 종결("~이다\n")을 놓친다.
+_DECLARATIVE_PATTERN = re.compile(r"다\s*[.!?]|다\s*$", re.MULTILINE)
 # 판독 소견은 면적 비율을 수치로 남겨야 한다.
 # 수치 대신 쓰이는 모호어. '약간'/'조금'은 결함이 안 보인다고 쓸 때 정직한 표현이라
 # 뺐다 — 모델이 반대 의견을 낼 수 있어야 하는데 그 문장을 거부하면 안 된다.
@@ -195,7 +201,9 @@ def build_photo_payload(defect: DefectFact) -> dict[str, Any]:
     }
 
 
-def parse_narrative_text(text: str, *, facts: SessionFacts) -> ReportNarrative:
+def parse_narrative_text(
+    text: str, *, facts: SessionFacts, grades: StateGrades | None = None
+) -> ReportNarrative:
     """세션 단위 서술 JSON을 꺼내 검증한다.
 
     쓸 수 없는 출력은 전부 `ValueError`로 막아, 호출부가 잘못되거나 환각이 섞인
@@ -205,7 +213,13 @@ def parse_narrative_text(text: str, *, facts: SessionFacts) -> ReportNarrative:
     if payload is None:
         raise ValueError("응답에서 JSON 서술을 찾지 못함")
 
-    assessment = str(payload.get("assessment", "")).strip()
+    # 종합 평가는 여러 줄로 온다. 모델이 `\r\n`이나 빈 줄을 섞어 보내므로 줄 단위로
+    # 다듬어 저장한다 — 양식이 이 줄바꿈을 그대로 항목 구분으로 쓴다.
+    assessment = "\n".join(
+        line.strip()
+        for line in str(payload.get("assessment", "")).replace("\r\n", "\n").split("\n")
+        if line.strip()
+    )
     if len(assessment) < MIN_ASSESSMENT_CHARS:
         raise ValueError("종합 평가가 비었거나 너무 짧음")
     if len(assessment) > MAX_ASSESSMENT_CHARS:
@@ -220,8 +234,10 @@ def parse_narrative_text(text: str, *, facts: SessionFacts) -> ReportNarrative:
     if any(len(item) > MAX_RECOMMENDATION_CHARS for item in recommendations):
         raise ValueError("조치 권고 항목이 길이 제한을 넘음")
 
-    combined = " ".join([assessment, *recommendations])
-    _reject_shared_style_violations(combined, allowed_distances(facts))
+    # 줄바꿈으로 이어야 문체 검사가 줄마다 끝을 본다. 공백으로 이으면 여러 항목이
+    # 한 줄이 되어 중간 항목의 평서형 종결을 놓친다.
+    combined = "\n".join([assessment, *recommendations])
+    _reject_shared_style_violations(combined, allowed_distances(facts, grades))
 
     return ReportNarrative(assessment=assessment, recommendations=recommendations)
 

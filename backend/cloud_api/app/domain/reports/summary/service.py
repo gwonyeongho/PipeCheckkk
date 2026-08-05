@@ -233,7 +233,7 @@ class ReportSummaryService:
                 # 추론 토큰과 나눠 쓰기 때문에 빠듯하면 본문이 잘려 온다.
                 max_tokens=2000,
             )
-            narrative = parse_narrative_text(response, facts=facts)
+            narrative = parse_narrative_text(response, facts=facts, grades=grades)
         except Exception as error:
             logger.warning(
                 "report %s: 규칙 기반 요약으로 강등 (%s)",

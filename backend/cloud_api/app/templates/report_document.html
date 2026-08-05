@@ -109,10 +109,14 @@
 
   .spacer { height: 2.5mm; }
 
+  /* 종합 평가는 줄바꿈으로 나뉜 항목 묶음이다. 항목마다 한 줄을 차지하되 길면
+     자연스럽게 넘어가야 하므로 `pre-line` 이 아니라 항목별 <p> 로 쌓는다.
+     양끝 맞춤은 하지 않는다 — 짧은 항목에서 글자 사이가 벌어져 보기 나쁘다. */
   p.assessment {
-    margin: 0 0 3mm;
-    text-align: justify;
+    margin: 0 0 1.2mm;
+    text-indent: 0;
   }
+  p.assessment:last-of-type { margin-bottom: 3mm; }
 
   ol.recs { margin: 0; padding-left: 6mm; }
   ol.recs li { margin-bottom: 1mm; }
@@ -433,8 +437,11 @@
       <div class="stat"><span class="k">사진 판독</span><span class="v">{{ vision_count }}건</span></div>
     </div>
 
+    {#- 줄바꿈을 항목 구분으로 쓴다. 옛 보고서는 한 덩어리 문단이라 한 줄로 나온다. #}
     {%- if report.assessment %}
-    <p class="assessment">{{ report.assessment }}</p>
+    {%- for line in report.assessment.split('\n') if line.strip() %}
+    <p class="assessment">{{ line }}</p>
+    {%- endfor %}
     {%- else %}
     <p class="note">종합 평가가 아직 생성되지 않았습니다. <code>llm_report</code> 요약을 실행한 뒤 다시 출력하십시오.</p>
     {%- endif %}

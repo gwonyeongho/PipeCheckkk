@@ -42,10 +42,12 @@ def _grade_phrase(score: float, grade: int) -> str:
 def render_fallback_narrative(facts: SessionFacts, grades: StateGrades) -> ReportNarrative:
     if facts.defect_total == 0:
         return ReportNarrative(
-            assessment=(
-                f"{facts.region}의 이번 탐사에서 결함 미확인. "
-                f"단위구간 {grades.segment_count}개소 전부 결함점수 0점으로, "
-                "구조적·운영적 조사구간 상태점수 모두 1점(1등급, 매우 좋음)으로 산정됨."
+            assessment="\n".join(
+                [
+                    f"{facts.region}의 이번 탐사에서 결함 미확인.",
+                    f"단위구간 {grades.segment_count}개소 전부 결함점수 0점으로, "
+                    "구조적·운영적 조사구간 상태점수 모두 1점(1등급, 매우 좋음)으로 산정됨.",
+                ]
             ),
             recommendations=["정기 점검 주기에 따른 재점검 필요."],
         )
@@ -95,7 +97,9 @@ def render_fallback_narrative(facts: SessionFacts, grades: StateGrades) -> Repor
     if not recommendations:
         recommendations.append("확인된 결함은 경미하며 정기 점검 주기 내 관찰 유지.")
 
-    return ReportNarrative(assessment=" ".join(sentences), recommendations=recommendations)
+    # 줄바꿈으로 잇는다 — 양식이 줄마다 한 항목으로 쌓으므로 LLM 요약과 같은 모양이
+    # 되어야 한다. 공백으로 이으면 규칙 기반일 때만 한 덩어리로 나온다.
+    return ReportNarrative(assessment="\n".join(sentences), recommendations=recommendations)
 
 
 def render_detection_description(defect: DefectFact) -> str:
