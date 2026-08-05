@@ -6,7 +6,30 @@
 <title>하수관로 현황 조사 보고서 {{ report.report_no }}</title>
 <style>
   /* 인쇄 우선. 브라우저 인쇄(Ctrl+P)로 A4 그대로 나온다. */
-  @page { size: A4 portrait; margin: 20mm; }
+  /* 쪽수는 **PDF 페이지 카운터**에서 받는다. 본문에 파이썬이 계산한 숫자를 박아
+     넣으면 실제 페이지 나눔과 어긋난다 — 결함 소견이 길어져 한 면이 넘칠 때
+     푸터만 다음 장으로 밀려 「- 2 -」만 있는 빈 페이지가 생겼고, 머리글은 (2/2)인데
+     실제로는 3장이었다. 페이지 여백 상자에 두면 어떻게 나뉘든 번호가 맞는다. */
+  @page {
+    size: A4 portrait;
+    margin: 20mm;
+
+    @top-right {
+      color: #1a1a1c;
+      content: "(" counter(page) "/" counter(pages) ")";
+      font-family: "Noto Sans KR", "Malgun Gothic", sans-serif;
+      font-size: 9pt;
+      margin-bottom: 4mm;
+    }
+
+    @bottom-center {
+      color: #55585f;
+      content: "- " counter(page) " -";
+      font-family: "Noto Sans KR", "Malgun Gothic", sans-serif;
+      font-size: 9pt;
+      margin-top: 6mm;
+    }
+  }
 
   :root {
     --ink: #1a1a1c;
@@ -287,6 +310,11 @@
     }
 
     .page:last-child { page-break-after: auto; }
+
+    /* 화면 미리보기용 쪽수 표시는 인쇄에서 숨긴다. 인쇄에서는 위 @page 여백 상자가
+       실제 페이지 번호를 찍는다. 둘을 같이 두면 번호가 두 번 나온다. */
+    .doc-no,
+    .page-foot { display: none; }
   }
 </style>
 </head>

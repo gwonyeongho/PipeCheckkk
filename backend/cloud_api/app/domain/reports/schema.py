@@ -25,8 +25,12 @@ DEFAULT_PIPE_FIELDS: dict[str, object] = {
     "undriven_distance_m": 0.0,
 }
 
-# 양식 1면에 들어가는 결함 사진 수. 사진 67.3×50.5mm 기준 A4 세로에 4행이 맞다.
-DEFECTS_PER_PAGE = 4
+# 양식 1면에 들어가는 결함 사진 수.
+#
+# 사진 상자(67.3×50.5mm)만 보면 4행이 들어가지만, 행 높이를 정하는 것은 사진이 아니라
+# **판독 소견 문장**이다. 소견이 6~8줄이면 한 행이 60~70mm가 되어 4행은 한 면을 넘긴다.
+# 실측에서 3행이 A4 한 면을 거의 꽉 채웠으므로 3으로 둔다.
+DEFECTS_PER_PAGE = 3
 
 
 class DefectObservation(BaseModel):
