@@ -120,9 +120,10 @@ def compute_grades(
         operational_grade=max(1, min(5, round(operational))),
         segment_count=len(segments),
         segment_length_m=segments[0].end_m - segments[0].start_m if segments else 2.5,
-        score_basis=(
-            f"표 5.6 {'연성관' if is_flexible_pipe(pipe_type) else '강성관'} · 표 5.8"
-        ),
+        # 보고서 각주에 그대로 실린다. 표 번호(표 5.6 등)는 넣지 않는다 — 지침을 읽지
+        # 않은 사람에게는 아무 정보가 아니고, 배점이 관종에 따라 갈린다는 사실만이
+        # 보고서를 읽는 데 필요하다. 표 번호는 `grading.py` 주석에 있다.
+        score_basis="연성관" if is_flexible_pipe(pipe_type) else "강성관",
         # 자동 탐지에서는 관경·관둘레를 재지 못해 결함 등급이 언제나 근사다.
         uses_estimated_scores=True,
     )

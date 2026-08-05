@@ -63,7 +63,7 @@ class ReportSummaryUpdateRequest(BaseModel):
     operational_grade_class: int | None = Field(default=None, ge=1, le=5)
     segment_count: int | None = Field(default=None, ge=1)
     segment_length_m: float | None = Field(default=None, gt=0.0)
-    # 쓴 배점표. 예: "표 5.6 연성관 · 표 5.8"
+    # 배점을 가른 관종 구분. "연성관" 또는 "강성관".
     grade_score_basis: str | None = Field(default=None, max_length=64)
     # 결함 등급(대/중/소)을 관경·관둘레 대신 면적 비율로 정했는지. 각주에 밝힌다.
     grade_scores_estimated: bool | None = None
