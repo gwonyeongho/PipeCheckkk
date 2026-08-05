@@ -148,4 +148,7 @@ def render_fallback_observation(
         photo_description=None,
         source="metadata",
         failure_code=failure_code,
+        # 길면 잘라 담는다. 게이트웨이가 응답 본문을 그대로 실어 보내면 수백 바이트가
+        # 되는데, 원인을 가리는 앞부분만 있으면 충분하다.
+        failure_detail=failure_detail[:300] if failure_detail else None,
     )

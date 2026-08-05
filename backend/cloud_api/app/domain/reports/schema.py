@@ -46,6 +46,8 @@ class DefectObservation(BaseModel):
     photo_description: str | None = None
     source: Literal["vision", "metadata"] = "metadata"
     failure_code: str | None = None
+    # 실패 원인 원문. 서버 로그를 못 보는 사람도 API 로 원인을 볼 수 있게 남긴다.
+    failure_detail: str | None = Field(default=None, max_length=300)
 
 
 class ReportSummaryUpdateRequest(BaseModel):
