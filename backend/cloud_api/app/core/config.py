@@ -30,12 +30,6 @@ class Settings(BaseSettings):
     llm_vision_model: str = ""
     llm_timeout_s: float = 60.0
     llm_describe_images: bool = True
-    # 켜면 보고서를 열 때마다 요약을 다시 만든다. 결함 데이터가 계속 바뀌는 동안
-    # 저장된 옛 요약이 그대로 나오는 걸 막으려는 것이다.
-    #
-    # 대가가 크다 — 다운로드마다 LLM 호출이 나가고 10~30초씩 걸린다. 시연 전에는
-    # 끄고, 한 번 열어 요약을 저장해 두면 그다음부터는 즉시 나온다.
-    llm_always_refresh: bool = False
     # 사진 판독은 결함 1건당 호출 1회라 지연이 결함 수에 비례한다. 상한을 둔다.
     llm_max_vision_defects: int = 8
     # 사진 1장을 이 크기 이하로 줄여 보낸다. SSAFY GMS는 요청 본문이 약 100KB를
