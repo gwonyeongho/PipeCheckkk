@@ -204,7 +204,6 @@ test('completed mission opens a truthful completion modal without fake metrics',
   const state = missionUiState({
     state: 'COMPLETED',
     distanceM: null,
-    batteryPercent: null,
     reportAvailable: false,
     message: '실시간 탐사 임무가 안전하게 종료됐습니다.',
   })
@@ -212,7 +211,6 @@ test('completed mission opens a truthful completion modal without fake metrics',
   assert.equal(state.status, '완료')
   assert.equal(state.showResult, true)
   assert.equal(state.distanceLabel, '미연동')
-  assert.equal(state.batteryLabel, '미연동')
   assert.equal(state.resultTone, 'success')
 })
 
@@ -220,7 +218,6 @@ test('blocked mission opens a failure modal and never reports safe completion', 
   const state = missionUiState({
     state: 'FAILED_BLOCKED',
     distanceM: null,
-    batteryPercent: null,
     reportAvailable: false,
     message: '장애물 우회에 실패하여 자율 임무를 종료했습니다.',
   })
@@ -235,7 +232,6 @@ test('system error termination opens the result modal and allows recovery', () =
   const state = missionUiState({
     state: 'ERROR',
     distanceM: null,
-    batteryPercent: null,
     reportAvailable: false,
     message: 'Edge 안전 점검 실패로 임무를 종료했습니다.',
   })
@@ -250,7 +246,6 @@ test('emergency stop opens the result modal', () => {
   const state = missionUiState({
     state: 'EMERGENCY_STOP',
     distanceM: null,
-    batteryPercent: null,
     message: '긴급 정지로 임무를 종료했습니다.',
   })
 

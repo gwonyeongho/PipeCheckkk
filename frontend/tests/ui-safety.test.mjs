@@ -35,7 +35,6 @@ test('realtime dashboard is driven by the integrated agent canonical state', asy
   assert.match(monitor, /missionUiState/)
   assert.match(monitor, /결함 탐지 제외/)
   assert.match(monitor, /resultUi\.distanceLabel/)
-  assert.match(monitor, /resultUi\.batteryLabel/)
   assert.match(monitor, /agentMission\.agentReason/)
   assert.match(monitor, /setInspectionSection\(mission\.area\)/)
   assert.match(monitor, /readAgentLogs/)

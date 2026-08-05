@@ -116,7 +116,7 @@ Jenkins의 `Frontend Verify` 단계가 같은 명령을 돌립니다.
 * 대시보드가 런타임에 Google Fonts를 요구하지 않아야 한다는 테스트 —
   `public/fonts/AritaDotumKR-*.ttf`를 self-host하려던 작업이 `@font-face` 선언 없이
   중단돼 있어 실패합니다. 지금 그 폰트 파일은 저장소 어디서도 참조되지 않고,
-  실제로 쓰이는 폰트는 `index.html`이 Google Fonts에서 받는 Noto Sans KR입니다.
+  실제로 쓰이는 폰트는 프로젝트에 포함된 Noto Sans KR입니다.
 
 파이프라인이 이 단계에서 멈추면 Deploy까지 가지 않습니다. Jenkins로 배포하려면
 두 테스트를 먼저 정리해야 합니다.

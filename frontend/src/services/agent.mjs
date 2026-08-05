@@ -250,10 +250,6 @@ export function missionUiState(mission = {}) {
   const distanceLabel = Number.isFinite(mission.distanceM)
     ? `${mission.distanceM.toFixed(2)} m`
     : '미연동'
-  const batteryLabel = Number.isFinite(mission.batteryPercent)
-    ? `${mission.batteryPercent}%`
-    : '미연동'
-
   if (mission.state === 'COMPLETED') {
     return {
       status: '완료',
@@ -262,7 +258,6 @@ export function missionUiState(mission = {}) {
       resultTitle: '실시간 점검 완료 보고',
       resultMessage: mission.message || '실시간 탐사 임무가 안전하게 종료됐습니다.',
       distanceLabel,
-      batteryLabel,
     }
   }
   if (mission.state === 'FAILED_BLOCKED') {
@@ -273,7 +268,6 @@ export function missionUiState(mission = {}) {
       resultTitle: '주행 불가 · 임무 종료',
       resultMessage: mission.message || '진행 경로가 막혀 자율 임무를 종료했습니다.',
       distanceLabel,
-      batteryLabel,
     }
   }
 
@@ -285,7 +279,6 @@ export function missionUiState(mission = {}) {
       resultTitle: '긴급 정지 · 임무 종료',
       resultMessage: mission.message || '긴급 정지로 탐사 임무를 종료했습니다.',
       distanceLabel,
-      batteryLabel,
     }
   }
   if (mission.state === 'ERROR') {
@@ -296,7 +289,6 @@ export function missionUiState(mission = {}) {
       resultTitle: '시스템 오류 · 임무 종료',
       resultMessage: mission.message || '시스템 오류로 탐사 임무를 종료했습니다.',
       distanceLabel,
-      batteryLabel,
     }
   }
 
@@ -313,6 +305,5 @@ export function missionUiState(mission = {}) {
     resultTitle: '',
     resultMessage: mission.message || '',
     distanceLabel,
-    batteryLabel,
   }
 }
