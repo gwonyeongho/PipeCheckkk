@@ -4,7 +4,7 @@ import PriorityMap from './components/PriorityMap';
 import { sectionOptionsFor } from './data/inspectionSections';
 import {
   Activity, ArrowLeft, ArrowRight, Bot,
-  Box, CalendarDays, CircleStop, Clock3, FileBarChart, Home, LayoutDashboard, MapPin,
+  Box, CalendarDays, CircleCheck, CircleStop, Clock3, FileBarChart, Home, LayoutDashboard, MapPin,
   Menu, RotateCcw, ShieldCheck,
   SlidersHorizontal, Wifi, X,
 } from 'lucide-react';
@@ -651,7 +651,7 @@ function InspectionSetupModal({
   );
 }
 
-function ControlPanel({ state, onAction }: { state: RobotState; onAction: (state: RobotState) => void }) {
+function ControlPanel({ state, onAction, onEndInspection, ending }: { state: RobotState; onAction: (state: RobotState) => void; onEndInspection: () => void; ending: boolean }) {
   const running = state === 'running';
   const paused = state === 'paused';
   const inspectionActive = running || paused;
@@ -670,6 +670,9 @@ function ControlPanel({ state, onAction }: { state: RobotState; onAction: (state
       <div className="control-grid">
         <button className={`control-btn start ${running ? 'pause' : paused ? 'resume' : ''}`} disabled={!inspectionActive} onClick={handleInspectionToggle}><i className={paused ? 'control-play-shape' : 'control-stop-shape'} /><span>{paused ? '점검 재개' : '점검 중지'}</span></button>
         <button className="control-btn return" disabled={!inspectionActive} onClick={() => onAction('returning')}><RotateCcw size={20} /><span>로봇 복귀</span></button>
+        {/* 점검 종료는 한 줄을 통째로 쓴다 — 중지·복귀와 달리 되돌릴 수 없는 조작이라
+            같은 크기로 나란히 두면 잘못 누르기 쉽다. */}
+        <button className="control-btn finish" disabled={!inspectionActive || ending} onClick={onEndInspection}><CircleStop size={20} /><span>{ending ? '종료 처리 중…' : '점검 종료'}</span></button>
       </div>
       <div className="direction-control" aria-label="로봇 방향 제어">
         <div className="direction-pad">
@@ -719,8 +722,8 @@ function DefectStatistics({ defects }: { defects: Defect[] }) {
   );
 }
 
-function DashboardPage({ defects, robotState, onRobotAction, setPage, live, aiSummary, session, inspection }: { defects: Defect[]; robotState: RobotState; onRobotAction: (state: RobotState) => void; setPage: (page: Page) => void; live: LiveData; aiSummary: AiSummaryData; session: CloudSession | null; inspection: InspectionSetupValues | null }) {
-  return <><TopCards live={live} session={session} inspection={inspection} summary={aiSummary} /><section className="dashboard-grid"><CameraFeed live={live} onOpenMonitoring={() => setPage('monitoring')} /><ControlPanel state={robotState} onAction={onRobotAction} /><DefectStatistics defects={defects} /></section></>;
+function DashboardPage({ defects, robotState, onRobotAction, setPage, live, aiSummary, session, inspection, onEndInspection, ending }: { defects: Defect[]; robotState: RobotState; onRobotAction: (state: RobotState) => void; setPage: (page: Page) => void; live: LiveData; aiSummary: AiSummaryData; session: CloudSession | null; inspection: InspectionSetupValues | null; onEndInspection: () => void; ending: boolean }) {
+  return <><TopCards live={live} session={session} inspection={inspection} summary={aiSummary} /><section className="dashboard-grid"><CameraFeed live={live} onOpenMonitoring={() => setPage('monitoring')} /><ControlPanel state={robotState} onAction={onRobotAction} onEndInspection={onEndInspection} ending={ending} /><DefectStatistics defects={defects} /></section></>;
 }
 
 function RobotLog({ events, active, onForceStop }: { events: RobotEvent[]; active: boolean; onForceStop: () => void }) {
@@ -1092,6 +1095,10 @@ export default function App() {
   const [emergencyAlertOpen, setEmergencyAlertOpen] = useState(false);
   const [inspectionSetup, setInspectionSetup] = useState<InspectionSetupValues>(createInspectionSetupValues);
   const [configuredInspection, setConfiguredInspection] = useState<InspectionSetupValues | null>(null);
+  // 점검 종료 후 뜨는 결과 팝업. 여기서만 보고서 생성과 새 점검으로 갈라진다.
+  const [inspectionResultOpen, setInspectionResultOpen] = useState(false);
+  const [endingInspection, setEndingInspection] = useState(false);
+  const [creatingReport, setCreatingReport] = useState(false);
   const [serverLive, setServerLive] = useState<LiveData>({});
   const [agentLive, setAgentLive] = useState<LiveData>({});
   const [serverEvents, setServerEvents] = useState<RobotEvent[]>([]);
@@ -1392,6 +1399,78 @@ export default function App() {
     }
   }, [loadAgentData]);
 
+  // Agent 미션 명령 하나를 보낸다. 실패하면 던져서 호출부가 화면 이동을 멈추게 한다 —
+  // 초기화가 안 된 채 우선순위 화면으로 넘어가면 다음 점검이 옛 미션 위에서 시작된다.
+  const postMission = useCallback(async (action: string) => {
+    const response = await fetch(`${AGENT_API_URL}/api/mission/${action}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    if (!response.ok) {
+      const detail = await response.json().catch(() => null);
+      throw new Error(detail?.detail || `Agent ${action} 요청에 실패했습니다.`);
+    }
+    return response.json().catch(() => ({}));
+  }, []);
+
+  const handleEndInspection = useCallback(async () => {
+    setEndingInspection(true);
+    try {
+      await postMission('complete');
+      void loadAgentData();
+      setInspectionResultOpen(true);
+    } catch (error) {
+      setNotice(`점검 종료 실패: ${error instanceof Error ? error.message : '응답 없음'}`);
+    } finally {
+      setEndingInspection(false);
+    }
+  }, [loadAgentData, postMission]);
+
+  // 미션 초기화. 성공하면 이번 점검 상태를 비워 다음 점검이 깨끗하게 시작되게 한다.
+  const handleResetMission = useCallback(async () => {
+    await postMission('reset');
+    setConfiguredInspection(null);
+    setInspectionResultOpen(false);
+    void loadAgentData();
+  }, [loadAgentData, postMission]);
+
+  const handleNewInspection = useCallback(async () => {
+    try {
+      await handleResetMission();
+      setPage('priority');
+    } catch (error) {
+      setNotice(`새 점검 준비 실패: ${error instanceof Error ? error.message : '응답 없음'}`);
+    }
+  }, [handleResetMission]);
+
+  const handleCreateReportAndReset = useCallback(async () => {
+    if (session?.id === undefined) {
+      setNotice('보고서를 만들 점검 세션이 없습니다.');
+      return;
+    }
+    setCreatingReport(true);
+    try {
+      const response = await fetch(`${API_BASE_URL}/sessions/${String(session.id)}/reports`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+      });
+      if (!response.ok) {
+        const detail = await response.json().catch(() => null);
+        throw new Error(detail?.detail || '보고서 생성에 실패했습니다.');
+      }
+      // 보고서를 만든 뒤에 초기화한다. 순서를 바꾸면 세션이 정리된 뒤라 보고서에
+      // 담을 점검 정보를 찾지 못한다.
+      await handleResetMission();
+      setPage('report');
+    } catch (error) {
+      // 실패하면 화면을 옮기지 않는다. 팝업이 그대로 남아 다시 시도할 수 있다.
+      setNotice(`보고서 생성 실패: ${error instanceof Error ? error.message : '응답 없음'}`);
+    } finally {
+      setCreatingReport(false);
+    }
+  }, [handleResetMission, session?.id]);
+
   const openInspectionSetup = useCallback((sectionName: string | null) => {
     if (!sectionName) {
       setNotice('검사를 시작할 동을 선택해 주세요.');
@@ -1453,9 +1532,9 @@ export default function App() {
     if (page === 'report') return <ReportPage session={session} report={report} reports={reports} />;
     if (page === 'threeD') return <ThreeDPage session={session} report={report} reports={reports} />;
     if (page === 'priority') return <PriorityMap active onStartInspection={openInspectionSetup} />;
-    return <DashboardPage defects={defects} robotState={robotState} onRobotAction={handleInspectionControl} setPage={setPage} live={live} aiSummary={aiSummary} session={session} inspection={configuredInspection} />;
-  }, [page, defects, robotState, live, events, session, report, reports, aiSummary, configuredInspection, handleInspectionControl, openInspectionSetup]);
+    return <DashboardPage defects={defects} robotState={robotState} onRobotAction={handleInspectionControl} setPage={setPage} live={live} aiSummary={aiSummary} session={session} inspection={configuredInspection} onEndInspection={() => { void handleEndInspection(); }} ending={endingInspection} />;
+  }, [page, defects, robotState, live, events, session, report, reports, aiSummary, configuredInspection, handleInspectionControl, openInspectionSetup, handleEndInspection, endingInspection]);
   const selectedRobot = availableRobots.find((item) => String(item.id) === configuredInspection?.robotId) ?? robot;
   const selectedOperator = availableOperators.find((item) => String(item.id) === configuredInspection?.operatorId) ?? operator;
-  return <div className="app-shell"><Sidebar page={page} setPage={setPage} open={sidebarOpen} setOpen={setSidebarOpen} live={live} robotName={selectedRobot?.name} /><div className="app-main"><Header page={page} onMenu={() => setSidebarOpen(true)} operator={selectedOperator} /><main className={`page-content ${page === 'priority' ? 'priority-page-content' : ''}`}>{pageContent}</main></div>{inspectionSetupOpen && <InspectionSetupModal values={inspectionSetup} robots={availableRobots} operators={availableOperators} onChange={updateInspectionSetup} onClose={() => setInspectionSetupOpen(false)} onSubmit={submitInspectionSetup} />}{emergencyAlertOpen && <div className="emergency-alert-backdrop"><section className="emergency-alert-modal" role="alertdialog" aria-modal="true" aria-labelledby="emergency-alert-title" aria-describedby="emergency-alert-message"><span className="emergency-alert-icon"><CircleStop size={34} /></span><h2 id="emergency-alert-title">서버 오류 발생</h2><p id="emergency-alert-message">로봇 자세 이상이 감지되어 긴급 정지를 시행했습니다.</p><button type="button" onClick={() => setEmergencyAlertOpen(false)}>확인</button></section></div>}{backendDown && <div className="toast danger"><ShieldCheck size={18} />백엔드에 연결하지 못했습니다 — cloud_api 와 MongoDB 를 확인하세요</div>}{notice && <div className={`toast notice-toast ${robotState === 'emergency' ? 'danger' : ''}`}>{notice}</div>}</div>;
+  return <div className="app-shell"><Sidebar page={page} setPage={setPage} open={sidebarOpen} setOpen={setSidebarOpen} live={live} robotName={selectedRobot?.name} /><div className="app-main"><Header page={page} onMenu={() => setSidebarOpen(true)} operator={selectedOperator} /><main className={`page-content ${page === 'priority' ? 'priority-page-content' : ''}`}>{pageContent}</main></div>{inspectionSetupOpen && <InspectionSetupModal values={inspectionSetup} robots={availableRobots} operators={availableOperators} onChange={updateInspectionSetup} onClose={() => setInspectionSetupOpen(false)} onSubmit={submitInspectionSetup} />}{inspectionResultOpen && <div className="inspection-setup-backdrop"><section className="inspection-result-modal" role="dialog" aria-modal="true" aria-labelledby="inspection-result-title"><span className="inspection-result-icon"><CircleCheck size={34} /></span><h2 id="inspection-result-title">점검이 종료되었습니다</h2><p className="inspection-result-summary">{configuredInspection?.section ?? configuredInspection?.sectionName ?? '점검 구간 미지정'} · 결함 {defects.length}건</p><div className="inspection-result-actions"><button type="button" className="inspection-cancel" disabled={creatingReport} onClick={() => { void handleNewInspection(); }}>새로운 점검</button><button type="button" className="inspection-submit" disabled={creatingReport} onClick={() => { void handleCreateReportAndReset(); }}>{creatingReport ? '생성 중…' : '보고서 생성'}</button></div></section></div>}{emergencyAlertOpen && <div className="emergency-alert-backdrop"><section className="emergency-alert-modal" role="alertdialog" aria-modal="true" aria-labelledby="emergency-alert-title" aria-describedby="emergency-alert-message"><span className="emergency-alert-icon"><CircleStop size={34} /></span><h2 id="emergency-alert-title">서버 오류 발생</h2><p id="emergency-alert-message">로봇 자세 이상이 감지되어 긴급 정지를 시행했습니다.</p><button type="button" onClick={() => setEmergencyAlertOpen(false)}>확인</button></section></div>}{backendDown && <div className="toast danger"><ShieldCheck size={18} />백엔드에 연결하지 못했습니다 — cloud_api 와 MongoDB 를 확인하세요</div>}{notice && <div className={`toast notice-toast ${robotState === 'emergency' ? 'danger' : ''}`}>{notice}</div>}</div>;
 }
