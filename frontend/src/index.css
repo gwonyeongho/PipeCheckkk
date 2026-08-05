@@ -295,7 +295,7 @@ button:focus-visible, select:focus-visible { outline: 3px solid rgba(79, 124, 24
 .defect-table th { height: 37px; padding: 0 10px; color: #9ca5b4; background: #fafbfc; font-size: 12px; font-weight: 500; text-align: left; text-transform: none; letter-spacing: 0; }
 .defect-table td { height: 126px; padding: 8px 12px; border-top: 1px solid #eff2f6; color: #778194; font-size: 12px; cursor: pointer; transition: background .18s ease; }
 .defect-table tr:hover td, .defect-table tr.selected td { background: #f4f7ff; }.defect-table tr.selected td:first-child { box-shadow: inset 3px 0 var(--blue); }.defect-table td > strong { color: #354055; font-size: 12px; font-weight: 500; }
-.defect-thumb { display: flex; align-items: center; gap: 12px; }.defect-thumb img { width: 160px; aspect-ratio: var(--media-aspect); height: auto; border-radius: 10px; object-fit: cover; background: #202631; box-shadow: 0 5px 14px rgba(20,29,48,.14); }.defect-thumb span { color: #9aa3b2; font: 700 6px "Noto Sans KR", sans-serif; }
+.defect-thumb { display: flex; align-items: center; gap: 12px; }.defect-thumb img { width: 160px; aspect-ratio: var(--media-aspect); height: auto; border-radius: 10px; object-fit: contain; background: #202631; box-shadow: 0 5px 14px rgba(20,29,48,.14); }.defect-thumb span { color: #9aa3b2; font: 700 6px "Noto Sans KR", sans-serif; }
 .badge { display: inline-flex; align-items: center; padding: 4px 6px; border-radius: 6px; font-size: 6px; font-weight: 800; }
 .badge-critical { color: #d94738; background: #ffefed; }.badge-warning { color: #d98500; background: #fff5e4; }.badge-normal { color: #26a65b; background: #eaf8f0; }
 .confidence-cell strong { color: #445066; font-size: 7px; }.confidence-cell > div { width: 45px; height: 3px; margin-top: 4px; overflow: hidden; border-radius: 4px; background: #eaeef4; }.confidence-cell i { display: block; height: 100%; border-radius: inherit; background: var(--blue); }
@@ -316,7 +316,10 @@ button:focus-visible, select:focus-visible { outline: 3px solid rgba(79, 124, 24
 .report-defect-detail { min-height: 300px; overflow: hidden; display: grid; grid-template-columns: 400px minmax(300px, 0.85fr) minmax(440px, 1.25fr); align-items: stretch; border: 1px solid #dfe4ee; border-radius: 14px; background: #fff; }
 .report-defect-visual { width: 400px; min-width: 0; position: relative; align-self: start; overflow: hidden; background: #111722; }
 .report-defect-visual { aspect-ratio: var(--media-aspect); height: 300px; }
-.report-defect-visual > img { width: 100%; height: 100%; display: block; object-fit: cover; }
+/* 결함 사진은 `contain` 이다. 서버가 만드는 사진은 원본 프레임 비율(정사각 1024×1024)
+   이라 4:3 상자에 `cover` 로 넣으면 위아래가 잘려 결함이나 라벨이 화면 밖으로 나간다.
+   판독 근거 사진에서 안 보이는 부분이 있으면 안 된다. 남는 자리는 배경색으로 둔다. */
+.report-defect-visual > img { width: 100%; height: 100%; display: block; object-fit: contain; }
 .report-defect-image-empty { width: 100%; height: 100%; display: grid; place-items: center; color: #fff; font-size: 14px; }
 .report-defect-visual > span { position: absolute; top: 20px; left: 20px; padding: 8px 13px; border-radius: 8px; font-size: 12px; box-shadow: 0 5px 16px rgba(0,0,0,.18); }
 .report-defect-info { min-width: 0; min-height: 300px; padding: 14px 16px; display: flex; flex-direction: column; }
