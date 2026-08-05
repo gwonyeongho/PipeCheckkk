@@ -52,7 +52,6 @@ def sanitize_snapshot_path(value: object) -> str | None:
 
 def sanitize_defect(document: dict[str, Any]) -> DefectFact:
     """Mongo 결함 문서 1건을 허용 목록·범위로 죈 사실로 줄인다."""
-    raw_ratio = document.get("blockage_ratio")
     raw_id = document.get("id")
     return DefectFact(
         defect_id=int(raw_id) if isinstance(raw_id, int) else None,
@@ -62,11 +61,6 @@ def sanitize_defect(document: dict[str, Any]) -> DefectFact:
         position_m=round(
             bounded_number(document.get("approx_position_m"), minimum=0.0, maximum=10000.0),
             1,
-        ),
-        blockage_ratio=(
-            None
-            if raw_ratio is None
-            else round(bounded_number(raw_ratio, minimum=0.0, maximum=1.0), 3)
         ),
         snapshot_path=sanitize_snapshot_path(document.get("snapshot_path")),
     )

@@ -35,7 +35,6 @@ class DefectCaptureRequest(BaseModel):
     defect_type: DefectType
     severity: Severity
     confidence: float = Field(default=0.0, ge=0.0, le=1.0)
-    blockage_ratio: float | None = Field(default=None, ge=0.0, le=1.0)
     approx_position_m: float | None = None
     snapshot_path: str
     detected_at: datetime | None = None
@@ -71,7 +70,6 @@ class DetectionItem(BaseModel):
     bbox: BoundingBox
     # YOLO는 심각도를 내지 않는다. 없으면 요청의 `default_severity`를 쓴다.
     severity: Severity | None = None
-    blockage_ratio: float | None = Field(default=None, ge=0.0, le=1.0)
 
     @field_validator("defect_type", "severity", mode="before")
     @classmethod
@@ -137,7 +135,6 @@ class DefectResponse(BaseModel):
     defect_type: DefectType
     severity: Severity
     confidence: float
-    blockage_ratio: float | None
     approx_position_m: float | None
     # 결함별 크롭. 보고서 양식과 판독 모델이 쓰는 사진이다.
     snapshot_path: str

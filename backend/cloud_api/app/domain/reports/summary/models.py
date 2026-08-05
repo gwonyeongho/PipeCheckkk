@@ -47,7 +47,6 @@ class DefectFact(BaseModel):
     severity: Severity
     confidence: float = Field(ge=0.0, le=1.0)
     position_m: float = Field(ge=0.0, le=10000.0)
-    blockage_ratio: float | None = Field(default=None, ge=0.0, le=1.0)
     snapshot_path: str | None = None
 
 
