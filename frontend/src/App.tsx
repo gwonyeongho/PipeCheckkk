@@ -478,22 +478,18 @@ function TopCards({ live, session, inspection, agentConnected, summary, onOpenDa
   const details = summary
     ? allDetails.filter(([label]) => label === '점검 구간' || label === '실행 시간')
     : allDetails;
+  const inspectionInfo = <><div className="card-heading"><div><h3>점검 정보</h3></div>{onOpenDashboard && <button type="button" className="outline-button" onClick={onOpenDashboard}>대시보드 <span>→</span></button>}</div><div className="inspection-info-list">{details.map(([label, value]) => <div key={label}><span>{label}</span><strong>{value ?? '--'}</strong></div>)}</div></>;
   return (
     <section className={`top-cards ${summary ? 'dashboard-summary-cards' : ''}`}>
-      <article className="card info-card inspection-info-card">
-        <div className="card-heading"><div><h3>점검 정보</h3></div>{onOpenDashboard && <button type="button" className="outline-button" onClick={onOpenDashboard}>대시보드 <span>→</span></button>}</div>
-        <div className="inspection-info-list">
-          {details.map(([label, value]) => <div key={label}><span>{label}</span><strong>{value ?? '--'}</strong></div>)}
-        </div>
-      </article>
+      <article className="card info-card inspection-info-card">{inspectionInfo}</article>
       {summary ? <DetectionSummary summary={summary} inspectionActive={inspectionActive} /> : (
-        <div className="robot-card-layout">
-          <article className="card info-card robot-card">
+        <article className="card combined-status-card">
+          <section className="combined-status-section robot-card">
             <div className="card-heading"><div><h3>로봇 정보</h3></div></div>
             <div className="robot-info-grid"><div><span>서버 연결</span><strong className={agentConnected ? 'green-text' : ''}>{agentConnected ? '연결됨' : '연결 안 됨'}</strong></div><div><span>기울기</span><strong className="tilt-axis-values"><small>X:</small> {formatNumber(live.roll)} <small>Y:</small> {formatNumber(live.pitch)} <small>Z:</small> {formatNumber(live.yaw)}</strong></div><div><span>속도</span><strong>{formatNumber(live.speed, 2)} <small>m/s</small></strong></div></div>
-          </article>
-          {onForceStop && <article className="card info-card emergency-stop-card"><div className="card-heading"><div><h3>긴급 정지</h3></div></div><div className="emergency-stop-body"><button type="button" className="robot-force-stop" disabled={!inspectionActive} onClick={onForceStop}>STOP</button></div></article>}
-        </div>
+          </section>
+          {onForceStop && <section className="combined-status-section emergency-stop-card"><div className="emergency-stop-body"><button type="button" className="robot-force-stop" onClick={onForceStop}>STOP</button></div></section>}
+        </article>
       )}
     </section>
   );
