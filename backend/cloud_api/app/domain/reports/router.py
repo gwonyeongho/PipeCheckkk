@@ -31,7 +31,11 @@ def convert_report(document: dict) -> ReportResponse:
     if not document.get("report_no"):
         generated_at = document.get("generated_at")
         day = generated_at.strftime("%Y%m%d") if isinstance(generated_at, datetime) else "00000000"
-        document["report_no"] = f"R-{day}-{int(document.get('id', 0)):03d}"
+        document["report_no"] = f"{day}-{int(document.get('id', 0)):03d}"
+
+    # `R-` 접두사를 쓰던 시절의 보고서는 저장값에 그대로 남아 있다. 응답에서 떼어
+    # 표시를 한 가지로 만든다 — 저장값은 건드리지 않는다(발번 이력이므로).
+    document["report_no"] = str(document["report_no"]).removeprefix("R-")
 
     # 세션에 관로 제원이 없어 비어 있는 칸만 메운다. 저장된 값이 있으면 손대지 않는다.
     for field, default in DEFAULT_PIPE_FIELDS.items():
@@ -56,14 +60,17 @@ def format_duration(started_at: object, ended_at: object) -> str:
 
 
 async def issue_report_no(database, *, issued_at: datetime) -> str:
-    """R-YYYYMMDD-NNN. 일자별 카운터라 사람이 보고 언제 것인지 바로 안다.
+    """YYYYMMDD-NNN. 일자별 카운터라 사람이 보고 언제 것인지 바로 안다.
 
     `counters._id`가 문자열이므로 일자를 시퀀스 이름에 넣어 기존 발번기를 그대로
     재사용한다. `id`(정수 PK)는 그대로 두고 표시용 번호만 따로 발급한다.
+
+    예전에는 `R-` 접두사를 붙였는데 뺐다. 화면 세 곳에서 이미 정규식으로 떼고 있어
+    저장값과 표시값이 달랐다 — 표시가 정답이므로 발번 자체를 그렇게 바꿨다.
     """
     day = issued_at.strftime("%Y%m%d")
     sequence = await get_next_sequence(database=database, sequence_name=f"reports:{day}")
-    return f"R-{day}-{sequence:03d}"
+    return f"{day}-{sequence:03d}"
 
 
 @router.get("/reports", response_model=list[ReportResponse])
