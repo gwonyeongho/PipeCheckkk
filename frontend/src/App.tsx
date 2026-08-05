@@ -1355,13 +1355,23 @@ export default function App() {
     void loadCloudData();
   }, [loadCloudData]);
 
-  // 배너가 뜬 뒤의 복구 경로. 최초 로드는 1회뿐이라, 이 재시도가 없으면
-  // 백엔드가 살아나도 배너가 영영 남습니다. 정상일 때는 아무것도 안 합니다.
+  // 클라우드 데이터를 주기적으로 다시 읽는다. 결함·보고서·세션이 여기서 갱신되므로,
+  // 이 폴링이 없으면 AI 가 결함을 올려도 새로고침해야 화면에 보인다.
+  //
+  // 주기를 상황에 맞춰 나눈다. `loadCloudData` 는 요청 6개를 보내므로(세션·로봇·
+  // 운영자·보고서·결함·주행로그) 짧게 돌리면 그만큼 부담이 커진다.
+  //
+  //   점검 중   5초   — 결함이 실시간으로 쌓이는 구간
+  //   그 외    20초   — 보고서 목록 정도만 바뀐다
+  //   장애 중  30초   — 복구 확인용. 배너가 뜬 뒤 이 재시도가 없으면 백엔드가
+  //                     살아나도 배너가 영영 남는다
   useEffect(() => {
-    if (!backendDown) return;
-    const interval = window.setInterval(() => void loadCloudData(), 30_000);
+    const state = live.missionState?.toUpperCase() ?? '';
+    const inspecting = ['RUNNING', 'PAUSED', 'RETURNING', 'DRIVING'].includes(state);
+    const period = backendDown ? 30_000 : inspecting ? 5_000 : 20_000;
+    const interval = window.setInterval(() => void loadCloudData(), period);
     return () => window.clearInterval(interval);
-  }, [backendDown, loadCloudData]);
+  }, [backendDown, live.missionState, loadCloudData]);
 
   useEffect(() => {
     void loadAgentData();
@@ -1548,9 +1558,12 @@ export default function App() {
       }
 
       // 보고서를 만든 뒤에 초기화한다. 순서를 바꾸면 세션이 정리된 뒤라 보고서에
-      // 담을 점검 정보를 찾지 못한다.
+      // 담을 점검 정보를 찾지 못한다. 초기화가 팝업도 닫아 준다.
+      //
+      // 화면을 옮기지 않는다. 요약이 서버에서 도는 동안 사용자가 원하는 탭으로
+      // 자유롭게 이동할 수 있어야 한다.
       await handleResetMission();
-      setPage('report');
+      setNotice('보고서 생성을 시작했습니다 — 완료되면 보고서 탭에서 열 수 있습니다.');
     } catch (error) {
       // 실패하면 화면을 옮기지 않는다. 팝업이 그대로 남아 다시 시도할 수 있다.
       setNotice(`보고서 생성 실패: ${error instanceof Error ? error.message : '응답 없음'}`);
@@ -1624,5 +1637,5 @@ export default function App() {
   }, [page, defects, robotState, live, events, session, report, reports, aiSummary, configuredInspection, handleInspectionControl, openInspectionSetup, handleEndInspection, endingInspection]);
   const selectedRobot = availableRobots.find((item) => String(item.id) === configuredInspection?.robotId) ?? robot;
   const selectedOperator = availableOperators.find((item) => String(item.id) === configuredInspection?.operatorId) ?? operator;
-  return <div className="app-shell"><Sidebar page={page} setPage={setPage} open={sidebarOpen} setOpen={setSidebarOpen} live={live} robotName={selectedRobot?.name} /><div className="app-main"><Header page={page} onMenu={() => setSidebarOpen(true)} operator={selectedOperator} /><main className={`page-content ${page === 'priority' ? 'priority-page-content' : ''}`}>{pageContent}</main></div>{inspectionSetupOpen && <InspectionSetupModal values={inspectionSetup} robots={availableRobots} operators={availableOperators} onChange={updateInspectionSetup} onClose={() => setInspectionSetupOpen(false)} onSubmit={submitInspectionSetup} />}{inspectionResultOpen && <div className="inspection-setup-backdrop"><section className="inspection-result-modal" role="dialog" aria-modal="true" aria-labelledby="inspection-result-title"><span className="inspection-result-icon"><CircleCheck size={34} /></span><h2 id="inspection-result-title">점검이 종료되었습니다</h2><p className="inspection-result-summary">{configuredInspection?.section ?? configuredInspection?.sectionName ?? '점검 구간 미지정'} · 결함 {defects.length}건</p><div className="inspection-result-actions"><button type="button" className="inspection-cancel" disabled={creatingReport} onClick={() => { void handleNewInspection(); }}>새로운 점검</button><button type="button" className="inspection-submit" disabled={creatingReport} onClick={() => { void handleCreateReportAndReset(); }}>{creatingReport ? '생성 중…' : '보고서 만들기'}</button></div></section></div>}{emergencyAlertOpen && <div className="emergency-alert-backdrop"><section className="emergency-alert-modal" role="alertdialog" aria-modal="true" aria-labelledby="emergency-alert-title" aria-describedby="emergency-alert-message"><span className="emergency-alert-icon"><CircleStop size={34} /></span><h2 id="emergency-alert-title">서버 오류 발생</h2><p id="emergency-alert-message">로봇 자세 이상이 감지되어 긴급 정지를 시행했습니다.</p><button type="button" onClick={() => setEmergencyAlertOpen(false)}>확인</button></section></div>}{backendDown && <div className="toast danger"><ShieldCheck size={18} />백엔드에 연결하지 못했습니다 — cloud_api 와 MongoDB 를 확인하세요</div>}{notice && <div className={`toast notice-toast ${robotState === 'emergency' ? 'danger' : ''}`}>{notice}</div>}</div>;
+  return <div className="app-shell"><Sidebar page={page} setPage={setPage} open={sidebarOpen} setOpen={setSidebarOpen} live={live} robotName={selectedRobot?.name} /><div className="app-main"><Header page={page} onMenu={() => setSidebarOpen(true)} operator={selectedOperator} /><main className={`page-content ${page === 'priority' ? 'priority-page-content' : ''}`}>{pageContent}</main></div>{inspectionSetupOpen && <InspectionSetupModal values={inspectionSetup} robots={availableRobots} operators={availableOperators} onChange={updateInspectionSetup} onClose={() => setInspectionSetupOpen(false)} onSubmit={submitInspectionSetup} />}{inspectionResultOpen && <div className="inspection-setup-backdrop"><section className="inspection-result-modal" role="dialog" aria-modal="true" aria-labelledby="inspection-result-title"><span className="inspection-result-icon"><CircleCheck size={34} /></span><h2 id="inspection-result-title">점검이 종료되었습니다</h2><p className="inspection-result-summary">{configuredInspection?.section ?? configuredInspection?.sectionName ?? '점검 구간 미지정'} · 결함 {defects.length}건</p><div className="inspection-result-actions"><button type="button" className="inspection-cancel" disabled={creatingReport} onClick={() => { void handleNewInspection(); }}>새로운 점검</button><button type="button" className="inspection-submit" disabled={creatingReport} onClick={() => { void handleCreateReportAndReset(); }}>{creatingReport ? '보고서 생성 중…' : '보고서 생성'}</button></div></section></div>}{emergencyAlertOpen && <div className="emergency-alert-backdrop"><section className="emergency-alert-modal" role="alertdialog" aria-modal="true" aria-labelledby="emergency-alert-title" aria-describedby="emergency-alert-message"><span className="emergency-alert-icon"><CircleStop size={34} /></span><h2 id="emergency-alert-title">서버 오류 발생</h2><p id="emergency-alert-message">로봇 자세 이상이 감지되어 긴급 정지를 시행했습니다.</p><button type="button" onClick={() => setEmergencyAlertOpen(false)}>확인</button></section></div>}{backendDown && <div className="toast danger"><ShieldCheck size={18} />백엔드에 연결하지 못했습니다 — cloud_api 와 MongoDB 를 확인하세요</div>}{notice && <div className={`toast notice-toast ${robotState === 'emergency' ? 'danger' : ''}`}>{notice}</div>}</div>;
 }
