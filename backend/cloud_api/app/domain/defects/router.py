@@ -13,6 +13,7 @@ from app.domain.defects.cropping import (
     parse_detection_text,
     render_defect_photo,
 )
+from app.domain.defects.severity import severity_from_bbox
 from app.domain.defects.schema import (
     DefectCaptureRequest,
     DefectResponse,
@@ -146,6 +147,11 @@ def build_detection_documents(
     관 벽면·물 흐름 같은 맥락이 사라져 판독 품질이 떨어진다. 그 영역 밖은 검게
     덮되 원본 크기는 유지한다 — 보고서 사진 상자가 고정 크기라 비율이 일정해야 하고,
     결함의 위치와 관 둘레 대비 크기도 보여야 한다.
+
+    심각도는 **결함마다 따로** 계산한다. YOLO가 내지 않으므로 박스 면적 비율로
+    정하며(`severity_from_bbox`), 탐지 항목이 심각도를 직접 보내면 그 값을 쓴다.
+    한 프레임의 결함에 같은 심각도를 일괄로 주면 상태등급이 왜곡된다 — 등급은
+    구간 내 결함점수의 최대값이라 가장 심한 결함 하나가 구간 전체를 정한다.
     """
     width, height = image_size(source_bytes)
     boxes = [
@@ -162,13 +168,16 @@ def build_detection_documents(
         filename, _photo_width, _photo_height = render_defect_photo(
             source_bytes, region, crop_directory
         )
+        severity = item.severity or severity_from_bbox(
+            item.bbox, image_width=width, image_height=height
+        )
 
         documents.append(
             {
                 "id": defect_id,
                 "session_id": session_id,
                 "defect_type": item.defect_type.value,
-                "severity": (item.severity or payload.default_severity).value,
+                "severity": severity.value,
                 "confidence": item.confidence,
                 "approx_position_m": payload.approx_position_m,
                 "snapshot_path": f"/media/{CROP_DIRECTORY}/{filename}",
@@ -231,9 +240,11 @@ async def create_detection_defects(
         raise HTTPException(status_code=500, detail=f"크롭 생성 실패: {error}") from error
 
     await database.defects.insert_many(documents)
-    for item in items:
+    # 세션 집계는 **저장된 문서의 심각도**로 센다. 탐지 항목에서 다시 계산하면
+    # 계산 규칙이 두 곳에 생겨 집계와 문서가 어긋날 수 있다.
+    for document in documents:
         await update_session_defect_summary(
-            database, session_id, item.severity or payload.default_severity
+            database, session_id, Severity(document["severity"])
         )
     return [convert_defect(document) for document in documents]
 

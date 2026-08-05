@@ -94,18 +94,9 @@ class DetectionCaptureRequest(BaseModel):
     snapshot_path: str
     approx_position_m: float | None = None
     detected_at: datetime | None = None
-    # 탐지 항목이 심각도를 안 주면 이 값을 쓴다.
-    default_severity: Severity = Severity.WARNING
     detections: list[DetectionItem] | None = Field(default=None, max_length=50)
     # YOLO 결과 텍스트를 그대로 보내도 된다: `LABEL CONF x1 y1 x2 y2` 한 줄에 결함 하나.
     detections_text: str | None = None
-
-    @field_validator("default_severity", mode="before")
-    @classmethod
-    def normalize_enum(cls, value: object) -> object:
-        if isinstance(value, str):
-            return value.upper()
-        return value
 
     @model_validator(mode="after")
     def exactly_one_source(self) -> "DetectionCaptureRequest":
