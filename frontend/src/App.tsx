@@ -996,7 +996,10 @@ function ReportPage({ session, report: initialReport, reports }: { session: Clou
   const [selectedDate, setSelectedDate] = useState(defaultDate);
   const [selectedReportId, setSelectedReportId] = useState(initialReport ? String(initialReport.id) : '');
   const [calendarOpen, setCalendarOpen] = useState(false);
-  const [downloadingPdf, setDownloadingPdf] = useState(false);
+  // 'summary' = 요약 생성 중(LLM), 'pdf' = PDF 렌더링 중. 단계를 나눠 보여 주는 이유는
+  // 둘의 소요 시간이 각각 20~35초 / 23~58초라 어디쯤인지 모르면 멈춘 것처럼 보인다.
+  const [pdfStage, setPdfStage] = useState<'idle' | 'summary' | 'pdf'>('idle');
+  const [pdfError, setPdfError] = useState<string | null>(null);
   const [calendarMonth, setCalendarMonth] = useState(() => {
     const date = defaultDate ? new Date(`${defaultDate}T00:00:00`) : new Date();
     return new Date(date.getFullYear(), date.getMonth(), 1);
@@ -1035,12 +1038,33 @@ function ReportPage({ session, report: initialReport, reports }: { session: Clou
   const daysInMonth = new Date(calendarYear, calendarMonthIndex + 1, 0).getDate();
   const calendarDays = Array.from({ length: leadingDays + daysInMonth }, (_, index) => index < leadingDays ? null : index - leadingDays + 1);
   const calendarDateKey = (day: number) => `${calendarYear}-${String(calendarMonthIndex + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
-  const downloadReportPdf = async () => {
-    if (!report || downloadingPdf) return;
-    setDownloadingPdf(true);
+  // 보고서 생성 — 요약을 새로 만들고, HTML 을 먼저 띄운 뒤 PDF 를 받는다.
+  //
+  // 세 단계를 **순서대로** 밟는 이유가 있다. PDF 렌더는 사진 3장 기준 23~58초가 걸리고
+  // LLM 요약은 20~35초가 더 붙는다. 한 요청으로 묶으면 1분 넘게 빈 화면만 보게 된다.
+  // HTML 은 저장된 요약을 쓰면 0.07초라, 요약을 먼저 새로 만들어 두면 즉시 띄울 수 있다.
+  //
+  // `refresh=true` 는 **1단계에만** 붙인다. 서버의 요약 잠금은 `refresh` 가 켜져 있으면
+  // 재확인을 건너뛰므로, 두 요청에 다 붙이면 LLM 이 두 번 돌고 HTML 과 PDF 의 요약이
+  // 달라진다. 동시에 보내도 같은 문제가 생겨 순차로 처리한다.
+  const generateReport = async () => {
+    if (!report || pdfStage !== 'idle') return;
+    const documentUrl = `${API_BASE_URL}/reports/${report.id}/document`;
+    // 새 창은 **클릭 처리 중에** 열어야 한다. await 뒤에 열면 사용자 동작과의 연결이
+    // 끊겨 팝업 차단에 막힌다. 그래서 빈 창을 먼저 잡아 두고 나중에 주소를 넣는다.
+    const viewer = window.open('', '_blank');
+    setPdfError(null);
+    setPdfStage('summary');
     try {
-      const response = await fetch(`${API_BASE_URL}/reports/${report.id}/document.pdf`);
-      if (!response.ok) throw new Error();
+      const refreshed = await fetch(`${documentUrl}?refresh=true`);
+      if (!refreshed.ok) throw new Error('보고서 요약 생성에 실패했습니다.');
+
+      // 요약이 저장됐으므로 이 요청은 즉시 끝난다.
+      if (viewer) viewer.location.href = documentUrl;
+
+      setPdfStage('pdf');
+      const response = await fetch(`${documentUrl}.pdf`);
+      if (!response.ok) throw new Error('PDF 렌더링에 실패했습니다.');
       const blobUrl = URL.createObjectURL(await response.blob());
       const link = document.createElement('a');
       link.href = blobUrl;
@@ -1049,9 +1073,12 @@ function ReportPage({ session, report: initialReport, reports }: { session: Clou
       link.click();
       link.remove();
       URL.revokeObjectURL(blobUrl);
-    } catch {
+    } catch (error) {
+      // 창을 열어 둔 채 실패하면 빈 탭이 남는다. 닫아 준다.
+      if (viewer && viewer.location.href === 'about:blank') viewer.close();
+      setPdfError(error instanceof Error ? error.message : '보고서 생성에 실패했습니다.');
     } finally {
-      setDownloadingPdf(false);
+      setPdfStage('idle');
     }
   };
   const critical = reportDefects.filter((item) => item.severity === 'Critical').length;
@@ -1072,7 +1099,12 @@ function ReportPage({ session, report: initialReport, reports }: { session: Clou
           <div className="report-filter"><span>날짜</span><div className="report-date-control"><input type="text" value={selectedDate || '날짜 선택'} readOnly /><button type="button" aria-label="달력 열기" onClick={() => setCalendarOpen((open) => !open)}><CalendarDays size={18} /></button>{calendarOpen && <div className="report-calendar"><div className="report-calendar-header"><button type="button" aria-label="이전 달" onClick={() => setCalendarMonth(new Date(calendarYear, calendarMonthIndex - 1, 1))}><ArrowLeft size={16} /></button><strong>{calendarYear}년 {calendarMonthIndex + 1}월</strong><button type="button" aria-label="다음 달" onClick={() => setCalendarMonth(new Date(calendarYear, calendarMonthIndex + 1, 1))}><ArrowRight size={16} /></button></div><div className="report-calendar-weekdays">{['일', '월', '화', '수', '목', '금', '토'].map((day) => <span key={day}>{day}</span>)}</div><div className="report-calendar-days">{calendarDays.map((day, index) => day === null ? <i key={`blank-${index}`} /> : (() => { const dateKey = calendarDateKey(day); const hasReport = reportDates.has(dateKey); return <button type="button" key={dateKey} className={`${hasReport ? 'has-report' : ''} ${selectedDate === dateKey ? 'selected' : ''}`} onClick={() => { setSelectedDate(dateKey); setSelectedReportId(''); setCalendarOpen(false); }}>{day}</button>; })())}</div></div>}</div></div>
           <label className="report-filter"><span>보고서 선택</span><select value={selectedReportId} onChange={(event) => setSelectedReportId(event.target.value)}><option value="">선택</option>{reportsForDate.map((item) => <option key={String(item.id)} value={String(item.id)}>{item.report_no?.replace(/^R-/, '') ?? `보고서 ${item.id}`} · {item.region ?? `세션 ${item.session_id}`}</option>)}</select></label>
         </div>
-        <div className="report-actions report-share"><button className="primary-button" disabled={!report || downloadingPdf} onClick={() => void downloadReportPdf()}>{downloadingPdf ? 'PDF 생성 중' : '보고서 공유'}</button></div>
+        <div className="report-actions report-share">
+          <button className="primary-button" disabled={!report || pdfStage !== 'idle'} onClick={() => void generateReport()}>
+            {pdfStage === 'summary' ? '요약 생성 중…' : pdfStage === 'pdf' ? 'PDF 렌더링 중…' : '보고서 생성'}
+          </button>
+          {pdfError && <p className="report-share-error" role="alert">{pdfError}</p>}
+        </div>
       </div>
       <div className="report-kpis"><article className="card"><span>검사 거리</span><strong>{inspectedDistance > 0 ? inspectedDistance.toFixed(1) : '--'} <small>m</small></strong><small>결함 최종 위치 기준</small></article><article className="card"><span>전체 결함</span><strong>{report?.total_defect_count ?? reportDefects.length}</strong><small>심각 결함 {report?.critical_defect_count ?? critical}건</small></article><article className="card"><span>검사 시간</span><strong>{durationLabel}</strong><small>{missionStateLabel(session?.status)}</small></article></div>
       <ReportDefectList defects={reportDefects} report={report} events={reportEvents} onDefectUpdate={(updatedDefect) => setReportDefects((current) => current.map((item) => item.id === updatedDefect.id ? updatedDefect : item))} />
