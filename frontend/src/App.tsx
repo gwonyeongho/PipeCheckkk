@@ -1047,22 +1047,32 @@ function ReportPage({ session, report: initialReport, reports }: { session: Clou
   // `refresh=true` 는 **1단계에만** 붙인다. 서버의 요약 잠금은 `refresh` 가 켜져 있으면
   // 재확인을 건너뛰므로, 두 요청에 다 붙이면 LLM 이 두 번 돌고 HTML 과 PDF 의 요약이
   // 달라진다. 동시에 보내도 같은 문제가 생겨 순차로 처리한다.
-  const generateReport = async () => {
+  // 보고서 열기 — 만들어진 HTML 을 새 창에 띄우고, PDF 는 렌더 후 자동 다운로드.
+  //
+  // 요약(LLM)은 **점검 종료 팝업이 이미 백그라운드로 돌려 두었다.** 그래서 여기서는
+  // `refresh` 를 붙이지 않는다 — 붙이면 매번 20~35초가 더 걸리고 팝업이 만든 요약을
+  // 버리게 된다. 아직 안 끝났으면 서버의 요약 잠금이 기다려 주고, 애초에 없었으면
+  // 그때 생성한다.
+  //
+  // `refresh` 를 참으로 주면 요약을 새로 만든다. 디버깅용 「요약 재생성」 버튼이 쓴다.
+  const openReport = async (refresh = false) => {
     if (!report || pdfStage !== 'idle') return;
     const documentUrl = `${API_BASE_URL}/reports/${report.id}/document`;
     // 새 창은 **클릭 처리 중에** 열어야 한다. await 뒤에 열면 사용자 동작과의 연결이
     // 끊겨 팝업 차단에 막힌다. 그래서 빈 창을 먼저 잡아 두고 나중에 주소를 넣는다.
     const viewer = window.open('', '_blank');
     setPdfError(null);
-    setPdfStage('summary');
+    setPdfStage(refresh ? 'summary' : 'pdf');
     try {
-      const refreshed = await fetch(`${documentUrl}?refresh=true`);
-      if (!refreshed.ok) throw new Error('보고서 요약 생성에 실패했습니다.');
+      if (refresh) {
+        const refreshed = await fetch(`${documentUrl}?refresh=true`);
+        if (!refreshed.ok) throw new Error('보고서 요약 생성에 실패했습니다.');
+        setPdfStage('pdf');
+      }
 
-      // 요약이 저장됐으므로 이 요청은 즉시 끝난다.
+      // 요약이 저장돼 있으면 0.1초 안에 뜬다. 없으면 서버가 여기서 만든다.
       if (viewer) viewer.location.href = documentUrl;
 
-      setPdfStage('pdf');
       const response = await fetch(`${documentUrl}.pdf`);
       if (!response.ok) throw new Error('PDF 렌더링에 실패했습니다.');
       const blobUrl = URL.createObjectURL(await response.blob());
@@ -1100,8 +1110,19 @@ function ReportPage({ session, report: initialReport, reports }: { session: Clou
           <label className="report-filter"><span>보고서 선택</span><select value={selectedReportId} onChange={(event) => setSelectedReportId(event.target.value)}><option value="">선택</option>{reportsForDate.map((item) => <option key={String(item.id)} value={String(item.id)}>{item.report_no?.replace(/^R-/, '') ?? `보고서 ${item.id}`} · {item.region ?? `세션 ${item.session_id}`}</option>)}</select></label>
         </div>
         <div className="report-actions report-share">
-          <button className="primary-button" disabled={!report || pdfStage !== 'idle'} onClick={() => void generateReport()}>
-            {pdfStage === 'summary' ? '요약 생성 중…' : pdfStage === 'pdf' ? 'PDF 렌더링 중…' : '보고서 생성'}
+          <button className="primary-button" disabled={!report || pdfStage !== 'idle'} onClick={() => void openReport()}>
+            {pdfStage === 'summary' ? '요약 생성 중…' : pdfStage === 'pdf' ? 'PDF 렌더링 중…' : '보고서 열기'}
+          </button>
+          {/* 요약을 강제로 다시 만든다. 결함 데이터를 바꿔가며 문장이 어떻게 나오는지
+              확인할 때 쓴다 — 평소 경로는 팝업이 만들어 둔 요약을 그대로 쓴다. */}
+          <button
+            type="button"
+            className="report-refresh-summary"
+            disabled={!report || pdfStage !== 'idle'}
+            title="LLM 을 다시 호출해 종합 평가와 사진 판독을 새로 만듭니다 (20~35초)"
+            onClick={() => void openReport(true)}
+          >
+            요약 재생성
           </button>
           {pdfError && <p className="report-share-error" role="alert">{pdfError}</p>}
         </div>
@@ -1459,6 +1480,27 @@ export default function App() {
     }
   }, [loadAgentData, postMission]);
 
+  // 로봇이 스스로 점검을 끝낸 경우에도 팝업을 띄운다.
+  //
+  // `handleEndInspection` 은 프론트에서 「점검 종료」를 누른 경우만 잡는다. Agent 가
+  // 구간을 다 돌고 자체적으로 완료하면 프론트는 아무것도 모른 채 남는다. 미션 상태를
+  // 2초마다 받아오므로 **활성 → 완료로 넘어가는 순간**을 보고 띄운다.
+  //
+  // 상태값이 아니라 **전이**를 봐야 한다. 완료 상태로 계속 머무르는 동안 매번 띄우면
+  // 팝업을 닫을 수 없다. 그래서 직전 상태를 기억한다.
+  const previousMissionStateRef = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    const current = live.missionState?.toUpperCase();
+    const previous = previousMissionStateRef.current;
+    previousMissionStateRef.current = current;
+    if (previous === undefined || current === undefined) return;
+    // 점검을 지시한 기록이 없으면 띄우지 않는다 — 화면을 새로 열었을 때 옛 완료
+    // 상태를 보고 팝업이 뜨는 것을 막는다.
+    if (!configuredInspection) return;
+    const wasActive = ['RUNNING', 'PAUSED', 'RETURNING', 'DRIVING'].includes(previous);
+    if (wasActive && current === 'COMPLETED') setInspectionResultOpen(true);
+  }, [live.missionState, configuredInspection]);
+
   // 미션 초기화. 성공하면 이번 점검 상태를 비워 다음 점검이 깨끗하게 시작되게 한다.
   const handleResetMission = useCallback(async () => {
     await postMission('reset');
@@ -1491,6 +1533,20 @@ export default function App() {
         const detail = await response.json().catch(() => null);
         throw new Error(detail?.detail || '보고서 생성에 실패했습니다.');
       }
+      const created = asRecord(await response.json().catch(() => ({})));
+      const createdId = created.id;
+
+      // 요약(LLM)은 **기다리지 않는다.** 결함 3건 기준 20~35초가 걸리는데, 그동안
+      // 화면을 잡아 두면 다른 탭으로 넘어갈 수 없다. 서버가 요약을 저장해 두면
+      // 보고서 탭에서 열 때 즉시 나온다.
+      //
+      // 응답을 안 기다리므로 실패해도 여기서는 알 수 없다. 보고서 탭에서 열 때
+      // 요약이 비어 있으면 그쪽이 다시 생성하므로 결과적으로는 채워진다.
+      if (createdId !== undefined) {
+        void fetch(`${API_BASE_URL}/reports/${String(createdId)}/document?refresh=true`)
+          .catch(() => undefined);
+      }
+
       // 보고서를 만든 뒤에 초기화한다. 순서를 바꾸면 세션이 정리된 뒤라 보고서에
       // 담을 점검 정보를 찾지 못한다.
       await handleResetMission();
@@ -1568,5 +1624,5 @@ export default function App() {
   }, [page, defects, robotState, live, events, session, report, reports, aiSummary, configuredInspection, handleInspectionControl, openInspectionSetup, handleEndInspection, endingInspection]);
   const selectedRobot = availableRobots.find((item) => String(item.id) === configuredInspection?.robotId) ?? robot;
   const selectedOperator = availableOperators.find((item) => String(item.id) === configuredInspection?.operatorId) ?? operator;
-  return <div className="app-shell"><Sidebar page={page} setPage={setPage} open={sidebarOpen} setOpen={setSidebarOpen} live={live} robotName={selectedRobot?.name} /><div className="app-main"><Header page={page} onMenu={() => setSidebarOpen(true)} operator={selectedOperator} /><main className={`page-content ${page === 'priority' ? 'priority-page-content' : ''}`}>{pageContent}</main></div>{inspectionSetupOpen && <InspectionSetupModal values={inspectionSetup} robots={availableRobots} operators={availableOperators} onChange={updateInspectionSetup} onClose={() => setInspectionSetupOpen(false)} onSubmit={submitInspectionSetup} />}{inspectionResultOpen && <div className="inspection-setup-backdrop"><section className="inspection-result-modal" role="dialog" aria-modal="true" aria-labelledby="inspection-result-title"><span className="inspection-result-icon"><CircleCheck size={34} /></span><h2 id="inspection-result-title">점검이 종료되었습니다</h2><p className="inspection-result-summary">{configuredInspection?.section ?? configuredInspection?.sectionName ?? '점검 구간 미지정'} · 결함 {defects.length}건</p><div className="inspection-result-actions"><button type="button" className="inspection-cancel" disabled={creatingReport} onClick={() => { void handleNewInspection(); }}>새로운 점검</button><button type="button" className="inspection-submit" disabled={creatingReport} onClick={() => { void handleCreateReportAndReset(); }}>{creatingReport ? '생성 중…' : '보고서 생성'}</button></div></section></div>}{emergencyAlertOpen && <div className="emergency-alert-backdrop"><section className="emergency-alert-modal" role="alertdialog" aria-modal="true" aria-labelledby="emergency-alert-title" aria-describedby="emergency-alert-message"><span className="emergency-alert-icon"><CircleStop size={34} /></span><h2 id="emergency-alert-title">서버 오류 발생</h2><p id="emergency-alert-message">로봇 자세 이상이 감지되어 긴급 정지를 시행했습니다.</p><button type="button" onClick={() => setEmergencyAlertOpen(false)}>확인</button></section></div>}{backendDown && <div className="toast danger"><ShieldCheck size={18} />백엔드에 연결하지 못했습니다 — cloud_api 와 MongoDB 를 확인하세요</div>}{notice && <div className={`toast notice-toast ${robotState === 'emergency' ? 'danger' : ''}`}>{notice}</div>}</div>;
+  return <div className="app-shell"><Sidebar page={page} setPage={setPage} open={sidebarOpen} setOpen={setSidebarOpen} live={live} robotName={selectedRobot?.name} /><div className="app-main"><Header page={page} onMenu={() => setSidebarOpen(true)} operator={selectedOperator} /><main className={`page-content ${page === 'priority' ? 'priority-page-content' : ''}`}>{pageContent}</main></div>{inspectionSetupOpen && <InspectionSetupModal values={inspectionSetup} robots={availableRobots} operators={availableOperators} onChange={updateInspectionSetup} onClose={() => setInspectionSetupOpen(false)} onSubmit={submitInspectionSetup} />}{inspectionResultOpen && <div className="inspection-setup-backdrop"><section className="inspection-result-modal" role="dialog" aria-modal="true" aria-labelledby="inspection-result-title"><span className="inspection-result-icon"><CircleCheck size={34} /></span><h2 id="inspection-result-title">점검이 종료되었습니다</h2><p className="inspection-result-summary">{configuredInspection?.section ?? configuredInspection?.sectionName ?? '점검 구간 미지정'} · 결함 {defects.length}건</p><div className="inspection-result-actions"><button type="button" className="inspection-cancel" disabled={creatingReport} onClick={() => { void handleNewInspection(); }}>새로운 점검</button><button type="button" className="inspection-submit" disabled={creatingReport} onClick={() => { void handleCreateReportAndReset(); }}>{creatingReport ? '생성 중…' : '보고서 만들기'}</button></div></section></div>}{emergencyAlertOpen && <div className="emergency-alert-backdrop"><section className="emergency-alert-modal" role="alertdialog" aria-modal="true" aria-labelledby="emergency-alert-title" aria-describedby="emergency-alert-message"><span className="emergency-alert-icon"><CircleStop size={34} /></span><h2 id="emergency-alert-title">서버 오류 발생</h2><p id="emergency-alert-message">로봇 자세 이상이 감지되어 긴급 정지를 시행했습니다.</p><button type="button" onClick={() => setEmergencyAlertOpen(false)}>확인</button></section></div>}{backendDown && <div className="toast danger"><ShieldCheck size={18} />백엔드에 연결하지 못했습니다 — cloud_api 와 MongoDB 를 확인하세요</div>}{notice && <div className={`toast notice-toast ${robotState === 'emergency' ? 'danger' : ''}`}>{notice}</div>}</div>;
 }
