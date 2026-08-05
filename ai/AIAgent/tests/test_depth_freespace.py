@@ -3,6 +3,8 @@ import numpy as np
 from pathlib import Path
 
 from pipecheckkk_ai.perception.depth_freespace.adapter import DepthFreeSpaceProvider
+from pipecheckkk_ai.local_planner import LocalFreeSpacePlanner
+from pipecheckkk_ai.navigation import V2ImuNavigationPlanner
 
 
 def _jpeg() -> bytes:
@@ -33,6 +35,30 @@ def test_depth_freespace_prefers_right_when_left_side_is_near() -> None:
 
     assert result.right_free_score > result.left_free_score
     assert result.center_error > 0
+
+
+def test_v2_turns_right_after_stopped_depth_frames_show_left_obstacle() -> None:
+    depth = np.full((90, 90), 0.10, dtype=np.float32)
+    depth[25:90, 0:30] = 0.95
+    provider = DepthFreeSpaceProvider(depth_estimator=lambda _frame: depth)
+    perception = provider.analyze(_jpeg())
+    planner = V2ImuNavigationPlanner(LocalFreeSpacePlanner())
+
+    plans = [
+        planner.plan(
+            perception,
+            ultrasonic_distance_m=0.10 if index == 0 else 0.05,
+            imu_status={"phase": "READY", "yawDeg": 0.0},
+        )
+        for index in range(3)
+    ]
+
+    assert perception.left_free_score < perception.right_free_score
+    assert [plan.action for plan in plans] == [
+        "V2_DIRECTION_ASSESS",
+        "V2_DIRECTION_ASSESS",
+        "V2_YAW_STEP_RIGHT",
+    ]
 
 
 def test_depth_freespace_can_be_configured_with_local_model_directory() -> None:

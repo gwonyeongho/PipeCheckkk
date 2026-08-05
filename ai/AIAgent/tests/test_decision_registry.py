@@ -2,6 +2,7 @@ import pytest
 
 from pipecheckkk_ai.decision.qwen2_5_vl_3b_instruct_awq.adapter import parse_proposal_text
 from pipecheckkk_ai.decision.registry import create_decision_provider
+from pipecheckkk_ai.model_registry import model_files_present
 
 
 def test_qwen_json_proposal_is_restricted_to_action_schema() -> None:
@@ -17,14 +18,12 @@ def test_qwen_json_proposal_is_restricted_to_action_schema() -> None:
     assert proposal.model_name == "qwen2.5-vl-3b-instruct-awq"
 
 
-def test_decision_provider_is_selected_by_stable_model_name(tmp_path) -> None:
+def test_decision_provider_is_selected_by_stable_model_name() -> None:
     provider = create_decision_provider("qwen2.5-vl-3b-instruct-awq")
-    for filename in ("config.json", "model.safetensors", "preprocessor_config.json"):
-        (tmp_path / filename).write_text("test", encoding="utf-8")
-    provider.model_dir = tmp_path
 
     assert provider.name == "qwen2.5-vl-3b-instruct-awq"
-    assert provider.is_downloaded() is True
+    assert provider.model_dir.name == "weights"
+    assert provider.is_downloaded() is model_files_present(provider.name)
 
 
 def test_unknown_decision_provider_fails_closed() -> None:

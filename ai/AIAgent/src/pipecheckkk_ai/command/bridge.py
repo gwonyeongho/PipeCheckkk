@@ -23,6 +23,16 @@ class EdgeClient(Protocol):
 
     def disarm(self) -> dict[str, object]: ...
 
+    def imu_calibrate(self, samples: int = 100) -> dict[str, object]: ...
+
+    def imu_start_yaw_step(self, direction: str) -> dict[str, object]: ...
+
+    def imu_start_pitch_guard(self) -> dict[str, object]: ...
+
+    def imu_start_recovery(self) -> dict[str, object]: ...
+
+    def imu_reset(self) -> dict[str, object]: ...
+
 
 class CommandBridge:
     def __init__(self, edge: EdgeClient) -> None:
@@ -84,6 +94,63 @@ class CommandBridge:
     def health(self) -> dict[str, object]:
         return self.edge.health()
 
+    def calibrate_imu(self, samples: int = 100) -> dict[str, object]:
+        if self.status.armed:
+            raise RuntimeError("disarm Edge before IMU calibration")
+        response = self.edge.imu_calibrate(samples)
+        if not bool(response.get("calibrated")) or response.get("phase") != "READY":
+            raise RuntimeError(f"Edge IMU calibration rejected: {response.get('reason', 'unknown')}")
+        return response
+
+    def recalibrate_imu_after_recovery(self, samples: int = 100) -> dict[str, object]:
+        if not self.status.armed:
+            raise RuntimeError("Edge must remain armed for V2 recovery cycle resume")
+        health = self.edge.health()
+        imu = health.get("imu")
+        if not bool(health.get("armed")) or not isinstance(imu, dict):
+            raise RuntimeError("Edge is not safely armed for V2 recovery cycle resume")
+        if imu.get("phase") != "COMPLETED":
+            raise RuntimeError("V2 recovery cycle is not completed")
+        response = self.edge.imu_calibrate(samples)
+        if not bool(response.get("calibrated")) or response.get("phase") != "READY":
+            self._fail_closed("V2_RECOVERY_RECALIBRATION_REJECTED")
+            raise RuntimeError(
+                f"Edge V2 recovery recalibration rejected: {response.get('reason', 'unknown')}"
+            )
+        self.status.reason = "V2_RECOVERY_CYCLE_READY"
+        return response
+
+    def start_imu_yaw_step(self, direction: str) -> dict[str, object]:
+        if not self.status.armed:
+            raise RuntimeError("Edge is not armed")
+        if direction not in {"LEFT", "RIGHT"}:
+            raise ValueError("V2 yaw direction must be LEFT or RIGHT")
+        response = self.edge.imu_start_yaw_step(direction)
+        if response.get("phase") != "PIVOT_YAW":
+            raise RuntimeError(f"Edge yaw step rejected: {response.get('reason', 'unknown')}")
+        return response
+
+    def start_imu_pitch_guard(self) -> dict[str, object]:
+        if not self.status.armed:
+            raise RuntimeError("Edge is not armed")
+        response = self.edge.imu_start_pitch_guard()
+        if response.get("phase") != "PITCH_GUARD":
+            raise RuntimeError(f"Edge pitch guard rejected: {response.get('reason', 'unknown')}")
+        return response
+
+    def start_imu_recovery(self) -> dict[str, object]:
+        if not self.status.armed:
+            raise RuntimeError("Edge is not armed")
+        response = self.edge.imu_start_recovery()
+        if response.get("phase") != "PRIMARY_YAW":
+            raise RuntimeError(f"Edge IMU recovery rejected: {response.get('reason', 'unknown')}")
+        return response
+
+    def reset_imu(self) -> dict[str, object]:
+        if self.status.armed:
+            raise RuntimeError("disarm Edge before IMU reset")
+        return self.edge.imu_reset()
+
     def dispatch(self, command: DriveCommand) -> EdgeCommandAck:
         if not self.status.armed or self._mission_id is None:
             raise RuntimeError("Edge is not armed")
@@ -124,7 +191,26 @@ class CommandBridge:
         if self.status.armed:
             self._send_stop()
         self.edge.disarm()
+        self._mission_id = None
         self.status.armed = False
+        self.status.mission_id = None
+        self.status.reason = reason
+        return self.status.model_copy(deep=True)
+
+    def reset_session(self) -> CommandBridgeStatus:
+        if self.status.armed:
+            raise RuntimeError("disarm Edge before session reset")
+        self._mission_id = None
+        self._sequence = 0
+        self._last_heartbeat_at = None
+        self.latest_ack = None
+        self.status = CommandBridgeStatus(reason="SESSION_RESET")
+        return self.status.model_copy(deep=True)
+
+    def hold_stop(self, reason: str = "TRANSIENT_PERCEPTION_FAILURE") -> CommandBridgeStatus:
+        if not self.status.armed:
+            raise RuntimeError("Edge is not armed")
+        self._send_stop()
         self.status.reason = reason
         return self.status.model_copy(deep=True)
 

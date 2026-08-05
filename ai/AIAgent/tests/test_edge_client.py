@@ -1,5 +1,5 @@
 import json
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 
 import pytest
 
@@ -67,3 +67,103 @@ def test_http_edge_client_surfaces_edge_rejection() -> None:
 
     with pytest.raises(RuntimeError, match="COMMAND_EXPIRED"):
         client.command({"commandId": "cmd-1"})
+
+
+def test_imu_calibration_uses_extended_timeout_without_changing_normal_requests() -> None:
+    observed: list[tuple[str, float]] = []
+
+    def record(request, timeout: float):
+        observed.append((request.full_url, timeout))
+        return FakeResponse({"ok": True, "phase": "READY"})
+
+    client = HttpEdgeClient(
+        "http://edge:8765",
+        "secret",
+        timeout_s=1.0,
+        opener=record,
+    )
+
+    client.health()
+    client.imu_calibrate(samples=100)
+
+    assert observed == [
+        ("http://edge:8765/health", 1.0),
+        ("http://edge:8765/imu/calibrate", 3.0),
+    ]
+
+
+def test_imu_yaw_step_posts_direction_to_pi_endpoint() -> None:
+    observed: list[tuple[str, dict[str, object]]] = []
+
+    def record(request, timeout: float):
+        assert timeout == 1.0
+        observed.append((request.full_url, json.loads(request.data)))
+        return FakeResponse({"phase": "PIVOT_YAW", "yawTargetDeg": -10.0})
+
+    client = HttpEdgeClient("http://edge:8765", "secret", opener=record)
+
+    response = client.imu_start_yaw_step("RIGHT")
+
+    assert response["phase"] == "PIVOT_YAW"
+    assert observed == [("http://edge:8765/imu/yaw-step", {"direction": "RIGHT"})]
+
+
+def test_command_timeout_recovers_ack_when_pi_already_applied_sequence() -> None:
+    calls: list[tuple[str, float]] = []
+
+    def lose_command_ack(request, timeout: float):
+        calls.append((request.full_url, timeout))
+        if request.full_url.endswith("/command"):
+            raise URLError(TimeoutError("timed out"))
+        return FakeResponse({"ok": True, "armed": True, "lastSequence": 7})
+
+    client = HttpEdgeClient("http://edge:8765", "secret", opener=lose_command_ack)
+    response = client.command(
+        {
+            "commandId": "cmd-7",
+            "sequence": 7,
+            "leftSpeed": 0.5,
+            "rightSpeed": 0.5,
+        }
+    )
+
+    assert response["accepted"] is True
+    assert response["commandId"] == "cmd-7"
+    assert response["sequence"] == 7
+    assert response["reason"] == "COMMAND_APPLIED_ACK_RECOVERED"
+    assert calls == [
+        ("http://edge:8765/command", 0.25),
+        ("http://edge:8765/health", 0.25),
+    ]
+
+
+def test_command_connect_timeout_retries_once_when_pi_did_not_apply_sequence() -> None:
+    calls: list[tuple[str, float]] = []
+    command_attempts = 0
+
+    def recover_connection(request, timeout: float):
+        nonlocal command_attempts
+        calls.append((request.full_url, timeout))
+        if request.full_url.endswith("/health"):
+            return FakeResponse({"ok": True, "armed": True, "lastSequence": 6})
+        command_attempts += 1
+        if command_attempts == 1:
+            raise URLError(TimeoutError("timed out"))
+        return FakeResponse(
+            {
+                "commandId": "cmd-7",
+                "sequence": 7,
+                "accepted": True,
+                "reason": "COMMAND_APPLIED",
+            }
+        )
+
+    client = HttpEdgeClient("http://edge:8765", "secret", opener=recover_connection)
+    response = client.command({"commandId": "cmd-7", "sequence": 7})
+
+    assert response["accepted"] is True
+    assert calls == [
+        ("http://edge:8765/command", 0.25),
+        ("http://edge:8765/health", 0.25),
+        ("http://edge:8765/command", 0.25),
+    ]

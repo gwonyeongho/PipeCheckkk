@@ -10,7 +10,9 @@ from edge.motor.driver import MotorPinConfig, SafeMotorDriver
 from edge.motor.lgpio_backend import LgpioBackend
 from edge.motor.local_safety import LocalSafetySupervisor
 from edge.motor.runtime import EdgeRuntime
+from edge.imu.recovery import V2ImuRecoveryController
 from edge.sensors.hcsr04 import Hcsr04Sensor
+from edge.sensors.mpu6050 import Mpu6050Sensor
 
 
 def env_bool(name: str, default: bool = False) -> bool:
@@ -20,12 +22,7 @@ def env_bool(name: str, default: bool = False) -> bool:
     return value.strip().lower() in {"1", "true", "yes", "on"}
 
 
-def main() -> None:
-    if os.environ.get("PIPECHECKKK_REAL_MOTOR") != "enabled":
-        raise SystemExit("PIPECHECKKK_REAL_MOTOR=enabled is required")
-    token = os.environ.get("PIPECHECKKK_EDGE_TOKEN", "")
-    if not token:
-        raise SystemExit("PIPECHECKKK_EDGE_TOKEN is required")
+def motor_network_config() -> tuple[str, tuple[str, ...]]:
     host = os.environ.get("PIPECHECKKK_MOTOR_HOST", "127.0.0.1").strip()
     allowed_clients_value = os.environ.get("PIPECHECKKK_MOTOR_ALLOWED_CLIENTS")
     if host != "127.0.0.1" and not allowed_clients_value:
@@ -37,6 +34,16 @@ def main() -> None:
         for value in (allowed_clients_value or "127.0.0.1/32,::1/128").split(",")
         if value.strip()
     )
+    return host, allowed_clients
+
+
+def main() -> None:
+    if os.environ.get("PIPECHECKKK_REAL_MOTOR") != "enabled":
+        raise SystemExit("PIPECHECKKK_REAL_MOTOR=enabled is required")
+    token = os.environ.get("PIPECHECKKK_EDGE_TOKEN", "")
+    if not token:
+        raise SystemExit("PIPECHECKKK_EDGE_TOKEN is required")
+    host, allowed_clients = motor_network_config()
 
     gpio = LgpioBackend(chip=int(os.environ.get("PIPECHECKKK_GPIO_CHIP", "0")))
     pins = MotorPinConfig(
@@ -63,10 +70,20 @@ def main() -> None:
     safety = LocalSafetySupervisor(
         motor,
         max_speed=float(os.environ.get("PIPECHECKKK_MAX_SPEED", "0.90")),
-        heartbeat_timeout_ms=int(os.environ.get("PIPECHECKKK_HEARTBEAT_TIMEOUT_MS", "500")),
-        ultrasonic_stop_m=float(os.environ.get("PIPECHECKKK_ULTRASONIC_STOP_M", "0.0")),
+        heartbeat_timeout_ms=int(os.environ.get("PIPECHECKKK_HEARTBEAT_TIMEOUT_MS", "1000")),
+        ultrasonic_stop_m=0.10,
     )
-    service = EdgeCommandService(safety, token=token)
+    imu = None
+    if env_bool("PIPECHECKKK_IMU_ENABLED"):
+        imu_sensor = Mpu6050Sensor(
+            bus_number=int(os.environ.get("PIPECHECKKK_IMU_BUS", "1")),
+            address=int(os.environ.get("PIPECHECKKK_IMU_ADDRESS", "0x68"), 0),
+        )
+        imu = V2ImuRecoveryController(
+            sensor=imu_sensor,
+            safety=safety,
+        )
+    service = EdgeCommandService(safety, token=token, imu=imu)
     runtime = EdgeRuntime(safety, sensor)
     server = create_server(
         service,
@@ -76,6 +93,11 @@ def main() -> None:
     )
     stop_event = Event()
     runtime_thread = Thread(target=runtime.run, args=(stop_event,), name="edge-safety", daemon=True)
+    imu_thread = (
+        Thread(target=imu.run, args=(stop_event,), name="edge-imu-50hz", daemon=True)
+        if imu is not None
+        else None
+    )
 
     def shutdown(_signum: int, _frame: object) -> None:
         safety.disarm("PROCESS_SIGNAL")
@@ -85,6 +107,8 @@ def main() -> None:
     signal.signal(signal.SIGTERM, shutdown)
     signal.signal(signal.SIGINT, shutdown)
     runtime_thread.start()
+    if imu_thread is not None:
+        imu_thread.start()
     try:
         print(
             "PipeCheckkk edge motor ready: "
@@ -98,6 +122,10 @@ def main() -> None:
         safety.disarm("PROCESS_EXIT")
         server.server_close()
         runtime_thread.join(timeout=1)
+        if imu_thread is not None:
+            imu_thread.join(timeout=1)
+        if imu is not None:
+            imu.close()
         runtime.close()
 
 

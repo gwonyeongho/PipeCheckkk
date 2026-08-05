@@ -137,7 +137,7 @@ class DriveObservation(ApiModel):
     perception_confidence: float = Field(ge=0, le=1)
     frame_age_s: float = Field(ge=0)
     ultrasonic_distance_m: float | None = Field(default=None, gt=0)
-    perception_model: str = "segformer-b2"
+    perception_model: str = "depth-freespace"
 
 
 class DriveCommand(ApiModel):
@@ -153,11 +153,6 @@ class DriveCommand(ApiModel):
     control_mode: str = "simulation-no-motor"
     perception_model: str
     decision_model: str = "rule-policy"
-
-
-class CameraDriveStepResult(ApiModel):
-    perception: PerceptionResult
-    command: DriveCommand
 
 
 class EdgeCommandAck(ApiModel):

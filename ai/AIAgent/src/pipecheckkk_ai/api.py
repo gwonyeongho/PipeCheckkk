@@ -1,17 +1,17 @@
 from __future__ import annotations
 
 import asyncio
+import logging
+import math
 import os
-import warnings
 from contextlib import asynccontextmanager
-from pathlib import Path
 from time import monotonic
 from typing import AsyncIterator, Callable, Literal
 from urllib.request import urlopen
 
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse
 from pydantic import Field
 
 from pipecheckkk_ai.agent import IntegratedAgent
@@ -22,15 +22,18 @@ from pipecheckkk_ai.decision.qwen2_5_vl_3b_instruct_awq.adapter import (
     Qwen25Vl3BAwqProvider,
 )
 from pipecheckkk_ai.local_planner import LocalFreeSpacePlanner
+from pipecheckkk_ai.navigation import (
+    NavigationRouter,
+    NavigationStatus,
+    NavigationVersion,
+)
 from pipecheckkk_ai.model_registry import get_model_spec, model_files_present
 from pipecheckkk_ai.models import (
     ActiveModelStatus,
     AgentDecision,
     AgentEvent,
     ApiModel,
-    CameraDriveStepResult,
     CommandBridgeStatus,
-    DriveCommand,
     DriveObservation,
     DriveStatus,
     MissionState,
@@ -46,21 +49,39 @@ from pipecheckkk_ai.progress_summary import (
     ProgressAnnouncementService,
     ProgressEventDetector,
 )
-from pipecheckkk_ai.perception.yolo import (
-    UltralyticsYoloDetector,
-    YoloDetector,
-    YoloPipeline,
-    YoloStreamProducer,
-    fuse_yolo_with_depth,
-)
-from pipecheckkk_ai_v2.policy import NavigationPolicyV2
-from pipecheckkk_ai_v2.router import (
-    NavigationRouter,
-    NavigationStatus,
-    NavigationVersion,
-)
-from pipecheckkk_ai_v3.adapter import CameraUltrasonicPlannerV3
-from pipecheckkk_ai_v4.adapter import ReferenceDetourPlannerV4
+
+
+LOGGER = logging.getLogger(__name__)
+
+
+def _parse_front_distance(raw_distance: object) -> float | None:
+    if raw_distance is None:
+        return None
+    if not isinstance(raw_distance, (int, float)) or isinstance(raw_distance, bool):
+        raise RuntimeError("invalid ultrasonic distance from Pi Edge")
+    distance_m = float(raw_distance)
+    if not math.isfinite(distance_m) or distance_m < 0.0:
+        raise RuntimeError("invalid ultrasonic distance from Pi Edge")
+    return distance_m
+
+
+def _validate_v2_imu_status(imu_status: dict[str, object]) -> None:
+    expected = {
+        "yawStepDeg": 10.0,
+        "yawLimitDeg": 35.0,
+        "pitchStopDeg": 35.0,
+        "warningPitchDeg": 34.0,
+        "rollStopDeg": 45.0,
+    }
+    for key, required in expected.items():
+        value = imu_status.get(key)
+        if (
+            not isinstance(value, (int, float))
+            or isinstance(value, bool)
+            or not math.isfinite(float(value))
+            or float(value) != required
+        ):
+            raise RuntimeError("Pi Edge violates the fixed V2 IMU contract")
 
 
 class StartMissionRequest(ApiModel):
@@ -72,25 +93,9 @@ class BlockedMissionRequest(ApiModel):
     retry_count: int
 
 
-class CameraStepRequest(ApiModel):
-    snapshot_url: str = "http://192.168.100.246:8081/snapshot.jpg"
-    ultrasonic_distance_m: float | None = None
-
-
-class NavigationVersionRequest(ApiModel):
-    version: NavigationVersion
-
-
 class NavigationStatusResponse(ApiModel):
-    active_version: NavigationVersion
-    v1_available: bool
-    v2_available: bool
-    v3_available: bool
-    v4_available: bool
-    v1_label: str
-    v2_label: str
-    v3_label: str
-    v4_label: str
+    active_version: NavigationVersion = NavigationVersion.V2
+    label: str = "V2 Depth + Pi IMU"
 
 
 class DefectProgressRequest(ApiModel):
@@ -116,17 +121,7 @@ class UnavailableProgressProvider:
 
 
 def navigation_status_response(status: NavigationStatus) -> NavigationStatusResponse:
-    return NavigationStatusResponse(
-        active_version=status.active_version,
-        v1_available=status.v1_available,
-        v2_available=status.v2_available,
-        v3_available=status.v3_available,
-        v4_available=status.v4_available,
-        v1_label=status.v1_label,
-        v2_label=status.v2_label,
-        v3_label=status.v3_label,
-        v4_label=status.v4_label,
-    )
+    return NavigationStatusResponse(active_version=status.active_version, label=status.label)
 
 
 def fetch_snapshot(url: str) -> bytes:
@@ -223,43 +218,28 @@ def create_app(
     agent: IntegratedAgent | None = None,
     *,
     perception_provider: PerceptionProvider | None = None,
-    yolo_detector: YoloDetector | None = None,
-    yolo_pipeline: YoloPipeline | None = None,
     snapshot_fetcher: Callable[[str], bytes] | None = None,
     command_bridge: CommandBridge | None = None,
     auto_drive_loop: bool = False,
     preload_perception: bool = False,
+    preload_progress: bool = False,
     navigation_router: NavigationRouter | None = None,
     progress_provider: ProgressAnnouncementProvider | None = None,
     drive_loop_interval_s: float = 0.10,
     drive_snapshot_url: str = "http://192.168.100.246:8081/snapshot.jpg",
-    yolo_stream_fps: float = 20.0,
 ) -> FastAPI:
-    if yolo_detector is not None and yolo_pipeline is not None:
-        raise ValueError("inject either yolo_detector or yolo_pipeline, not both")
     mission_agent = agent or IntegratedAgent()
-    active_perception = perception_provider or create_perception_provider("depth-freespace")
+    active_perception = perception_provider or create_perception_provider()
     active_snapshot_fetcher = snapshot_fetcher or fetch_snapshot
-    active_yolo_pipeline = yolo_pipeline or YoloPipeline(
-        yolo_detector
-        or UltralyticsYoloDetector(
-            model=os.environ.get("PIPECHECKKK_YOLO_MODEL", "models/yolo11n.pt")
-        )
-    )
-    active_yolo_producer = YoloStreamProducer(
-        active_yolo_pipeline,
-        active_snapshot_fetcher,
-        drive_snapshot_url,
-        target_fps=yolo_stream_fps,
-    )
     drive_controller = DriveController()
     local_planner = LocalFreeSpacePlanner()
-    active_navigation = navigation_router or NavigationRouter(v1=local_planner, v2=None)
+    active_navigation = navigation_router or NavigationRouter(base=local_planner)
     drive_status = DriveStatus(
         loop_mode="continuous" if auto_drive_loop and command_bridge is not None else "manual-step",
         control_mode="real-motor" if command_bridge is not None else "simulation-no-motor",
         decision_model=active_navigation.decision_model,
     )
+    mission_agent.snapshot.control_mode = drive_status.control_mode
     hub = EventHub()
     active_progress_provider = progress_provider or UnavailableProgressProvider()
 
@@ -289,8 +269,6 @@ def create_app(
     app.state.local_planner = local_planner
     app.state.navigation_router = active_navigation
     app.state.perception_provider = active_perception
-    app.state.yolo_pipeline = active_yolo_pipeline
-    app.state.yolo_stream_producer = active_yolo_producer
     app.state.command_bridge = command_bridge
     app.state.autonomy_task = None
     app.state.heartbeat_task = None
@@ -310,16 +288,21 @@ def create_app(
     }
 
     @app.on_event("startup")
-    async def preload_active_perception() -> None:
-        if not preload_perception:
-            return
-        load_perception = getattr(active_perception, "load", None)
-        if callable(load_perception):
-            await asyncio.to_thread(load_perception)
-        app.state.perception_loaded = True
+    async def preload_active_models() -> None:
+        if preload_perception:
+            load_perception = getattr(active_perception, "load", None)
+            if callable(load_perception):
+                await asyncio.to_thread(load_perception)
+            app.state.perception_loaded = True
+        if preload_progress:
+            load_progress = getattr(active_progress_provider, "load", None)
+            if callable(load_progress):
+                await asyncio.to_thread(load_progress)
 
     def publish_new_events(start_index: int, snapshot: MissionSnapshot) -> None:
-        for event in mission_agent.events[start_index:]:
+        added_count = mission_agent.event_cursor - start_index
+        new_events = mission_agent.events[-added_count:] if added_count > 0 else []
+        for event in new_events:
             hub.publish({"type": "agent.event", "event": _dump(event)})
         hub.publish({"type": "mission.snapshot", "mission": _dump(snapshot)})
 
@@ -355,23 +338,8 @@ def create_app(
             schedule_progress_event(event, mission_agent.snapshot)
 
     async def analyze_frame(image_bytes: bytes):
-        """Depth is authoritative; optional YOLO failures never fail control."""
-        perception = await asyncio.to_thread(active_perception.analyze, image_bytes)
-        try:
-            yolo_frame = await asyncio.to_thread(active_yolo_pipeline.process, image_bytes)
-        except Exception as error:
-            hub.publish({"type": "yolo.detection", "available": False, "error": str(error)})
-            return perception
-        hub.publish(
-            {
-                "type": "yolo.detection",
-                "available": True,
-                "result": yolo_frame.result.model_dump(mode="json", by_alias=True),
-            }
-        )
-        if active_navigation.active_version is NavigationVersion.V3:
-            return perception
-        return fuse_yolo_with_depth(perception, yolo_frame.result)
+        """Run the V2-authoritative Depth Anything perception provider."""
+        return await asyncio.to_thread(active_perception.analyze, image_bytes)
 
     async def run_heartbeat_loop() -> None:
         assert command_bridge is not None
@@ -380,7 +348,7 @@ def create_app(
                 await asyncio.to_thread(command_bridge.heartbeat)
             except RuntimeError as error:
                 if mission_agent.snapshot.state.value == "RUNNING":
-                    event_index = len(mission_agent.events)
+                    event_index = mission_agent.event_cursor
                     failed = mission_agent.fail_system(f"Edge heartbeat 실패: {error}")
                     await progress_service.invalidate(
                         mission_id=failed.mission_id,
@@ -392,20 +360,196 @@ def create_app(
 
     async def run_autonomy_loop() -> None:
         assert command_bridge is not None
+        perception_failure_count = 0
         while mission_agent.snapshot.state.value == "RUNNING":
             try:
                 health_payload = await asyncio.to_thread(command_bridge.health)
                 raw_distance = health_payload.get("frontDistanceM")
-                distance_m = (
-                    float(raw_distance)
-                    if isinstance(raw_distance, (int, float))
-                    else None
-                )
-                image_bytes = await asyncio.to_thread(
-                    active_snapshot_fetcher,
-                    drive_snapshot_url,
-                )
-                perception = await analyze_frame(image_bytes)
+                distance_m = _parse_front_distance(raw_distance)
+                imu_status: dict[str, object] | None = None
+                if active_navigation.active_version is NavigationVersion.V2:
+                    raw_imu = health_payload.get("imu")
+                    if not isinstance(raw_imu, dict):
+                        raise RuntimeError("Pi Edge did not return V2 IMU status")
+                    imu_status = raw_imu
+                    _validate_v2_imu_status(imu_status)
+                    imu_phase = str(imu_status.get("phase", "UNAVAILABLE"))
+                    hub.publish(
+                        {
+                            "type": "imu.status",
+                            "missionId": mission_agent.snapshot.mission_id,
+                            "imu": imu_status,
+                        }
+                    )
+                    if imu_phase == "PIVOT_YAW":
+                        mission_agent.snapshot.agent_action = "V2_YAW_STEP_WAIT"
+                        mission_agent.snapshot.agent_reason = (
+                            f"Pi가 yaw {imu_status.get('yawTargetDeg')}° target까지 "
+                            "50 Hz로 제자리회전 중입니다."
+                        )
+                        hub.publish(
+                            {"type": "mission.snapshot", "mission": _dump(mission_agent.snapshot)}
+                        )
+                        await asyncio.sleep(drive_loop_interval_s)
+                        continue
+                    if imu_phase in {"PITCH_LIMIT_REACHED", "ROLL_LIMIT_REACHED"}:
+                        trigger = str(
+                            imu_status.get("advanceLimitTrigger")
+                            or ("ROLL" if imu_phase == "ROLL_LIMIT_REACHED" else "PITCH")
+                        )
+                        trigger_data = {
+                            "trigger": trigger,
+                            "pitchDeg": imu_status.get("pitchDeg"),
+                            "rollDeg": imu_status.get("rollDeg"),
+                            "pitchStopDeg": imu_status.get("pitchStopDeg"),
+                            "rollStopDeg": imu_status.get("rollStopDeg"),
+                        }
+                        mission_agent.record_event(
+                            "DECISION",
+                            f"V2 경로 복귀 시작: {trigger}",
+                            trigger_data,
+                        )
+                        imu_status = await asyncio.to_thread(command_bridge.start_imu_recovery)
+                        mission_agent.snapshot.agent_action = "V2_LOCAL_RECOVERY"
+                        limit_reason = "roll ±45°" if trigger == "ROLL" else "pitch ±35°"
+                        mission_agent.snapshot.agent_reason = (
+                            f"{limit_reason} 도달로 Pi yaw→roll→yaw 복귀 시작"
+                        )
+                        hub.publish(
+                            {
+                                "type": "imu.status",
+                                "missionId": mission_agent.snapshot.mission_id,
+                                "imu": imu_status,
+                            }
+                        )
+                        await asyncio.sleep(drive_loop_interval_s)
+                        continue
+                    if imu_phase in {"PRIMARY_YAW", "ROLL_RECOVERY", "FINAL_YAW"}:
+                        mission_agent.snapshot.agent_action = "V2_LOCAL_RECOVERY"
+                        mission_agent.snapshot.agent_reason = f"Pi 50 Hz 자세 복귀 진행 중: {imu_phase}"
+                        hub.publish(
+                            {"type": "mission.snapshot", "mission": _dump(mission_agent.snapshot)}
+                        )
+                        await asyncio.sleep(drive_loop_interval_s)
+                        continue
+                    if imu_phase == "COMPLETED":
+                        imu_status = await asyncio.to_thread(
+                            command_bridge.recalibrate_imu_after_recovery,
+                            100,
+                        )
+                        active_navigation.resume_v2_after_recovery()
+                        mission_agent.snapshot.agent_action = "V2_NORMAL_CRUISE_RESUMED"
+                        mission_agent.snapshot.agent_reason = (
+                            "yaw→roll→yaw 원래 경로 복귀와 IMU 재기준 설정을 완료해 "
+                            "정상 탐사주행을 재개합니다."
+                        )
+                        hub.publish(
+                            {
+                                "type": "imu.status",
+                                "missionId": mission_agent.snapshot.mission_id,
+                                "imu": imu_status,
+                            }
+                        )
+                        hub.publish(
+                            {"type": "mission.snapshot", "mission": _dump(mission_agent.snapshot)}
+                        )
+                        await asyncio.sleep(drive_loop_interval_s)
+                        continue
+                    if imu_phase in {"ERROR", "UNAVAILABLE", "UNCALIBRATED"}:
+                        raise RuntimeError(f"V2 Pi IMU is not safe for control: {imu_phase}")
+                    obstacle_preempted = active_navigation.should_preempt_v2_obstacle(distance_m)
+
+                    if obstacle_preempted:
+                        await asyncio.to_thread(
+                            command_bridge.hold_stop,
+                            "V2_ULTRASONIC_10CM_PREEMPT",
+                        )
+                        mission_agent.snapshot.agent_action = "V2_OBSTACLE_PRESTOP"
+                        mission_agent.snapshot.agent_reason = (
+                            f"전방 초음파 {distance_m:.3f}m가 0.10m 이하라 "
+                            "Depth 분석 전에 먼저 정지합니다."
+                        )
+                        hub.publish(
+                            {
+                                "type": "mission.snapshot",
+                                "mission": _dump(mission_agent.snapshot),
+                            }
+                        )
+                    raw_yaw = imu_status.get("yawDeg")
+                    yaw_deg = (
+                        float(raw_yaw)
+                        if isinstance(raw_yaw, (int, float)) and not isinstance(raw_yaw, bool)
+                        else None
+                    )
+                    if (
+                        not obstacle_preempted
+                        and active_navigation.should_trigger_v2_yaw_drift_recovery(
+                            yaw_deg,
+                            imu_phase=imu_phase,
+                        )
+                    ):
+                        await asyncio.to_thread(
+                            command_bridge.hold_stop,
+                            "V2_NORMAL_YAW_DRIFT_15DEG",
+                        )
+                        active_navigation.begin_v2_yaw_drift_recovery()
+                        mission_agent.record_event(
+                            "DECISION",
+                            "V2 정상주행 yaw 편차 경로 복귀 시작",
+                            {
+                                "yawDeg": yaw_deg,
+                                "yawDriftTriggerDeg": 15.0,
+                                "reference": "MISSION_START_CALIBRATION",
+                            },
+                        )
+                        imu_status = await asyncio.to_thread(command_bridge.start_imu_recovery)
+                        mission_agent.snapshot.agent_action = "V2_YAW_DRIFT_RECOVERY"
+                        mission_agent.snapshot.agent_reason = (
+                            f"Mission 시작 기준 yaw에서 {yaw_deg:.2f}° 편차가 발생해 "
+                            "yaw→roll→yaw 경로 복귀를 시작합니다."
+                        )
+                        hub.publish(
+                            {
+                                "type": "imu.status",
+                                "missionId": mission_agent.snapshot.mission_id,
+                                "imu": imu_status,
+                            }
+                        )
+                        hub.publish(
+                            {"type": "mission.snapshot", "mission": _dump(mission_agent.snapshot)}
+                        )
+                        await asyncio.sleep(drive_loop_interval_s)
+
+                        continue
+                try:
+                    image_bytes = await asyncio.to_thread(
+                        active_snapshot_fetcher,
+                        drive_snapshot_url,
+
+                    )
+                    perception = await analyze_frame(image_bytes)
+                except Exception as error:
+                    perception_failure_count += 1
+                    await asyncio.to_thread(
+                        command_bridge.hold_stop,
+                        "TRANSIENT_PERCEPTION_FAILURE",
+                    )
+                    hub.publish(
+                        {
+                            "type": "perception.retry",
+                            "attempt": perception_failure_count,
+                            "maxAttempts": 3,
+                            "error": str(error),
+                        }
+                    )
+                    if perception_failure_count < 3:
+                        await asyncio.sleep(drive_loop_interval_s)
+                        continue
+                    raise RuntimeError(
+                        "카메라/Depth 인식이 3회 연속 실패했습니다: "
+                        f"{error}"
+                    ) from error
+                perception_failure_count = 0
                 observation = DriveObservation(
                     center_error=perception.center_error,
                     perception_confidence=perception.confidence,
@@ -413,19 +557,81 @@ def create_app(
                     ultrasonic_distance_m=distance_m,
                     perception_model=perception.model_name,
                 )
-                plan = active_navigation.plan(
-                    perception,
-                    ultrasonic_distance_m=distance_m,
-                )
+                if active_navigation.active_version is NavigationVersion.V2:
+                    plan = active_navigation.plan(
+                        perception,
+                        ultrasonic_distance_m=distance_m,
+                        imu_status=imu_status,
+                    )
+                else:
+                    plan = active_navigation.plan(
+                        perception,
+                        ultrasonic_distance_m=distance_m,
+                    )
                 mission_agent.snapshot.agent_action = plan.action
                 mission_agent.snapshot.agent_reason = plan.reason
+                if plan.action.startswith("V2_YAW_STEP_") or plan.action in {
+                    "V2_YAW_ASSESS",
+                    "V2_DIRECTION_ASSESS",
+                }:
+                    if plan.action == "V2_DIRECTION_ASSESS":
+                        await asyncio.to_thread(
+                            command_bridge.hold_stop,
+                            "V2_DIRECTION_ASSESS",
+                        )
+                    if plan.action in {"V2_YAW_STEP_LEFT", "V2_YAW_STEP_RIGHT"}:
+                        direction = "LEFT" if plan.action.endswith("LEFT") else "RIGHT"
+                        imu_status = await asyncio.to_thread(
+                            command_bridge.start_imu_yaw_step,
+                            direction,
+                        )
+                    drive_status.perception_model = perception.model_name
+                    drive_status.decision_model = active_navigation.decision_model
+                    drive_status.latest_observation = observation.model_copy(deep=True)
+                    drive_status.latest_perception = perception.model_copy(deep=True)
+                    drive_status.latest_plan = plan.model_copy(deep=True)
+                    drive_status.latest_command = None
+                    observe_progress_drive(perception, plan)
+                    mission_id = mission_agent.snapshot.mission_id
+                    hub.publish(
+                        {
+                            "type": "perception.result",
+                            "missionId": mission_id,
+                            "perception": _dump(perception),
+                            "observation": _dump(observation),
+                        }
+                    )
+                    hub.publish(
+                        {"type": "planner.decision", "missionId": mission_id, "plan": _dump(plan)}
+                    )
+                    if imu_status is not None:
+                        hub.publish(
+                            {"type": "imu.status", "missionId": mission_id, "imu": imu_status}
+                        )
+                    hub.publish(
+                        {"type": "mission.snapshot", "mission": _dump(mission_agent.snapshot)}
+                    )
+                    await asyncio.sleep(drive_loop_interval_s)
+                    continue
                 command = drive_controller.compute_local_plan(
                     observation,
                     plan,
                     decision_model=active_navigation.decision_model,
                 )
+                if (
+                    plan.action == "V2_PITCH_ADVANCE"
+                    and imu_status is not None
+                    and imu_status.get("phase") in {"READY", "YAW_STEP_REACHED"}
+                ):
+                    imu_status = await asyncio.to_thread(command_bridge.start_imu_pitch_guard)
+                    hub.publish(
+                        {
+                            "type": "imu.status",
+                            "missionId": mission_agent.snapshot.mission_id,
+                            "imu": imu_status,
+                        }
+                    )
                 command.control_mode = "real-motor"
-                await asyncio.to_thread(command_bridge.heartbeat)
                 ack = await asyncio.to_thread(command_bridge.dispatch, command)
                 drive_status.perception_model = perception.model_name
                 drive_status.decision_model = active_navigation.decision_model
@@ -434,15 +640,21 @@ def create_app(
                 drive_status.latest_plan = plan.model_copy(deep=True)
                 drive_status.latest_command = command.model_copy(deep=True)
                 observe_progress_drive(perception, plan)
+                mission_id = mission_agent.snapshot.mission_id
                 hub.publish(
                     {
                         "type": "perception.result",
+                        "missionId": mission_id,
                         "perception": _dump(perception),
                         "observation": _dump(observation),
                     }
                 )
-                hub.publish({"type": "planner.decision", "plan": _dump(plan)})
-                hub.publish({"type": "drive.command", "command": _dump(command)})
+                hub.publish(
+                    {"type": "planner.decision", "missionId": mission_id, "plan": _dump(plan)}
+                )
+                hub.publish(
+                    {"type": "drive.command", "missionId": mission_id, "command": _dump(command)}
+                )
                 hub.publish({"type": "edge.ack", "ack": _dump(ack)})
                 hub.publish(
                     {"type": "mission.snapshot", "mission": _dump(mission_agent.snapshot)}
@@ -450,12 +662,13 @@ def create_app(
             except asyncio.CancelledError:
                 raise
             except Exception as error:
+                LOGGER.exception("Autonomy loop failed; stopping and disarming the motor edge")
                 try:
                     await asyncio.to_thread(command_bridge.stop_and_disarm, "AUTONOMY_LOOP_FAILED")
                 except Exception:
                     pass
                 if mission_agent.snapshot.state.value == "RUNNING":
-                    event_index = len(mission_agent.events)
+                    event_index = mission_agent.event_cursor
                     failed = mission_agent.fail_system(f"자동주행 루프 실패: {error}")
                     await progress_service.invalidate(
                         mission_id=failed.mission_id,
@@ -480,7 +693,6 @@ def create_app(
 
     @app.on_event("shutdown")
     async def shutdown_autonomy() -> None:
-        await asyncio.to_thread(active_yolo_producer.stop)
         await stop_autonomy_loop()
         if command_bridge is not None and command_bridge.status.armed:
             try:
@@ -574,137 +786,11 @@ def create_app(
     async def navigation_status() -> NavigationStatusResponse:
         return navigation_status_response(active_navigation.status())
 
-    @app.put("/api/navigation", response_model=NavigationStatusResponse)
-    async def select_navigation(request: NavigationVersionRequest) -> NavigationStatusResponse:
-        if mission_agent.snapshot.state.value != "IDLE":
-            raise HTTPException(
-                status_code=409,
-                detail="주행 버전은 임무 시작 전에만 변경할 수 있습니다.",
-            )
-        try:
-            status = active_navigation.select(request.version)
-        except RuntimeError as error:
-            raise HTTPException(status_code=409, detail=str(error)) from error
-        drive_status.decision_model = active_navigation.decision_model
-        drive_status.latest_plan = None
-        drive_status.latest_command = None
-        hub.publish(
-            {
-                "type": "navigation.version",
-                "navigation": navigation_status_response(status).model_dump(
-                    mode="json", by_alias=True
-                ),
-            }
-        )
-        return navigation_status_response(status)
-
-    @app.get("/api/vision/yolo")
-    async def yolo_status():
-        return active_yolo_pipeline.status()
-
-    @app.get("/api/vision/yolo-stream.mjpg")
-    async def yolo_stream(once: bool = False) -> StreamingResponse:
-        async def frames():
-            active_yolo_producer.start()
-            sequence = 0
-            while True:
-                item = await asyncio.to_thread(
-                    active_yolo_producer.wait_for_frame,
-                    after_sequence=sequence,
-                    timeout=1.0,
-                )
-                if item is None:
-                    if once:
-                        return
-                    continue
-                sequence, jpeg = item
-                yield (
-                    b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: "
-                    + str(len(jpeg)).encode("ascii")
-                    + b"\r\n\r\n"
-                    + jpeg
-                    + b"\r\n"
-                )
-                if once:
-                    return
-
-        return StreamingResponse(
-            frames(),
-            media_type="multipart/x-mixed-replace; boundary=frame",
-        )
-
     @app.get("/api/edge", response_model=CommandBridgeStatus)
     async def edge_status() -> CommandBridgeStatus:
         if command_bridge is None:
             return CommandBridgeStatus(control_mode="simulation-no-motor")
         return command_bridge.status.model_copy(deep=True)
-
-    @app.post("/api/drive/step", response_model=DriveCommand)
-    async def drive_step(observation: DriveObservation) -> DriveCommand:
-        if mission_agent.snapshot.state.value != "RUNNING":
-            raise HTTPException(status_code=409, detail="진행 중인 임무에서만 주행할 수 있습니다.")
-        command = drive_controller.compute(observation, dt_s=0.1)
-        if command_bridge is not None:
-            command.control_mode = "real-motor"
-            command_bridge.heartbeat()
-            ack = command_bridge.dispatch(command)
-            hub.publish({"type": "edge.ack", "ack": _dump(ack)})
-        drive_status.latest_observation = observation.model_copy(deep=True)
-        drive_status.latest_command = command.model_copy(deep=True)
-        hub.publish({"type": "drive.command", "command": _dump(command)})
-        return command
-
-    @app.post("/api/drive/camera-step", response_model=CameraDriveStepResult)
-    async def camera_drive_step(request: CameraStepRequest) -> CameraDriveStepResult:
-        if mission_agent.snapshot.state.value != "RUNNING":
-            raise HTTPException(status_code=409, detail="진행 중인 임무에서만 주행할 수 있습니다.")
-        try:
-            image_bytes = await asyncio.to_thread(
-                active_snapshot_fetcher,
-                request.snapshot_url,
-            )
-            perception = await analyze_frame(image_bytes)
-        except Exception as error:
-            raise HTTPException(status_code=503, detail=f"카메라 인식 실패: {error}") from error
-
-        observation = DriveObservation(
-            center_error=perception.center_error,
-            perception_confidence=perception.confidence,
-            frame_age_s=0.0,
-            ultrasonic_distance_m=request.ultrasonic_distance_m,
-            perception_model=perception.model_name,
-        )
-        plan = active_navigation.plan(
-            perception,
-            ultrasonic_distance_m=request.ultrasonic_distance_m,
-        )
-        command = drive_controller.compute_local_plan(
-            observation,
-            plan,
-            decision_model=active_navigation.decision_model,
-        )
-        if command_bridge is not None:
-            command.control_mode = "real-motor"
-            command_bridge.heartbeat()
-            ack = command_bridge.dispatch(command)
-            hub.publish({"type": "edge.ack", "ack": _dump(ack)})
-        drive_status.perception_model = perception.model_name
-        drive_status.decision_model = active_navigation.decision_model
-        drive_status.latest_observation = observation.model_copy(deep=True)
-        drive_status.latest_perception = perception.model_copy(deep=True)
-        drive_status.latest_plan = plan.model_copy(deep=True)
-        drive_status.latest_command = command.model_copy(deep=True)
-        observe_progress_drive(perception, plan)
-        hub.publish(
-            {
-                "type": "perception.result",
-                "perception": _dump(perception),
-                "observation": _dump(observation),
-            }
-        )
-        hub.publish({"type": "planner.decision", "plan": _dump(plan)})
-        hub.publish({"type": "drive.command", "command": _dump(command)})
-        return CameraDriveStepResult(perception=perception, command=command)
 
     @app.post("/api/mission/start", response_model=MissionSnapshot)
     async def start_mission(request: StartMissionRequest) -> MissionSnapshot:
@@ -714,20 +800,36 @@ def create_app(
                 detail="새 임무를 시작하려면 현재 임무를 먼저 초기화해야 합니다.",
             )
         active_navigation.reset()
+        drive_controller.reset()
         progress_detector.reset()
         app.state.progress_defect_ids.clear()
         app.state.progress_defect_last_accepted = 0.0
-        event_index = len(mission_agent.events)
+        drive_status.latest_observation = None
+        drive_status.latest_perception = None
+        drive_status.latest_plan = None
+        drive_status.latest_command = None
+        event_index = mission_agent.event_cursor
         snapshot = mission_agent.start_mission(request.area)
         if command_bridge is not None:
             assert snapshot.mission_id is not None
             try:
+                if active_navigation.active_version is NavigationVersion.V2:
+                    imu_health = await asyncio.to_thread(command_bridge.health)
+                    imu_payload = imu_health.get("imu")
+                    if not isinstance(imu_payload, dict) or not bool(
+                        imu_payload.get("available")
+                    ):
+                        raise RuntimeError("V2 requires an available Pi MPU6050 IMU")
+                    _validate_v2_imu_status(imu_payload)
                 load_perception = getattr(active_perception, "load", None)
                 if callable(load_perception):
                     await asyncio.to_thread(load_perception)
                     app.state.perception_loaded = True
+                if active_navigation.active_version is NavigationVersion.V2:
+                    await asyncio.to_thread(command_bridge.calibrate_imu, 100)
                 command_bridge.arm(snapshot.mission_id)
             except RuntimeError as error:
+
                 try:
                     command_bridge.stop_and_disarm("EDGE_PREFLIGHT_FAILED")
                 except RuntimeError:
@@ -753,7 +855,7 @@ def create_app(
 
     @app.post("/api/mission/telemetry", response_model=AgentDecision)
     async def telemetry(observation: TelemetryObservation) -> AgentDecision:
-        event_index = len(mission_agent.events)
+        event_index = mission_agent.event_cursor
         try:
             decision = mission_agent.evaluate_telemetry(observation)
         except ValueError as error:
@@ -775,7 +877,7 @@ def create_app(
 
     @app.post("/api/mission/blocked", response_model=MissionSnapshot)
     async def blocked(request: BlockedMissionRequest) -> MissionSnapshot:
-        event_index = len(mission_agent.events)
+        event_index = mission_agent.event_cursor
         try:
             snapshot = mission_agent.fail_blocked(request.reason, request.retry_count)
         except ValueError as error:
@@ -798,7 +900,7 @@ def create_app(
 
     @app.post("/api/mission/complete", response_model=MissionSnapshot)
     async def complete() -> MissionSnapshot:
-        event_index = len(mission_agent.events)
+        event_index = mission_agent.event_cursor
         try:
             snapshot = mission_agent.complete_mission()
         except ValueError as error:
@@ -816,13 +918,36 @@ def create_app(
     @app.post("/api/mission/reset", response_model=MissionSnapshot)
     async def reset() -> MissionSnapshot:
         await stop_autonomy_loop()
+        if command_bridge is not None and command_bridge.status.armed:
+            await asyncio.to_thread(command_bridge.stop_and_disarm, "MISSION_RESET")
+        if (
+            command_bridge is not None
+            and active_navigation.active_version is NavigationVersion.V2
+        ):
+            try:
+                await asyncio.to_thread(command_bridge.reset_imu)
+            except RuntimeError as error:
+                raise HTTPException(
+                    status_code=503,
+                    detail=f"V2 IMU 초기화 실패: {error}",
+                ) from error
+        if command_bridge is not None:
+            command_bridge.reset_session()
         try:
             snapshot = mission_agent.reset()
         except ValueError as error:
             raise HTTPException(status_code=409, detail=str(error)) from error
+        active_navigation.reset()
+        drive_controller.reset()
         progress_detector.reset()
         app.state.progress_defect_ids.clear()
         app.state.progress_defect_last_accepted = 0.0
+        drive_status.latest_observation = None
+        drive_status.latest_perception = None
+        drive_status.latest_plan = None
+        drive_status.latest_command = None
+        snapshot.control_mode = drive_status.control_mode
+        mission_agent.snapshot.control_mode = drive_status.control_mode
         await progress_service.reset()
         hub.publish({"type": "mission.snapshot", "mission": _dump(snapshot)})
         return snapshot
@@ -831,66 +956,27 @@ def create_app(
     async def events(websocket: WebSocket) -> None:
         await stream_events(websocket, mission_agent, hub, progress_service)
 
+
     return app
 
 
 def create_runtime_app() -> FastAPI:
     edge_url = os.environ.get("PIPECHECKKK_EDGE_URL", "").strip()
     edge_token = os.environ.get("PIPECHECKKK_EDGE_TOKEN", "").strip()
-    if bool(edge_url) != bool(edge_token):
+    if not edge_url or not edge_token:
         raise RuntimeError(
-            "PIPECHECKKK_EDGE_URL and PIPECHECKKK_EDGE_TOKEN must be configured together"
+            "real-motor runtime requires both PIPECHECKKK_EDGE_URL "
+            "and PIPECHECKKK_EDGE_TOKEN"
         )
-    bridge = (
-        CommandBridge(HttpEdgeClient(edge_url, edge_token))
-        if edge_url and edge_token
-        else None
-    )
-    v2_weight = Path(
-        os.environ.get(
-            "PIPECHECKKK_NAVIGATION_V2_MODEL",
-            "models/navigation-v2/navigation_policy.pt",
-        )
-    ).expanduser()
-    requested_navigation = NavigationVersion(
-        os.environ.get("PIPECHECKKK_NAVIGATION_VERSION", "v1").strip().lower()
-    )
-    v2_policy = None
-    if v2_weight.is_file():
-        try:
-            from pipecheckkk_ai_v2.neural import TorchPolicyPredictor
-
-            v2_policy = NavigationPolicyV2(
-                predictor=TorchPolicyPredictor.from_file(v2_weight),
-                model_name=v2_weight.stem,
-            )
-        except Exception as error:
-            warnings.warn(
-                f"V2 navigation model could not be loaded; V1 remains available: {error}",
-                RuntimeWarning,
-                stacklevel=2,
-            )
-    if requested_navigation is NavigationVersion.V2 and v2_policy is None:
-        if not v2_weight.is_file():
-            warnings.warn(
-                f"V2 navigation model is missing at {v2_weight}; starting with V1.",
-                RuntimeWarning,
-                stacklevel=2,
-            )
-        requested_navigation = NavigationVersion.V1
-    navigation_router = NavigationRouter(
-        v1=LocalFreeSpacePlanner(),
-        v2=v2_policy,
-        v3=CameraUltrasonicPlannerV3(),
-        v4=ReferenceDetourPlannerV4(),
-        initial=requested_navigation,
-    )
+    bridge = CommandBridge(HttpEdgeClient(edge_url, edge_token))
+    navigation_router = NavigationRouter(base=LocalFreeSpacePlanner())
     return create_app(
         command_bridge=bridge,
         navigation_router=navigation_router,
         progress_provider=Qwen25Vl3BAwqProvider(),
         auto_drive_loop=bridge is not None,
         preload_perception=True,
+        preload_progress=True,
         drive_snapshot_url=os.environ.get(
             "PIPECHECKKK_CAMERA_SNAPSHOT_URL",
             "http://192.168.100.246:8081/snapshot.jpg",

@@ -8,14 +8,21 @@ from edge.motor.local_safety import CommandAck, LocalSafetySupervisor, MotorComm
 
 
 class EdgeCommandService:
-    def __init__(self, safety: LocalSafetySupervisor, *, token: str) -> None:
+    def __init__(
+        self,
+        safety: LocalSafetySupervisor,
+        *,
+        token: str,
+        imu: Any | None = None,
+    ) -> None:
         if not token:
             raise ValueError("edge command token must not be empty")
         self.safety = safety
         self._token = token
+        self.imu = imu
 
     def health(self) -> dict[str, object]:
-        return {
+        payload: dict[str, object] = {
             "ok": True,
             "service": "pipecheckkk-edge-motor",
             "controlMode": "real-motor",
@@ -26,6 +33,100 @@ class EdgeCommandService:
             "ultrasonicStopM": self.safety.ultrasonic_stop_m,
             "lastSequence": self.safety.last_sequence,
         }
+        payload["imu"] = (
+            self.imu.status()
+            if self.imu is not None
+            else {"available": False, "calibrated": False, "phase": "UNAVAILABLE"}
+        )
+        return payload
+
+    def imu_calibrate(
+        self,
+        token: str,
+        payload: dict[str, Any],
+    ) -> tuple[int, dict[str, object]]:
+        if not self._authorized(token):
+            return self._unauthorized()
+        if self.imu is None:
+            return 409, {"ok": False, "reason": "IMU_UNAVAILABLE"}
+        if self.safety.armed:
+            imu_phase = self.imu.status().get("phase")
+            if imu_phase != "COMPLETED":
+                return 409, {"ok": False, "reason": "DISARM_BEFORE_IMU_CALIBRATION"}
+        raw_samples = payload.get("samples", 100)
+        if not isinstance(raw_samples, int) or not 2 <= raw_samples <= 500:
+            return 400, {"ok": False, "reason": "INVALID_CALIBRATION_SAMPLES"}
+        try:
+            return 200, dict(self.imu.calibrate(samples=raw_samples))
+        except Exception as error:
+            self.safety.disarm("IMU_CALIBRATION_FAILED")
+            return 409, {
+                "ok": False,
+                "reason": "IMU_CALIBRATION_FAILED",
+                "detail": str(error),
+            }
+
+    def imu_start_yaw_step(
+        self,
+        token: str,
+        payload: dict[str, Any],
+    ) -> tuple[int, dict[str, object]]:
+        if not self._authorized(token):
+            return self._unauthorized()
+        if self.imu is None:
+            return 409, {"ok": False, "reason": "IMU_UNAVAILABLE"}
+        direction = payload.get("direction")
+        if direction not in {"LEFT", "RIGHT"}:
+            self.safety.stop_motion("IMU_YAW_STEP_INVALID_DIRECTION")
+            return 400, {"ok": False, "reason": "IMU_YAW_STEP_INVALID_DIRECTION"}
+        try:
+            return 200, dict(self.imu.start_yaw_step(direction))
+        except Exception as error:
+            self.safety.stop_motion("IMU_YAW_STEP_REJECTED")
+            return 409, {
+                "ok": False,
+                "reason": "IMU_YAW_STEP_REJECTED",
+                "detail": str(error),
+            }
+
+    def imu_start_pitch_guard(self, token: str) -> tuple[int, dict[str, object]]:
+        if not self._authorized(token):
+            return self._unauthorized()
+        if self.imu is None:
+            return 409, {"ok": False, "reason": "IMU_UNAVAILABLE"}
+        try:
+            return 200, dict(self.imu.start_pitch_guard())
+        except Exception as error:
+            self.safety.stop_motion("IMU_PITCH_GUARD_REJECTED")
+            return 409, {
+                "ok": False,
+                "reason": "IMU_PITCH_GUARD_REJECTED",
+                "detail": str(error),
+            }
+
+    def imu_start_recovery(self, token: str) -> tuple[int, dict[str, object]]:
+        if not self._authorized(token):
+            return self._unauthorized()
+        if self.imu is None:
+            return 409, {"ok": False, "reason": "IMU_UNAVAILABLE"}
+        try:
+            return 200, dict(self.imu.start_recovery())
+        except Exception as error:
+            self.safety.stop_motion("IMU_RECOVERY_REJECTED")
+            return 409, {
+                "ok": False,
+                "reason": "IMU_RECOVERY_REJECTED",
+                "detail": str(error),
+            }
+
+    def imu_reset(self, token: str) -> tuple[int, dict[str, object]]:
+        if not self._authorized(token):
+            return self._unauthorized()
+        if self.imu is None:
+            return 409, {"ok": False, "reason": "IMU_UNAVAILABLE"}
+        if self.safety.armed:
+            return 409, {"ok": False, "reason": "DISARM_BEFORE_IMU_RESET"}
+        return 200, dict(self.imu.reset())
 
     def arm(self, token: str) -> tuple[int, dict[str, object]]:
         if not self._authorized(token):
@@ -79,7 +180,40 @@ class EdgeCommandService:
                 "appliedRightSpeed": 0.0,
                 "timestamp": current.isoformat(),
             }
-        ack = self.safety.apply(command, now=current)
+        with self.safety.safety_lock:
+            if command.action.startswith("V2_"):
+                if self.imu is None:
+                    self.safety.disarm("V2_IMU_UNAVAILABLE")
+                    return 409, self._rejected_command(
+                        command, current, "V2_IMU_UNAVAILABLE"
+                    )
+                imu_phase = str(self.imu.status().get("phase", "UNAVAILABLE"))
+                if command.action in {"V2_PIVOT_LEFT", "V2_PIVOT_RIGHT"}:
+                    if imu_phase != "READY":
+                        self.safety.disarm("V2_PIVOT_INTERLOCK")
+                        return 409, self._rejected_command(
+                            command, current, "V2_PIVOT_INTERLOCK"
+                        )
+                elif command.action == "V2_PITCH_ADVANCE":
+                    if imu_phase in {"PITCH_LIMIT_REACHED", "ROLL_LIMIT_REACHED"}:
+                        command = MotorCommand(
+                            command_id=command.command_id,
+                            mission_id=command.mission_id,
+                            sequence=command.sequence,
+                            action="STOP",
+                            left_speed=0.0,
+                            right_speed=0.0,
+                            issued_at=command.issued_at,
+                            expires_at=command.expires_at,
+                        )
+                    elif imu_phase != "PITCH_GUARD":
+                        self.safety.disarm("V2_PITCH_GUARD_INTERLOCK")
+                        return 409, self._rejected_command(
+                            command,
+                            current,
+                            "V2_PITCH_GUARD_INTERLOCK",
+                        )
+            ack = self.safety.apply(command, now=current)
         return (200 if ack.accepted else 409), self._ack_dict(ack)
 
     def stop(self, token: str, *, sequence: int = 0) -> tuple[int, dict[str, object]]:
@@ -139,4 +273,20 @@ class EdgeCommandService:
             "appliedLeftSpeed": ack.applied_left_speed,
             "appliedRightSpeed": ack.applied_right_speed,
             "timestamp": ack.timestamp.isoformat(),
+        }
+
+    @staticmethod
+    def _rejected_command(
+        command: MotorCommand,
+        now: datetime,
+        reason: str,
+    ) -> dict[str, object]:
+        return {
+            "commandId": command.command_id,
+            "sequence": command.sequence,
+            "accepted": False,
+            "reason": reason,
+            "appliedLeftSpeed": 0.0,
+            "appliedRightSpeed": 0.0,
+            "timestamp": now.isoformat(),
         }

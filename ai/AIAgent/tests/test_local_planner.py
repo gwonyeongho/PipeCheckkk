@@ -38,9 +38,23 @@ def test_planner_drives_fast_and_centered_when_depth_model_sees_open_corridor() 
     )
 
     assert abs(plan.steering) < 0.08
-    assert plan.throttle > 0.65
+    assert plan.throttle == pytest.approx(0.40)
     assert plan.selected_sector == 4
     assert plan.action == "AI_LOCAL_PLAN"
+
+
+@pytest.mark.parametrize("distance", [float("nan"), float("inf"), -0.01, 0.10])
+def test_local_planner_fails_closed_for_invalid_or_hard_stop_ultrasonic(distance) -> None:
+    planner = LocalFreeSpacePlanner(ema_alpha=1.0)
+
+    plan = planner.plan(
+        perception([0.8] * 9, blocked=0.05),
+        ultrasonic_distance_m=distance,
+    )
+
+    assert plan.action == "STOP"
+    assert plan.throttle == 0.0
+    assert plan.steering == 0.0
 
 
 def test_planner_uses_full_depth_profile_to_steer_toward_open_right_side() -> None:
@@ -70,7 +84,22 @@ def test_high_blockage_commits_to_one_open_side_with_escape_torque() -> None:
 
     assert plan.selected_sector in {0, 1, 2, 6, 7, 8}
     assert abs(plan.steering) == pytest.approx(1.0)
-    assert plan.throttle >= 0.45
+    assert plan.throttle == pytest.approx(0.50)
+    assert "강제 회피" in plan.reason
+
+
+def test_v1_starts_forced_avoidance_at_fifty_percent_vision_risk() -> None:
+    planner = LocalFreeSpacePlanner(ema_alpha=1.0)
+
+    plan = planner.plan(
+        perception(
+            [0.54, 0.64, 0.66, 0.05, 0.01, 0.47, 0.64, 0.56, 0.39],
+            blocked=0.50,
+        ),
+        ultrasonic_distance_m=None,
+    )
+
+    assert abs(plan.steering) == pytest.approx(1.0)
     assert "강제 회피" in plan.reason
 
 
@@ -98,7 +127,7 @@ def test_planner_recovers_from_full_escape_turn_to_open_center() -> None:
     )
     assert recovery[-1].selected_sector == 4
     assert abs(recovery[-1].steering) < 0.08
-    assert recovery[-1].throttle > 0.65
+    assert recovery[-1].throttle == pytest.approx(0.40)
 
 
 def test_temporal_depth_memory_prevents_a_single_frame_left_right_flip() -> None:
@@ -114,7 +143,7 @@ def test_temporal_depth_memory_prevents_a_single_frame_left_right_flip() -> None
     assert abs(second.steering - first.steering) <= 0.25 + 1e-9
 
 
-def test_low_model_confidence_reduces_throttle_without_inventing_distance() -> None:
+def test_v1_cruise_throttle_stays_constant_across_safe_confidence_changes() -> None:
     confident_planner = LocalFreeSpacePlanner(ema_alpha=1.0)
     uncertain_planner = LocalFreeSpacePlanner(ema_alpha=1.0)
     profile = [0.65, 0.75, 0.85, 0.90, 0.95, 0.90, 0.85, 0.75, 0.65]
@@ -122,11 +151,12 @@ def test_low_model_confidence_reduces_throttle_without_inventing_distance() -> N
     confident = confident_planner.plan(perception(profile, blocked=0.10, confidence=0.95), ultrasonic_distance_m=None)
     uncertain = uncertain_planner.plan(perception(profile, blocked=0.10, confidence=0.62), ultrasonic_distance_m=None)
 
-    assert uncertain.throttle < confident.throttle
+    assert confident.throttle == pytest.approx(0.40)
+    assert uncertain.throttle == pytest.approx(0.40)
     assert uncertain.confidence == pytest.approx(0.62)
 
 
-def test_close_ultrasonic_reading_does_not_force_stop_in_cylindrical_pipe() -> None:
+def test_close_ultrasonic_reading_forces_hard_stop() -> None:
     planner = LocalFreeSpacePlanner(ema_alpha=1.0)
 
     plan = planner.plan(
@@ -134,5 +164,5 @@ def test_close_ultrasonic_reading_does_not_force_stop_in_cylindrical_pipe() -> N
         ultrasonic_distance_m=0.04,
     )
 
-    assert plan.throttle > 0.0
-    assert plan.action == "AI_LOCAL_PLAN"
+    assert plan.throttle == 0.0
+    assert plan.action == "STOP"
