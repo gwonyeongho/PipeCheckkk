@@ -204,6 +204,9 @@ button:focus-visible, select:focus-visible { outline: 3px solid rgba(79, 124, 24
 .control-play-shape { width: 0; height: 0; flex: 0 0 auto; border-top: 8px solid transparent; border-bottom: 8px solid transparent; border-left: 12px solid currentColor; }
 .control-btn.pause { color: #cc7b00; background: #fff4e2; }.control-btn.resume { color: #25a35a; background: #eaf8f0; }.control-btn.return { justify-content: center; color: #59677d; background: #f1f4f8; }
 .control-grid .control-btn.return { grid-column: auto; }
+/* 점검 종료 — 되돌릴 수 없는 조작이라 두 칸을 다 써서 따로 놓는다. */
+.control-grid .control-btn.finish { grid-column: 1 / -1; justify-content: center; color: #b23c30; background: #fdecea; }
+.control-grid .control-btn.finish:hover:not(:disabled) { background: #fbdfdb; }
 .control-btn.emergency { color: white; background: linear-gradient(135deg, #ec5a4b, #d94133); box-shadow: 0 8px 20px rgba(231,76,60,.18); }
 .direction-control { min-height: 250px; flex: 1; display: grid; place-items: center; }
 .direction-pad { width: 244px; display: grid; grid-template-columns: repeat(3, 72px); grid-template-rows: repeat(3, 72px); gap: 14px; }
@@ -439,6 +442,14 @@ button:focus-visible, select:focus-visible { outline: 3px solid rgba(79, 124, 24
 .emergency-alert-modal h2 { margin: 0; color: #111722; font-size: 22px; font-weight: 800; }
 .emergency-alert-modal p { margin: 12px 0 24px; color: #4e596d; font-size: 14px; font-weight: 600; line-height: 1.65; }
 .emergency-alert-modal button { width: 100%; min-height: 46px; border-radius: 11px; color: #fff; background: #d94334; font-size: 14px; font-weight: 800; cursor: pointer; }
+/* 점검 종료 결과 팝업. 점검 설정 모달의 배경(inspection-setup-backdrop)을 재사용하고
+   내용만 다르게 쌓는다 — 두 팝업이 같은 층에서 같은 느낌으로 뜨게 하려는 것이다. */
+.inspection-result-modal { width: min(420px, 100%); padding: 34px 30px 28px; border: 1px solid #d7deea; border-radius: 20px; background: #fff; box-shadow: 0 24px 70px rgba(27,36,57,.28); text-align: center; }
+.inspection-result-icon { width: 62px; height: 62px; margin: 0 auto 18px; display: grid; place-items: center; border-radius: 50%; color: #1f8a53; background: #eaf8f0; }
+.inspection-result-modal h2 { margin: 0; color: #111722; font-size: 22px; font-weight: 800; }
+.inspection-result-summary { margin: 12px 0 24px; color: #4e596d; font-size: 14px; font-weight: 600; line-height: 1.65; }
+.inspection-result-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.inspection-result-actions button:disabled { opacity: .5; cursor: not-allowed; }
 .toast { position: fixed; z-index: 100; right: 24px; bottom: 24px; padding: 12px 15px; display: flex; align-items: center; gap: 9px; border: 1px solid #dcefe4; border-radius: 11px; color: #218a4d; background: white; box-shadow: 0 14px 35px rgba(24,37,65,.16); font-size: 9px; font-weight: 750; animation: toastIn .25s ease both; }.toast.danger { border-color: #f7d5d1; color: #d94334; }
 .toast.notice-toast { color: #111722; }
 
