@@ -232,7 +232,6 @@
     margin: 1.6mm 0 0.4mm;
   }
   .reading-label:first-of-type { margin-top: 1mm; }
-  .reading-note { font-weight: 400; color: #9ca3af; }
 
   .reading-facts {
     display: flex;
@@ -497,11 +496,12 @@
             <span>심각도 <b class="sev-{{ row.severity_class }}">{{ row.severity_label }}</b></span>
             {%- if row.confidence_label %}<span>신뢰도 <b>{{ row.confidence_label }}</b></span>{% endif %}
           </div>
-          {#- 두 서술을 나란히 싣는다. 합치면 모델이 탐지 라벨에 맞춰 사진 묘사를
-              지어내므로, 어긋남이 드러나도록 출처를 나눠 표시한다. #}
-          <p class="reading-label">탐지 결과</p>
-          <p class="reading-body">{{ row.description }}</p>
-          <p class="reading-label">사진 판독 <span class="reading-note">(탐지 결과를 참고해 사진에서 확인)</span></p>
+          {#- 코드가 만든 「탐지 결과」 문장은 싣지 않는다. "1.6m 지점에서 표면 손상
+              탐지됨. 심각도 심각 등급으로 분류됨. 탐지 신뢰도 99%."는 바로 위
+              `reading-head`(위치·종류)와 `reading-facts`(심각도·신뢰도)를 문장으로
+              다시 쓴 것뿐이어서 같은 값이 한 칸에 두 번 나온다.
+              값은 `observations[].description` 에 그대로 남아 API 로 나간다. #}
+          <p class="reading-label">사진 판독</p>
           <p class="reading-body">{{ row.photo_description }}</p>
           {%- if row.failure_code %}
           <p class="fail">{{ row.failure_code }}</p>
