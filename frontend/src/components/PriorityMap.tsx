@@ -42,13 +42,16 @@ import {
   DETAIL_MIN_ZOOM,
   DETAIL_TILES,
   DONG_FILL,
+  DONG_LABEL_SIZE,
   EMPTY_FC,
   GRADE_COLORS,
   INACTIVE_FILL,
   MAX_BOUNDS_MARGIN_LAT,
   MAX_BOUNDS_MARGIN_LON,
   MIN_ZOOM,
+  dongLabels,
   enrich,
+  type DongLabelBox,
   type EnrichedData,
 } from './priority/geo';
 import {
@@ -57,6 +60,22 @@ import {
   DongListPanel,
   SidoListPanel,
 } from './priority/Panels';
+
+// 브이월드 상세 타일의 페이드인. 동 뷰에서는 이 값을 0 으로 덮어씁니다 —
+// 타일에 동 이름이 구워져 있어서 우리 라벨과 같은 이름이 두 번 겹칩니다.
+// 동 이름끼리 최소로 띄울 간격(px). 0 이면 글자가 맞닿아 두 이름이 한 덩어리로
+// 읽힙니다.
+const LABEL_GAP = 5;
+
+const DETAIL_OPACITY_BY_ZOOM = [
+  'interpolate',
+  ['linear'],
+  ['zoom'],
+  DETAIL_MIN_ZOOM,
+  0,
+  DETAIL_FULL_ZOOM,
+  1,
+] as unknown as number;
 
 export default function PriorityMap({
   active,
@@ -84,6 +103,8 @@ export default function PriorityMap({
   const [dongVersion, setDongVersion] = useState(0);
   const [hoveredDong, setHoveredDong] = useState<string | null>(null);
   const dongCacheRef = useRef<Map<string, DongGeojson['features']>>(new Map());
+  const dongLabelBoxRef = useRef<DongLabelBox[]>([]);
+  const selectedDongRef = useRef<string | null>(null);
   const [history, setHistory] = useState<PriorityHistoryResponse | null>(null);
   const [hovered, setHovered] = useState<string | null>(null);
   const [tooltip, setTooltip] = useState<{ x: number; y: number } | null>(null);
@@ -99,7 +120,7 @@ export default function PriorityMap({
   const hoverIdRef = useRef<number | null>(null);
   // 이벤트 핸들러는 map 생성 시 한 번 등록되므로, 최신 상태를 ref 로 봅니다.
   const viewSidoRef = useRef<string | null>(null);
-  const dongSggRef = useRef<string | null>(null);
+  const dongMapCodeRef = useRef<string | null>(null);
   const selectedCodeRef = useRef<string | null>(null);
   const dongHoverIdRef = useRef<number | null>(null);
   const enrichedRef = useRef<EnrichedData | null>(null);
@@ -187,15 +208,19 @@ export default function PriorityMap({
     return () => controller.abort();
   }, [selectedCode, reloadKey]);
 
+  // 지도에 동을 그리는 기준: 시군구를 고르면 바로 보여 줍니다. dongSgg 는
+  // 우측 패널이 동 목록인지만 가립니다 — 지도와 패널을 따로 두는 이유입니다.
+  const dongMapCode = dongSgg ?? selectedCode;
+
   // 동 경계는 시군구 단위로 처음 필요할 때 받아 캐시합니다 (전국 파일이 6.2 MB).
   useEffect(() => {
-    if (!dongSgg) return;
+    if (!dongMapCode) return;
     setDongError(null);
-    if (dongCacheRef.current.has(dongSgg)) return;
+    if (dongCacheRef.current.has(dongMapCode)) return;
     const controller = new AbortController();
-    getDongGeojson(dongSgg, controller.signal)
+    getDongGeojson(dongMapCode, controller.signal)
       .then((geo) => {
-        dongCacheRef.current.set(dongSgg, geo.features);
+        dongCacheRef.current.set(dongMapCode, geo.features);
         setDongVersion((prev) => prev + 1);
       })
       .catch((caught) => {
@@ -207,7 +232,7 @@ export default function PriorityMap({
         }
       });
     return () => controller.abort();
-  }, [dongSgg]);
+  }, [dongMapCode]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -299,15 +324,7 @@ export default function PriorityMap({
                   // 박혀 있어(실측) 그 아래 줌에서는 요청조차 하지 않습니다.
                   minzoom: DETAIL_MIN_ZOOM,
                   paint: {
-                    'raster-opacity': [
-                      'interpolate',
-                      ['linear'],
-                      ['zoom'],
-                      DETAIL_MIN_ZOOM,
-                      0,
-                      DETAIL_FULL_ZOOM,
-                      1,
-                    ] as unknown as number,
+                    'raster-opacity': DETAIL_OPACITY_BY_ZOOM,
                     // 브이월드는 바다·녹지가 파래서 등급 램프와 경쟁 — 채도만
                     // 죽입니다. 지명 가독성은 명도가 결정하므로 글자는 남습니다.
                     'raster-saturation': BASEMAP_SATURATION,
@@ -441,6 +458,26 @@ export default function PriorityMap({
       // 이 레이어가 유일한 지명원입니다.
       map.addSource('sido-labels', { type: 'geojson', data: enriched.sidoLabels });
       map.addSource('sgg-labels', { type: 'geojson', data: enriched.sggLabels });
+      // 읍면동 이름. 어느 동을 그릴지는 매 이동마다 픽셀로 판정합니다
+      // (좁은 동은 이름이 구역을 넘칩니다) — refreshDongLabels 참고.
+      map.addSource('dong-labels', { type: 'geojson', data: EMPTY_FC });
+      map.addLayer({
+        id: 'dong-labels',
+        type: 'symbol',
+        source: 'dong-labels',
+        filter: ['==', ['get', 'adm_code'], '__none__'],
+        layout: {
+          'text-field': ['get', 'name'],
+          'text-size': DONG_LABEL_SIZE,
+          'text-font': ['Noto Sans Regular'],
+          'text-padding': 2,
+        },
+        paint: {
+          'text-color': '#33383f',
+          'text-halo-color': 'rgba(255,255,255,0.92)',
+          'text-halo-width': 1.4,
+        },
+      });
       map.addLayer({
         id: 'sgg-labels',
         type: 'symbol',
@@ -508,11 +545,20 @@ export default function PriorityMap({
         setTooltip(null);
       });
       // 동 클릭 = 선택 토글. 목록 클릭과 같은 상태를 공유해 양쪽이 함께 켜집니다.
+      // 우측 패널도 동 목록으로 맞춥니다 — 지도에서 고른 동의 침하 건수를
+      // 보려고 "읍면동 N개 보기"를 한 번 더 누르게 하면 안 됩니다.
       map.on('click', 'dongs-fill', (event) => {
         const feature = event.features?.[0];
         if (!feature) return;
         const code = String(feature.properties.adm_code);
-        setSelectedDong((prev) => (prev === code ? null : code));
+        if (selectedDongRef.current === code) {
+          // 같은 동 재클릭 = 취소. 동 목록도 접고 시군구 상세로 돌아갑니다.
+          setSelectedDong(null);
+          setDongSgg(null);
+          return;
+        }
+        if (dongMapCodeRef.current) setDongSgg(dongMapCodeRef.current);
+        setSelectedDong(code);
       });
 
       map.on('mousemove', 'districts-fill', (event) => {
@@ -549,10 +595,10 @@ export default function PriorityMap({
         if (!feature) return;
         const code = String(feature.properties.code);
         const sido = String(feature.properties.sidoCode);
-        if (dongSggRef.current) {
+        if (dongMapCodeRef.current) {
           // 동 뷰: 그 시군구 안 클릭은 동 레이어 몫, 다른 시군구 클릭은 동 뷰를
           // 닫고 그쪽으로 이동.
-          if (code === dongSggRef.current) return;
+          if (code === dongMapCodeRef.current) return;
           setDongSgg(null);
         }
         if (viewSidoRef.current === sido) {
@@ -711,43 +757,142 @@ export default function PriorityMap({
 
   // 동 뷰 진입/이탈: 동 레이어 필터와 카메라, 시군구 채움 투명도.
   useEffect(() => {
-    dongSggRef.current = dongSgg;
+    dongMapCodeRef.current = dongMapCode;
     // 진입·이탈 모두 직전 동 선택은 무효입니다.
     setSelectedDong(null);
     const map = mapRef.current;
     if (!map || !mapReadyRef.current) return;
 
-    const target = dongSgg ?? '__none__';
+    const target = dongMapCode ?? '__none__';
     map.setFilter('dongs-fill', ['==', ['get', 'sgg_code'], target]);
     map.setFilter('dongs-line', ['==', ['get', 'sgg_code'], target]);
 
-    if (dongSgg) {
+    // 동 이름을 우리가 그리는 동안에는 브이월드를 걷어냅니다. 타일에 박힌
+    // 동 이름과 우리 라벨이 같은 자리에서 두 번 겹쳐 읽을 수 없게 됩니다.
+    if (map.getLayer('basemap-detail')) {
+      map.setPaintProperty(
+        'basemap-detail',
+        'raster-opacity',
+        dongMapCode ? 0 : DETAIL_OPACITY_BY_ZOOM,
+      );
+    }
+
+    if (dongMapCode) {
       // 해당 시군구 채움은 거의 걷어내 배경지도와 동 경계가 읽히게 합니다.
       map.setPaintProperty('districts-fill', 'fill-opacity', [
         'case',
-        ['==', ['get', 'code'], dongSgg],
+        ['==', ['get', 'code'], dongMapCode],
         0.06,
         ['==', ['get', 'sidoCode'], viewSidoRef.current ?? '__none__'],
         0.35,
         0.15,
       ]);
       // 들어와 있는 시군구의 이름표는 치웁니다 — 동 폴리곤 한가운데 얹혀서
-      // 동 이름(배경지도)과 겹칩니다. 이웃 시군구 이름은 방위 참고로 남깁니다.
+      // 동 이름과 겹칩니다. 이웃 시군구 이름은 방위 참고로 남깁니다.
       map.setFilter('sgg-labels', [
         'all',
         ['==', ['get', 'sidoCode'], viewSidoRef.current ?? '__none__'],
-        ['!=', ['get', 'code'], dongSgg],
+        ['!=', ['get', 'code'], dongMapCode],
       ]);
-      const bounds = enrichedRef.current?.districtBounds.get(dongSgg);
-      if (bounds) map.fitBounds(bounds, { padding: 56, duration: 700 });
+      const bounds = enrichedRef.current?.districtBounds.get(dongMapCode);
+      // maxZoom 을 두는 이유: 서울 중구처럼 작은 시군구는 꽉 맞추면 z14 까지 들어가
+      // 주변 맥락이 사라지고, 옆 시군구를 바로 누를 수 없습니다. 동 이름은 z12 면
+      // 충분히 읽힙니다.
+      if (bounds) map.fitBounds(bounds, { padding: 56, maxZoom: 12, duration: 700 });
     } else if (viewSidoRef.current) {
       applyLevel(map, viewSidoRef.current);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [dongSgg]);
+  }, [dongMapCode]);
+
+  // 동 이름: 지금 줌에서 이름이 그 동 안에 들어가는 것만 그립니다. 좁은 동에
+  // 라벨을 얹으면 글씨가 옆 동까지 넘어가 어느 구역 이름인지 알 수 없습니다.
+  // 줌마다 답이 달라지므로 이동이 끝날 때마다 다시 판정합니다.
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !mapReadyRef.current) return;
+    const source = map.getSource('dong-labels') as
+      | maplibregl.GeoJSONSource
+      | undefined;
+    if (!source) return;
+
+    const features = dongMapCode ? dongCacheRef.current.get(dongMapCode) : undefined;
+    if (!features) {
+      dongLabelBoxRef.current = [];
+      source.setData(EMPTY_FC);
+      map.setFilter('dong-labels', ['==', ['get', 'adm_code'], '__none__']);
+      return;
+    }
+    const { labels, boxes } = dongLabels(features);
+    dongLabelBoxRef.current = boxes;
+    source.setData(labels);
+
+    const apply = () => {
+      // ① 이름이 그 동 안에 들어가는지 (앵커 자리의 실제 내부 여유로 판정)
+      const candidates: Array<{
+        code: string;
+        room: number;
+        rect: [number, number, number, number];
+      }> = [];
+      for (const { code, name, spanLon, spanLat, anchor } of dongLabelBoxRef.current) {
+        const left = map.project([spanLon[0], anchor[1]]);
+        const right = map.project([spanLon[1], anchor[1]]);
+        const bottom = map.project([anchor[0], spanLat[0]]);
+        const top = map.project([anchor[0], spanLat[1]]);
+        const room = Math.abs(right.x - left.x);
+        const height = Math.abs(bottom.y - top.y);
+        // 한글은 글자당 폭이 대략 글자 크기와 같습니다. 좌우 여백 8px.
+        const textWidth = name.length * DONG_LABEL_SIZE;
+        if (room < textWidth + 8 || height < DONG_LABEL_SIZE * 1.8) continue;
+        const center = map.project(anchor);
+        candidates.push({
+          code,
+          room,
+          rect: [
+            center.x - textWidth / 2 - LABEL_GAP,
+            center.y - DONG_LABEL_SIZE / 2 - LABEL_GAP,
+            center.x + textWidth / 2 + LABEL_GAP,
+            center.y + DONG_LABEL_SIZE / 2 + LABEL_GAP,
+          ],
+        });
+      }
+
+      // ② 화면에서 서로 부딪히는 이름 걸러내기. 넓은 동을 먼저 앉히고, 겹치는
+      // 이름은 버립니다 — 좁은 동이 몰린 곳에서 글씨가 뒤엉키는 것을 막습니다.
+      // maplibre 자체 충돌 회피는 글자끼리만 보므로 여백까지 두지는 못합니다.
+      candidates.sort((a, b) => b.room - a.room);
+      const placed: Array<[number, number, number, number]> = [];
+      const fitting: string[] = [];
+      for (const { code, rect } of candidates) {
+        const clash = placed.some(
+          (other) =>
+            rect[0] < other[2] &&
+            rect[2] > other[0] &&
+            rect[1] < other[3] &&
+            rect[3] > other[1],
+        );
+        if (clash) continue;
+        placed.push(rect);
+        fitting.push(code);
+      }
+      map.setFilter('dong-labels', [
+        'in',
+        ['get', 'adm_code'],
+        ['literal', fitting],
+      ]);
+    };
+
+    apply();
+    map.on('moveend', apply);
+    return () => {
+      map.off('moveend', apply);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [dongMapCode, dongVersion]);
 
   // 동 선택 하이라이트 — 목록 클릭과 지도 클릭이 같은 상태를 씁니다.
   useEffect(() => {
+    selectedDongRef.current = selectedDong;
     const map = mapRef.current;
     if (!map || !mapReadyRef.current) return;
     const target = selectedDong ?? '__none__';
@@ -811,9 +956,9 @@ export default function PriorityMap({
   const focusDong = (dong: AdminDong) => {
     setSelectedDong((prev) => (prev === dong.adm_code ? null : dong.adm_code));
     const map = mapRef.current;
-    if (!map || !dongSgg) return;
+    if (!map || !dongMapCode) return;
     const feature = dongCacheRef.current
-      .get(dongSgg)
+      .get(dongMapCode)
       ?.find((item) => item.properties.adm_code === dong.adm_code);
     if (!feature) return;
     const rings: number[][][] =
@@ -1040,8 +1185,11 @@ export default function PriorityMap({
             </div>
           )}
 
-          {/* 범례 */}
-          <div className="absolute left-3 bottom-3 z-10 flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2 bg-white/92 border border-[#e2e2e9] rounded-lg shadow-sm">
+          {/* 범례 — 바깥은 블록, 안쪽만 flex 입니다. flex-wrap 컨테이너의 고유
+              너비는 줄바꿈을 무시하고 모든 항목을 한 줄로 합산해서 나오므로,
+              한 상자에 담으면 아래 줄(기준일) 폭이 오른쪽 빈칸으로 남습니다. */}
+          <div className="absolute left-3 bottom-3 z-10 w-fit px-3 py-2 bg-white/92 border border-[#e2e2e9] rounded-lg shadow-sm">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
             {dongSgg ? (
               <div className="flex items-center gap-1.5">
                 <span
@@ -1078,15 +1226,16 @@ export default function PriorityMap({
                     )}
                   </div>
                 ))}
+            </div>
             {/* 행정구역을 의도적으로 고정했다는 표시. 원천 통계가 전부 개편 전
                 기준이라 경계만 최신으로 올리면 조인이 조용히 깨집니다.
                 긴 설명은 title 로 — 문구가 길면 범례 상자가 제주를 덮습니다. */}
-            <span
-              className="basis-full text-[10px] text-[#a5a3a0]"
+            <div
+              className="mt-1 text-[10px] text-[#a5a3a0] whitespace-nowrap"
               title="하수도통계(2024)·주민등록인구 등 원천 통계가 모두 2026-07-01 행정구역 개편 전 기준이라 경계도 같은 기준으로 고정했습니다."
             >
               행정구역 2026-06-30 기준
-            </span>
+            </div>
           </div>
         </div>
 

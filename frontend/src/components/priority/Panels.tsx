@@ -1,4 +1,5 @@
 import { ChevronLeft, ChevronRight, CloudRain, X } from 'lucide-react';
+import { useEffect, useRef } from 'react';
 import type {
   AdminDong,
   DongListResponse,
@@ -169,6 +170,13 @@ export function DongListPanel({
   const rows = info
     ? [...info.dongs].sort((a, b) => b.subsidence_count - a.subsidence_count)
     : [];
+  // 목록은 침하 건수 순이라 지도에서 고른 동이 스크롤 아래에 있을 수 있습니다.
+  // 하이라이트만 켜고 보여 주지 않으면 눌러도 반응이 없는 것처럼 보입니다.
+  const selectedRowRef = useRef<HTMLLIElement | null>(null);
+  useEffect(() => {
+    if (!selectedCode) return;
+    selectedRowRef.current?.scrollIntoView({ block: 'nearest' });
+  }, [selectedCode]);
   return (
     <div>
       <div className="flex items-center justify-between px-4 py-3 border-b border-[#eeeef2]">
@@ -187,7 +195,10 @@ export function DongListPanel({
       )}
       <ul className="max-h-[560px] overflow-y-auto divide-y divide-[#f4f4f7]">
         {rows.map((dong) => (
-          <li key={dong.adm_code}>
+          <li
+            key={dong.adm_code}
+            ref={dong.adm_code === selectedCode ? selectedRowRef : undefined}
+          >
             <button
               onClick={() => onFocus(dong)}
               aria-pressed={dong.adm_code === selectedCode}
