@@ -86,7 +86,11 @@ class StateGrades(BaseModel):
     operational_grade: int = Field(ge=1, le=5)
     segment_count: int = Field(default=1, ge=1)
     segment_length_m: float = Field(default=2.5, gt=0.0)
-    # 배점 중 지침 미확인 추정값이 섞였는지. 보고서에 근거를 밝히는 데 쓴다.
+    # 쓴 배점표. 보고서 각주에 그대로 실어 근거를 밝힌다. 예: "표 5.6 연성관 · 표 5.8"
+    score_basis: str = ""
+    # 결함 등급(대/중/소)을 지침 1.1.2의 관경·관둘레 기준이 아니라 바운딩박스 면적
+    # 비율로 정했는지. 자동 탐지에서는 관경을 재지 못하므로 지금은 항상 참이고,
+    # 사람이 등급을 직접 입력하는 경로가 생기면 그때 거짓이 된다.
     uses_estimated_scores: bool = False
 
 

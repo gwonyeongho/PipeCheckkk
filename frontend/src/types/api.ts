@@ -27,10 +27,20 @@ export interface CreateSessionRequest {
   mode: 'AUTO' | 'MANUAL';
 }
 
+export interface ApiSurveyRun {
+  /** 점검 위치 — 동·주소. 보고서 「점검 위치」 칸에 실린다. */
+  survey_location?: string | null;
+  /** 점검 구간 — 동 안의 구간. 보고서 「점검 구간」 칸에 실린다. */
+  inspection_section?: string | null;
+  total_distance_m?: number | null;
+  undriven_distance_m?: number | null;
+}
+
 export interface UpdateSessionRequest {
   status?: string | null;
   ended_at?: string | null;
   defect_summary?: ApiDefectSummary | null;
+  survey?: ApiSurveyRun | null;
 }
 
 export interface ApiDefect {

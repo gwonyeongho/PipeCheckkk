@@ -256,8 +256,12 @@ async def create_report(session_id: int, request: Request) -> ReportResponse:
         "id": report_id,
         "report_no": await issue_report_no(database, issued_at=generated_at),
         "session_id": session_id,
-        "region": f"점검 구역 {session_document.get('district_id', 0)}",
+        # `region` 은 양식에 직접 실리지 않고 서술형 요약의 주어로만 쓰인다
+        # ("{region}의 이번 탐사에서 결함 3건 확인됨"). 점검 위치가 있으면 그걸 쓴다 —
+        # 「점검 구역 1」보다 「광주광역시 광산구 하남동」이 읽는 사람에게 쓸모 있다.
+        "region": survey.get("survey_location") or f"점검 구역 {session_document.get('district_id', 0)}",
         "survey_location": survey.get("survey_location"),
+        "inspection_section": survey.get("inspection_section"),
         "survey_purpose": DEFAULT_SURVEY_PURPOSE,
         "robot_name": robot_document.get("name", "UNKNOWN") if robot_document else "UNKNOWN",
         "robot_model": robot_document.get("model", "UNKNOWN") if robot_document else "UNKNOWN",

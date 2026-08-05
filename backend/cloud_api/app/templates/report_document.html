@@ -109,10 +109,14 @@
 
   .spacer { height: 2.5mm; }
 
+  /* 종합 평가는 줄바꿈으로 나뉜 항목 묶음이다. 항목마다 한 줄을 차지하되 길면
+     자연스럽게 넘어가야 하므로 `pre-line` 이 아니라 항목별 <p> 로 쌓는다.
+     양끝 맞춤은 하지 않는다 — 짧은 항목에서 글자 사이가 벌어져 보기 나쁘다. */
   p.assessment {
-    margin: 0 0 3mm;
-    text-align: justify;
+    margin: 0 0 1.2mm;
+    text-indent: 0;
   }
+  p.assessment:last-of-type { margin-bottom: 3mm; }
 
   ol.recs { margin: 0; padding-left: 6mm; }
   ol.recs li { margin-bottom: 1mm; }
@@ -307,16 +311,21 @@
           <th scope="row">조사일자</th>
           <td class="num">{{ report.inspection_date }}</td>
         </tr>
+        {#- 프론트 「점검 기본 설정」의 두 필드와 이름을 맞춘다. 보고서를 보는 사람과
+            점검을 시작한 사람이 같은 말을 쓰게 하려는 것이다. #}
         <tr>
-          <th scope="row">처리구역</th>
-          <td class="text">{{ report.region }}</td>
+          <th scope="row">점검 위치</th>
+          <td class="text">
+            {%- if report.survey_location %}{{ report.survey_location }}
+            {%- else %}<span class="empty">미입력</span>{% endif -%}
+          </td>
           <th scope="row">조사자</th>
           <td>{{ report.operator_name }} ({{ report.operator_role }})</td>
         </tr>
         <tr>
-          <th scope="row">조사위치</th>
+          <th scope="row">점검 구간</th>
           <td class="text">
-            {%- if report.survey_location %}{{ report.survey_location }}
+            {%- if report.inspection_section %}{{ report.inspection_section }}
             {%- else %}<span class="empty">미입력</span>{% endif -%}
           </td>
           <th scope="row">조사목적</th>
@@ -387,11 +396,17 @@
       </tbody>
     </table>
     {%- if report.segment_count %}
+    {#- 각주는 두 문장으로 나눈다. 앞은 지침을 따른 부분, 뒤는 따르지 못한 부분이다.
+        둘을 한 문장에 섞으면 어디까지가 지침 근거인지 읽는 사람이 알 수 없다. #}
     <p class="grade-basis">
-      산정 근거 — 환경부 「하수관로 CCTV 조사 지침」 제6장. 단위구간(본) {{ report.segment_count }}개소,
-      구간당 {{ report.segment_length_m }}m. 단위구간은 결함점수 최대값, 조사구간은 단위구간 등급의 평균값.
+      산정 근거 — 환경부 「하수관로 CCTV 조사 지침」. 단위구간(본) {{ report.segment_count }}개소,
+      구간당 {{ report.segment_length_m }}m. 단위구간은 결함점수 최대값, 조사구간은 단위구간 등급의
+      평균값(제6장 1.1). 결함점수는 제5장
+      {%- if report.grade_score_basis %} {{ report.grade_score_basis }}{% else %} 표 5.6·5.8{% endif %},
+      상태등급 환산은 표 6.3·6.4.
       {%- if report.grade_scores_estimated %}
-      결함점수 배점 일부는 지침 제5장 미확보로 잠정 적용.
+      <br />단, 결함 등급(대/중/소)은 지침 1.1.2의 관경·관둘레 변화율(25% / 10%) 대신
+      자동 탐지된 결함 영역이 화면에서 차지하는 면적 비율로 추정한 값임.
       {%- endif %}
     </p>
     {%- endif %}
@@ -428,8 +443,11 @@
       <div class="stat"><span class="k">사진 판독</span><span class="v">{{ vision_count }}건</span></div>
     </div>
 
+    {#- 줄바꿈을 항목 구분으로 쓴다. 옛 보고서는 한 덩어리 문단이라 한 줄로 나온다. #}
     {%- if report.assessment %}
-    <p class="assessment">{{ report.assessment }}</p>
+    {%- for line in report.assessment.split('\n') if line.strip() %}
+    <p class="assessment">{{ line }}</p>
+    {%- endfor %}
     {%- else %}
     <p class="note">종합 평가가 아직 생성되지 않았습니다. <code>llm_report</code> 요약을 실행한 뒤 다시 출력하십시오.</p>
     {%- endif %}

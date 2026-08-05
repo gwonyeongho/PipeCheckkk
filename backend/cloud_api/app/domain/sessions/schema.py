@@ -41,7 +41,10 @@ class PipeSpec(BaseModel):
 class SurveyRun(BaseModel):
     """주행 결과. 미주행거리는 연장 − 총주행거리로 계산해 저장한다."""
 
-    survey_location: str | None = Field(default=None, max_length=256)  # 조사위치
+    survey_location: str | None = Field(default=None, max_length=256)  # 점검 위치(동·주소)
+    # 그 동 안에서 실제로 점검한 구간. 「광주광역시 광산구 하남동 구간2」
+    # 프론트의 「점검 기본 설정」에서 고른 값이 여기로 들어와 보고서에 실린다.
+    inspection_section: str | None = Field(default=None, max_length=256)  # 점검 구간
     total_distance_m: float | None = Field(default=None, ge=0, le=100000)  # 총주행거리
     undriven_distance_m: float | None = Field(default=None, ge=0, le=100000)  # 미주행거리
 
