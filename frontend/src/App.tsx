@@ -1420,6 +1420,33 @@ export default function App() {
     });
   }, [handleRobotAction, inspectionSetup]);
 
+  // 고른 점검 위치·구간을 세션에 심는다. 보고서가 세션의 survey 에서 이 값을 읽어
+  // 「점검 위치」·「점검 구간」 칸을 채우므로, 심지 않으면 보고서에 기본값이 나온다.
+  //
+  // 세션을 만드는 것은 Agent 이고 프론트는 목록을 폴링해서 받는다. 그래서 설정 직후가
+  // 아니라 **세션이 나타난 뒤**에 채운다. 세션 하나에 한 번만 보내도록 id 를 기억한다.
+  const stampedSessionRef = useRef<string | null>(null);
+  useEffect(() => {
+    const sessionId = session?.id === undefined ? null : String(session.id);
+    if (!configuredInspection || sessionId === null) return;
+    if (stampedSessionRef.current === sessionId) return;
+    stampedSessionRef.current = sessionId;
+    void fetch(`${API_BASE_URL}/sessions/${sessionId}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        survey: {
+          survey_location: configuredInspection.sectionName,
+          inspection_section: configuredInspection.section,
+        },
+      }),
+    }).catch(() => {
+      // 실패하면 보고서에 기본값이 나올 뿐이므로 화면을 막지 않는다. 다음 세션에서
+      // 다시 시도할 수 있게 기억을 지운다.
+      stampedSessionRef.current = null;
+    });
+  }, [configuredInspection, session?.id]);
+
   useEffect(() => { if (!notice) return; const timer = window.setTimeout(() => setNotice(null), 2800); return () => window.clearTimeout(timer); }, [notice]);
   const pageContent = useMemo(() => {
     if (page === 'monitoring') return <MonitoringPage defects={defects} live={live} events={events} session={session} inspection={configuredInspection} robotState={robotState} setPage={setPage} onForceStop={() => { void handleInspectionControl('paused').then((stopped) => { if (stopped) setPage('dashboard'); }); }} />;

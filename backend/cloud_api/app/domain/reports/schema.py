@@ -13,7 +13,8 @@ DEFAULT_SURVEY_PURPOSE = "노후 하수관로 점검"
 # 저장값을 바꾸지 않고 응답에서만 메운다(`convert_report`). 세션에 실제 제원이
 # 있으면 그것이 그대로 쓰이고, 여기 값은 절대 덮어쓰지 않는다.
 DEFAULT_PIPE_FIELDS: dict[str, object] = {
-    "survey_location": "광주광역시 광산구 오선동 시연 구간",
+    "survey_location": "광주광역시 광산구 오선동",
+    "inspection_section": "광주광역시 광산구 오선동 구간1",
     "pipe_no": "3021547",
     "pipe_category": "관로",
     "pipe_type": "PVC관(VG1)",
@@ -67,8 +68,12 @@ class ReportResponse(BaseModel):
     id: int
     report_no: str
     session_id: int
+    # 서술형 요약의 주어로만 쓰인다. 양식에 실리는 것은 아래 두 필드다.
     region: str
+    # 양식 「점검 위치」 — 동·주소
     survey_location: str | None = None
+    # 양식 「점검 구간」 — 동 안의 구간. 프론트에서 고른 값이 세션을 거쳐 온다.
+    inspection_section: str | None = None
     survey_purpose: str = DEFAULT_SURVEY_PURPOSE
     robot_name: str
     robot_model: str

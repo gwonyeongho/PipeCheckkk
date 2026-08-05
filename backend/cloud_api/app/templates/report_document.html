@@ -307,16 +307,21 @@
           <th scope="row">조사일자</th>
           <td class="num">{{ report.inspection_date }}</td>
         </tr>
+        {#- 프론트 「점검 기본 설정」의 두 필드와 이름을 맞춘다. 보고서를 보는 사람과
+            점검을 시작한 사람이 같은 말을 쓰게 하려는 것이다. #}
         <tr>
-          <th scope="row">처리구역</th>
-          <td class="text">{{ report.region }}</td>
+          <th scope="row">점검 위치</th>
+          <td class="text">
+            {%- if report.survey_location %}{{ report.survey_location }}
+            {%- else %}<span class="empty">미입력</span>{% endif -%}
+          </td>
           <th scope="row">조사자</th>
           <td>{{ report.operator_name }} ({{ report.operator_role }})</td>
         </tr>
         <tr>
-          <th scope="row">조사위치</th>
+          <th scope="row">점검 구간</th>
           <td class="text">
-            {%- if report.survey_location %}{{ report.survey_location }}
+            {%- if report.inspection_section %}{{ report.inspection_section }}
             {%- else %}<span class="empty">미입력</span>{% endif -%}
           </td>
           <th scope="row">조사목적</th>
