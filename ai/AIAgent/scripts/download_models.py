@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import argparse
-import shutil
 from pathlib import Path
 
 AI_ROOT = Path(__file__).resolve().parents[1]
@@ -37,29 +36,16 @@ def download_huggingface(name: str) -> None:
     )
 
 
-def download_yolo() -> None:
-    from ultralytics.utils.downloads import attempt_download_asset
-
-    target = MODEL_ROOT / "yolo11n.pt"
-    target.parent.mkdir(parents=True, exist_ok=True)
-    downloaded = Path(attempt_download_asset("yolo11n.pt")).resolve()
-    if downloaded != target.resolve():
-        shutil.copy2(downloaded, target)
-    print(f"[download] Ultralytics YOLO11n -> {target}")
-
-
 def print_models() -> None:
     print("depth: depth-anything/Depth-Anything-V2-Small-hf (~0.09 GiB)")
     print("qwen : Qwen/Qwen2.5-VL-3B-Instruct-AWQ (~3.18 GiB)")
-    print("yolo : Ultralytics yolo11n.pt (~5.4 MiB)")
-    print("nav-v2: scripts/train_navigation_v2.py로 로컬 생성")
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="PipeCheckkk AI model downloader")
     parser.add_argument(
         "--model",
-        choices=("all", "depth", "qwen", "yolo"),
+        choices=("all", "depth", "qwen"),
         default="all",
         help="download target (default: all)",
     )
@@ -77,8 +63,7 @@ def main() -> None:
         download_huggingface("depth")
     if args.model in {"all", "qwen"}:
         download_huggingface("qwen")
-    if args.model in {"all", "yolo"}:
-        download_yolo()
+
 
 
 if __name__ == "__main__":

@@ -20,13 +20,6 @@ class ModelSpec:
 
 
 MODEL_REGISTRY: dict[str, ModelSpec] = {
-    "segformer-b2": ModelSpec(
-        name="segformer-b2",
-        role=ModelRole.PERCEPTION,
-        repo_id="nvidia/segformer-b2-finetuned-ade-512-512",
-        local_dir=Path("models/segformer-b2/weights"),
-        runtime="transformers",
-    ),
     "depth-anything-v2-small": ModelSpec(
         name="depth-anything-v2-small",
         role=ModelRole.PERCEPTION,

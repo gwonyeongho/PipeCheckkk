@@ -9,6 +9,7 @@ import pytest
 from edge.motor.command_receiver import create_server
 from edge.motor.command_service import EdgeCommandService
 from edge.motor.local_safety import LocalSafetySupervisor
+from edge.motor.server import motor_network_config
 
 
 class RecordingMotor:
@@ -85,6 +86,25 @@ def test_http_receiver_defaults_to_loopback() -> None:
         server.server_close()
 
 
+def test_http_receiver_allows_laptop_on_explicit_controller_cidr() -> None:
+    service = EdgeCommandService(LocalSafetySupervisor(RecordingMotor()), token="secret")
+    server = create_server(
+        service,
+        host="127.0.0.1",
+        port=0,
+        allowed_clients=("127.0.0.1/32",),
+    )
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base = f"http://127.0.0.1:{server.server_address[1]}"
+    try:
+        assert post(base, "/arm")[0] == 200
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+
+
 def test_http_receiver_rejects_clients_outside_explicit_allowlist() -> None:
     service = EdgeCommandService(LocalSafetySupervisor(RecordingMotor()), token="secret")
     server = create_server(
@@ -113,3 +133,28 @@ def test_http_receiver_rejects_wildcard_bind(host: str) -> None:
 
     with pytest.raises(ValueError, match="specific trusted interface"):
         create_server(service, host=host, port=0)
+
+
+def test_http_receiver_requires_nonempty_controller_allowlist() -> None:
+    service = EdgeCommandService(LocalSafetySupervisor(RecordingMotor()), token="secret")
+
+    with pytest.raises(ValueError, match="at least one allowed client"):
+        create_server(service, host="127.0.0.1", port=0, allowed_clients=())
+
+
+def test_server_lan_bind_requires_explicit_controller_allowlist(monkeypatch) -> None:
+    monkeypatch.setenv("PIPECHECKKK_MOTOR_HOST", "192.168.100.246")
+    monkeypatch.delenv("PIPECHECKKK_MOTOR_ALLOWED_CLIENTS", raising=False)
+
+    with pytest.raises(SystemExit, match="ALLOWED_CLIENTS"):
+        motor_network_config()
+
+
+def test_server_preserves_explicit_pi_lan_bind_and_laptop_cidr(monkeypatch) -> None:
+    monkeypatch.setenv("PIPECHECKKK_MOTOR_HOST", "192.168.100.246")
+    monkeypatch.setenv("PIPECHECKKK_MOTOR_ALLOWED_CLIENTS", "192.168.100.50/32")
+
+    assert motor_network_config() == (
+        "192.168.100.246",
+        ("192.168.100.50/32",),
+    )

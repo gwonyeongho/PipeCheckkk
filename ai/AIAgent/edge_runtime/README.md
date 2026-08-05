@@ -2,49 +2,53 @@
 
 This directory mirrors the Raspberry Pi runtime package from `/home/ssafy/sewer-robot-edge/edge` so AI-controlled motor protocol changes are versioned and tested under `ai/AIAgent/`.
 
-## V3 reverse support
+## Trusted LAN motor endpoint
 
-The V3 contact recovery path uses a positive wheel magnitude with a dedicated `BACKWARD` action:
+The motor HTTP server never accepts a wildcard bind. It defaults to loopback; Laptop-to-Pi control requires an explicit Pi LAN-interface address and a narrow controller IP/CIDR allowlist:
 
-1. Laptop V3 emits `AI_NAVIGATION_V3_BACKWARD` with throttle `0.20`.
-2. `DriveController` translates it to Edge action `BACKWARD` with positive wheel magnitudes.
-3. Pi `LocalSafetySupervisor` validates the command, then passes negative internal speeds to `SafeMotorDriver`.
-4. `SafeMotorDriver` reverses both H-bridge IN pin pairs and applies bounded PWM duty.
-
-The network protocol continues to reject negative wheel speeds. This prevents arbitrary signed values from bypassing action validation.
-
-## Motor server network boundary
-
-The motor HTTP server defaults to `127.0.0.1:8765` and accepts loopback clients only. It rejects wildcard binds (`0.0.0.0` and `::`). The `X-Edge-Token` is sent over plain HTTP, so do not expose this service to an untrusted or routed network.
-
-For a direct, trusted LAN, bind the Pi's **specific LAN address** and allow only the AI controller address (single IP or narrowly scoped CIDR):
-
-```bash
-export PIPECHECKKK_MOTOR_HOST=192.168.100.246
-export PIPECHECKKK_MOTOR_ALLOWED_CLIENTS=192.168.100.50/32
-export PIPECHECKKK_EDGE_TOKEN='same-random-token-as-ai-controller'
-export PIPECHECKKK_REAL_MOTOR=enabled
-python -m edge.motor.server
+```dotenv
+# Raspberry Pi motor.env example
+PIPECHECKKK_MOTOR_HOST=192.168.100.246
+PIPECHECKKK_MOTOR_PORT=8765
+PIPECHECKKK_MOTOR_ALLOWED_CLIENTS=192.168.100.50/32
+PIPECHECKKK_EDGE_TOKEN=REPLACE_WITH_A_RANDOM_SHARED_TOKEN
 ```
 
-`PIPECHECKKK_MOTOR_ALLOWED_CLIENTS` is mandatory whenever the bind is not loopback. Keep firewall rules limited to the same controller IP as a second boundary. Never use `0.0.0.0`, `::`, or a broad public CIDR. Use a private direct LAN/VPN or add TLS before crossing any untrusted network.
+Set `PIPECHECKKK_MOTOR_HOST` to an address assigned to the Pi's trusted LAN interface, not `0.0.0.0` or `::`. Set `PIPECHECKKK_MOTOR_ALLOWED_CLIENTS` to the laptop's fixed address as `/32` (or `/128` for IPv6) whenever possible; use a trusted LAN CIDR only when controller addressing requires it. The source allowlist applies to health and command requests, and token authentication still applies to control requests.
+
+## V2 MPU6050 pose recovery
+
+V2 keeps camera perception on the laptop and runs pitch/roll guarding plus pose recovery on the Pi at 50 Hz:
+
+1. Mission start calls `/imu/calibrate` while motor control is disarmed. One hundred stationary samples establish relative yaw/roll/pitch as `0°`.
+2. A finite front ultrasonic reading `<= 0.10 m` causes STOP and camera direction assessment. A missing ultrasonic reading alone continues through camera and IMU safety gates.
+3. The laptop calls `/imu/yaw-step` with `LEFT` or `RIGHT`. It stops after each step and rotates `10° → 10° → 10° → 5°`, up to a cumulative `±35°` target.
+4. `/imu/pitch-guard` enables local monitoring during advance. The displayed pitch warning is `34°`; the Pi stops at `|relative pitch| >= 35°` or `|relative roll| >= 45°`.
+5. `/imu/recover` executes primary yaw → roll recovery → final yaw. The Pi then stops and recalibrates the recovered pose before the laptop resumes `SEARCH`; the current mission stays active.
+
+NaN/Inf or negative ultrasonic measurements fail closed. Invalid/stale IMU data, heartbeat loss, command TTL expiry, recovery timeout, or local command rejection stops motion; terminal IMU safety faults disarm control. IMU limit transition, local STOP, command interlock validation, and motor apply share one safety lock, so an HTTP motion command cannot be applied from a stale pre-limit phase.
+
+Enable the sensor only on V2-capable Pi deployments:
+
+```dotenv
+PIPECHECKKK_IMU_ENABLED=1
+PIPECHECKKK_IMU_BUS=1
+PIPECHECKKK_IMU_ADDRESS=0x68
+```
+
+V2 motion safety limits are code-fixed, not environment-configurable: yaw steps
+`10° → 10° → 10° → 5°` with a `35°` limit, pitch warning/stop at `34°/35°`,
+roll stop at `45°`, and a Pi-local ultrasonic hard stop at `0.10 m`.
+
+Mission-start calibration occurs while disarmed. The recovery-cycle recalibration is the controlled exception: it happens after local STOP while the same armed mission session is retained, then V2 resumes `SEARCH`.
 
 ## Test
 
 ```bash
 cd ai/AIAgent
-PYTHONPATH=edge_runtime ../.venv/bin/python -m pytest -q edge_runtime/edge/motor/tests edge_runtime/edge/sensors/tests
+PYTHONPATH=edge_runtime python -m pytest -q edge_runtime
 ```
 
-## Deploy changed motor files
+## Deploy Edge runtime
 
-The runtime files changed by this integration are:
-
-```text
-edge/motor/driver.py
-edge/motor/local_safety.py
-edge/motor/command_receiver.py
-edge/motor/server.py
-```
-
-After copying them to `/home/ssafy/sewer-robot-edge/edge/motor/`, restart `pipecheckkk-motor.service`. Deployment verification must keep the service disarmed and must not issue a motor command.
+Copy `edge/` to `/home/ssafy/sewer-robot-edge/edge/`, preserve the Pi's `motor.env`, and restart `pipecheckkk-motor.service`. Deployment verification must keep the service disarmed and must not issue a motor command. From an allowed controller, check `GET /health` for `armed=false`, `imu.available=true`, and the expected IMU phase.

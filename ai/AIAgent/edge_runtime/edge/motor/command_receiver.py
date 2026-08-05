@@ -37,7 +37,7 @@ def create_server(
 
     class CommandHandler(BaseHTTPRequestHandler):
         def _client_is_allowed(self) -> bool:
-            client_ip = ip_address(self.client_address[0])
+            client_ip = ip_address(self.client_address[0].split("%", 1)[0])
             return any(client_ip in network for network in allowed_networks)
 
         def do_GET(self) -> None:  # noqa: N802
@@ -76,6 +76,16 @@ def create_server(
                 raw_sequence = payload.get("sequence", 0)
                 sequence = raw_sequence if isinstance(raw_sequence, int) else 0
                 status, response = service.stop(token, sequence=sequence)
+            elif self.path == "/imu/calibrate":
+                status, response = service.imu_calibrate(token, payload)
+            elif self.path == "/imu/yaw-step":
+                status, response = service.imu_start_yaw_step(token, payload)
+            elif self.path == "/imu/pitch-guard":
+                status, response = service.imu_start_pitch_guard(token)
+            elif self.path == "/imu/recover":
+                status, response = service.imu_start_recovery(token)
+            elif self.path == "/imu/reset":
+                status, response = service.imu_reset(token)
             else:
                 status, response = HTTPStatus.NOT_FOUND, {
                     "ok": False,

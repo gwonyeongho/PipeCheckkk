@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from math import exp
+from math import exp, isfinite
 
 from pipecheckkk_ai.models import LocalPlan, PerceptionResult
 
@@ -18,18 +18,22 @@ class LocalFreeSpacePlanner:
         *,
         ema_alpha: float = 0.40,
         maximum_steering_step: float = 0.25,
-        maximum_throttle: float = 0.90,
+        maximum_throttle: float = 0.50,
+        cruise_throttle: float = 0.40,
         minimum_moving_throttle: float = 0.12,
-        escape_risk_threshold: float = 0.70,
-        escape_throttle: float = 0.45,
+        escape_risk_threshold: float = 0.50,
+        escape_throttle: float = 0.50,
     ) -> None:
         if not 0 < ema_alpha <= 1:
             raise ValueError("ema_alpha must be in (0, 1]")
         if not 0 < maximum_steering_step <= 2:
             raise ValueError("maximum_steering_step must be in (0, 2]")
+        if not 0 < cruise_throttle <= maximum_throttle:
+            raise ValueError("cruise_throttle must be in (0, maximum_throttle]")
         self.ema_alpha = ema_alpha
         self.maximum_steering_step = maximum_steering_step
         self.maximum_throttle = maximum_throttle
+        self.cruise_throttle = cruise_throttle
         self.minimum_moving_throttle = minimum_moving_throttle
         self.escape_risk_threshold = escape_risk_threshold
         self.escape_throttle = escape_throttle
@@ -49,6 +53,22 @@ class LocalFreeSpacePlanner:
         profile = self._profile(perception)
         smoothed = self._smooth(profile)
         candidate_count = len(smoothed)
+        if ultrasonic_distance_m is not None and (
+            not isfinite(ultrasonic_distance_m)
+            or ultrasonic_distance_m < 0.0
+            or ultrasonic_distance_m <= 0.10
+        ):
+            return LocalPlan(
+                action="STOP",
+                steering=0.0,
+                throttle=0.0,
+                risk=1.0,
+                confidence=perception.confidence,
+                selected_sector=candidate_count // 2,
+                candidate_scores=[0.0] * candidate_count,
+                smoothed_free_space=smoothed,
+                reason="초음파 값이 invalid이거나 0.10m hard-stop 범위여서 안전 정지합니다.",
+            )
         positions = [
             -1.0 + (2.0 * index / (candidate_count - 1))
             for index in range(candidate_count)
@@ -86,12 +106,8 @@ class LocalFreeSpacePlanner:
                 ultrasonic_risk = (0.45 - ultrasonic_distance_m) / 0.40
 
         risk = min(1.0, max(vision_risk, ultrasonic_risk))
-        confidence_factor = 0.55 + 0.45 * perception.confidence
-        steering_factor = 1.0 - 0.45 * abs(steering)
-        throttle = self.maximum_throttle * (1.0 - 0.78 * risk) * confidence_factor * steering_factor
         if perception.safe_for_control and perception.confidence >= 0.60:
-            minimum_throttle = self.escape_throttle if escape_mode else self.minimum_moving_throttle
-            throttle = max(minimum_throttle, throttle)
+            throttle = self.escape_throttle if escape_mode else self.cruise_throttle
         else:
             throttle = 0.0
 

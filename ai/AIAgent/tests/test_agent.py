@@ -295,3 +295,38 @@ def test_agent_aborts_when_obstacle_blocks_both_sides() -> None:
     assert decision.mission_state is MissionState.FAILED_BLOCKED
     assert agent.snapshot.agent_action == "STOP"
     assert "좌우" in agent.snapshot.agent_reason
+
+
+def test_records_v2_recovery_trigger_as_durable_decision_event() -> None:
+    agent = IntegratedAgent()
+    agent.start_mission("원통형 시험 관로")
+
+    agent.record_event(
+        "DECISION",
+        "V2 경로 복귀 시작: ROLL",
+        {"trigger": "ROLL", "pitchDeg": 12.0, "rollDeg": -45.0},
+    )
+
+    event = agent.events[-1]
+    assert event.message == "V2 경로 복귀 시작: ROLL"
+    assert event.data["trigger"] == "ROLL"
+    assert event.data["rollDeg"] == -45.0
+
+
+def test_mission_events_keep_only_latest_500_and_reset_for_new_inspection() -> None:
+    agent = IntegratedAgent(maximum_events=500)
+    agent.start_mission("장시간 점검 관로")
+
+    for index in range(510):
+        agent.record_event("SENSOR", f"센서 이벤트 {index}")
+
+    assert len(agent.events) == 500
+    assert agent.events[0].message == "센서 이벤트 10"
+    assert agent.events[-1].message == "센서 이벤트 509"
+    assert agent.event_cursor == 513
+
+    agent.complete_mission()
+    agent.reset()
+
+    assert agent.events == []
+    assert agent.event_cursor == 0

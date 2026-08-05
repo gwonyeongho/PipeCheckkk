@@ -15,6 +15,9 @@ class FakeEdgeClient:
         self.mismatch_ack = False
         self.front_distance_m: float | None = 0.5
         self.ultrasonic_stop_m = 0.05
+        self.yaw_steps: list[str] = []
+        self.imu_phase = "READY"
+        self.imu_calibrations: list[int] = []
 
     def health(self) -> dict[str, object]:
         return {
@@ -24,6 +27,7 @@ class FakeEdgeClient:
             "maxSpeed": 0.20,
             "frontDistanceM": self.front_distance_m,
             "ultrasonicStopM": self.ultrasonic_stop_m,
+            "imu": {"available": True, "calibrated": True, "phase": self.imu_phase},
         }
 
     def arm(self) -> dict[str, object]:
@@ -54,6 +58,15 @@ class FakeEdgeClient:
         self.armed = False
         return {"armed": False, "reason": "DISARMED"}
 
+    def imu_start_yaw_step(self, direction: str) -> dict[str, object]:
+        self.yaw_steps.append(direction)
+        return {"phase": "PIVOT_YAW", "yawTargetDeg": 10.0}
+
+    def imu_calibrate(self, samples: int = 100) -> dict[str, object]:
+        self.imu_calibrations.append(samples)
+        self.imu_phase = "READY"
+        return {"calibrated": True, "phase": "READY"}
+
 
 def drive_command(
     *,
@@ -72,7 +85,7 @@ def drive_command(
         expires_at=now + timedelta(milliseconds=300),
         safety_approved=safety_approved,
         reason="test",
-        perception_model="opencv-pipe",
+        perception_model="depth-freespace",
     )
 
 
@@ -91,6 +104,49 @@ def test_bridge_arms_heartbeats_sequences_and_validates_edge_ack() -> None:
     assert ack.accepted is True
     assert ack.sequence == 1
     assert bridge.latest_ack == ack
+
+
+def test_bridge_requests_pi_local_ten_degree_yaw_step() -> None:
+    edge = FakeEdgeClient()
+    bridge = CommandBridge(edge)
+    bridge.arm("mission-yaw")
+
+    status = bridge.start_imu_yaw_step("LEFT")
+
+    assert status["phase"] == "PIVOT_YAW"
+    assert edge.yaw_steps == ["LEFT"]
+
+
+def test_bridge_recalibrates_completed_recovery_without_dropping_armed_session() -> None:
+    edge = FakeEdgeClient()
+    bridge = CommandBridge(edge)
+    bridge.arm("mission-repeat")
+    edge.imu_phase = "COMPLETED"
+
+    status = bridge.recalibrate_imu_after_recovery(samples=100)
+
+    assert status["phase"] == "READY"
+    assert edge.imu_calibrations == [100]
+    assert bridge.status.armed is True
+    assert bridge.status.mission_id == "mission-repeat"
+
+
+def test_reset_session_clears_all_previous_mission_edge_state() -> None:
+    edge = FakeEdgeClient()
+    bridge = CommandBridge(edge)
+    bridge.arm("mission-1")
+    bridge.dispatch(drive_command())
+    bridge.stop_and_disarm("MISSION_COMPLETED")
+
+    status = bridge.reset_session()
+
+    assert status.armed is False
+    assert status.connected is False
+    assert status.mission_id is None
+    assert status.latest_sequence == 0
+    assert status.heartbeat_age_ms is None
+    assert status.reason == "SESSION_RESET"
+    assert bridge.latest_ack is None
 
 
 def test_bridge_clamps_both_wheels_to_keyboard_ninety_percent_cap() -> None:

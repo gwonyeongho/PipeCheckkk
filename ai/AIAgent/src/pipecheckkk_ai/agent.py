@@ -24,9 +24,14 @@ class IntegratedAgent:
         bypass_duration_s: float = 1.0,
         maximum_avoidance_s: float = 2.0,
         obstacle_trigger_m: float = 0.45,
+        maximum_events: int = 500,
     ) -> None:
+        if maximum_events < 1:
+            raise ValueError("maximum_events must be positive")
         self.snapshot = MissionSnapshot()
         self.events: list[AgentEvent] = []
+        self._event_cursor = 0
+        self._maximum_events = maximum_events
         self._monotonic = monotonic_clock
         self._minimum_avoidance_s = minimum_avoidance_s
         self._bypass_duration_s = bypass_duration_s
@@ -71,6 +76,23 @@ class IntegratedAgent:
                 data=data or {},
             )
         )
+        self._event_cursor += 1
+        if len(self.events) > self._maximum_events:
+            del self.events[: len(self.events) - self._maximum_events]
+
+    @property
+    def event_cursor(self) -> int:
+        return self._event_cursor
+
+    def record_event(
+        self,
+        category: str,
+        message: str,
+        data: dict[str, object] | None = None,
+        *,
+        level: str = "info",
+    ) -> None:
+        self._event(category, level, message, data)
 
     def start_mission(self, area: str) -> MissionSnapshot:
         mission_id = f"mission-{uuid4().hex[:12]}"
@@ -84,6 +106,7 @@ class IntegratedAgent:
             started_at=utc_now(),
         )
         self.events = []
+        self._event_cursor = 0
         self._reset_avoidance_state()
         self._event("MISSION", "info", "임무 자체 점검을 시작했습니다.")
         self.snapshot.state = MissionState.RUNNING
@@ -308,5 +331,6 @@ class IntegratedAgent:
             raise ValueError("진행 중인 임무는 초기화할 수 없습니다.")
         self.snapshot = MissionSnapshot()
         self.events = []
+        self._event_cursor = 0
         self._reset_avoidance_state()
         return self.snapshot.model_copy(deep=True)

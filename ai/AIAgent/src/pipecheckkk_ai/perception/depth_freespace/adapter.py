@@ -75,7 +75,8 @@ class DepthFreeSpaceProvider:
 
         low, high = np.percentile(depth, (5.0, 95.0))
         scale = max(float(high - low), 1e-6)
-        closeness = np.clip((depth - low) / scale, 0.0, 1.0)
+        normalized_depth = np.clip((depth - low) / scale, 0.0, 1.0)
+        closeness = normalized_depth
 
         height, width = closeness.shape
         roi = closeness[int(height * 0.28) : int(height * 0.95), :]

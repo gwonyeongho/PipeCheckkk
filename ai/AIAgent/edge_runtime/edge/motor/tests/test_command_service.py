@@ -1,5 +1,9 @@
 from datetime import datetime, timedelta, timezone
+from threading import Event, Thread
 
+import pytest
+
+from edge.imu.recovery import ImuObservation, ImuPhase, V2ImuRecoveryController
 from edge.motor.command_service import EdgeCommandService
 from edge.motor.local_safety import LocalSafetySupervisor
 
@@ -17,6 +21,84 @@ class RecordingMotor:
 
     def close(self) -> None:
         self.stop()
+
+
+class FakeImuController:
+    def __init__(self) -> None:
+        self.phase = "UNCALIBRATED"
+        self.calls = []
+
+    def status(self):
+        return {
+            "available": True,
+            "calibrated": self.phase != "UNCALIBRATED",
+            "phase": self.phase,
+            "pitchDeg": 0.0,
+            "pitchStopDeg": 30.0,
+        }
+
+    def calibrate(self, *, samples=100):
+        self.calls.append(("calibrate", samples))
+        self.phase = "READY"
+        return self.status()
+
+    def start_pitch_guard(self):
+        self.calls.append(("pitch_guard", None))
+        self.phase = "PITCH_GUARD"
+        return self.status()
+
+    def start_yaw_step(self, direction):
+        self.calls.append(("yaw_step", direction))
+        self.phase = "PIVOT_YAW"
+        return {
+            **self.status(),
+            "yawTargetDeg": 10.0 if direction == "LEFT" else -10.0,
+        }
+
+    def start_recovery(self):
+        self.calls.append(("recover", None))
+        self.phase = "PRIMARY_YAW"
+        return self.status()
+
+    def reset(self):
+        self.calls.append(("reset", None))
+        self.phase = "UNCALIBRATED"
+        return self.status()
+
+
+class LimitSensor:
+    def __init__(self, limit_observation: ImuObservation) -> None:
+        self.observations = [
+            ImuObservation(0.0, 0.0, 0.0, 0.0),
+            limit_observation,
+        ]
+
+    def calibrate(self, *, samples=100, sample_delay_s=0.01):
+        return None
+
+    def read(self):
+        return self.observations.pop(0)
+
+    def set_dynamic_mode(self, enabled):
+        return None
+
+    def close(self):
+        return None
+
+
+class BlockingLimitMotor(RecordingMotor):
+    def __init__(self) -> None:
+        super().__init__()
+        self.block_next_stop = False
+        self.stop_entered = Event()
+        self.release_stop = Event()
+
+    def stop(self) -> None:
+        super().stop()
+        if self.block_next_stop:
+            self.block_next_stop = False
+            self.stop_entered.set()
+            assert self.release_stop.wait(timeout=2)
 
 
 def payload(now: datetime, sequence: int = 1) -> dict[str, object]:
@@ -84,4 +166,120 @@ def test_disarm_and_emergency_stop_are_visible_in_health() -> None:
     assert health["controlMode"] == "real-motor"
     assert health["maxSpeed"] == 0.90
     assert health["frontDistanceM"] is None
-    assert health["ultrasonicStopM"] == 0.0
+    assert health["ultrasonicStopM"] == 0.10
+
+
+def test_imu_control_endpoints_are_authenticated_and_visible_in_health() -> None:
+    motor = RecordingMotor()
+    imu = FakeImuController()
+    service = EdgeCommandService(LocalSafetySupervisor(motor), token="secret", imu=imu)
+
+    assert service.imu_calibrate("wrong", {"samples": 100})[0] == 401
+    status, calibrated = service.imu_calibrate("secret", {"samples": 100})
+    assert status == 200
+    assert calibrated["phase"] == "READY"
+    assert service.health()["imu"]["pitchStopDeg"] == 30.0
+
+    service.arm("secret")
+    assert service.imu_start_yaw_step("wrong", {"direction": "LEFT"})[0] == 401
+    status, yaw_step = service.imu_start_yaw_step("secret", {"direction": "LEFT"})
+    assert status == 200
+    assert yaw_step["phase"] == "PIVOT_YAW"
+    assert imu.calls[-1] == ("yaw_step", "LEFT")
+    imu.phase = "READY"
+    status, guarded = service.imu_start_pitch_guard("secret")
+    assert status == 200
+    assert guarded["phase"] == "PITCH_GUARD"
+    status, recovering = service.imu_start_recovery("secret")
+    assert status == 200
+    assert recovering["phase"] == "PRIMARY_YAW"
+    assert service.imu_calibrate("secret", {"samples": 100})[0] == 409
+
+    imu.phase = "COMPLETED"
+    status, resumed = service.imu_calibrate("secret", {"samples": 100})
+    assert status == 200
+    assert resumed["phase"] == "READY"
+    assert service.health()["armed"] is True
+
+    assert service.imu_reset("secret")[0] == 409
+    service.disarm("secret")
+    assert service.imu_reset("secret")[1]["phase"] == "UNCALIBRATED"
+
+
+def test_late_v2_advance_after_pitch_limit_is_absorbed_as_stop() -> None:
+    now = datetime(2026, 8, 4, tzinfo=timezone.utc)
+    motor = RecordingMotor()
+    imu = FakeImuController()
+    imu.phase = "PITCH_LIMIT_REACHED"
+    service = EdgeCommandService(LocalSafetySupervisor(motor), token="secret", imu=imu)
+    service.arm("secret")
+    service.heartbeat("secret", now=now)
+    body = payload(now)
+    body["action"] = "V2_PITCH_ADVANCE"
+    body["leftSpeed"] = 0.50
+    body["rightSpeed"] = 0.50
+
+    status, ack = service.command("secret", body, now=now)
+
+    assert status == 200
+    assert ack["accepted"] is True
+    assert ack["appliedLeftSpeed"] == 0.0
+    assert ack["appliedRightSpeed"] == 0.0
+    assert motor.applied == []
+
+
+@pytest.mark.parametrize(
+    ("limit_observation", "expected_phase"),
+    [
+        (ImuObservation(0.0, 0.0, 35.0, 0.0), ImuPhase.PITCH_LIMIT_REACHED),
+        (ImuObservation(0.0, 45.0, 0.0, 0.0), ImuPhase.ROLL_LIMIT_REACHED),
+    ],
+)
+def test_imu_limit_transition_cannot_race_with_stale_http_motion_apply(
+    limit_observation: ImuObservation,
+    expected_phase: ImuPhase,
+) -> None:
+    now = datetime(2026, 8, 4, tzinfo=timezone.utc)
+    motor = BlockingLimitMotor()
+    safety = LocalSafetySupervisor(motor)
+    imu = V2ImuRecoveryController(sensor=LimitSensor(limit_observation), safety=safety)
+    service = EdgeCommandService(safety, token="secret", imu=imu)
+    imu.calibrate(samples=2)
+    service.arm("secret")
+    service.heartbeat("secret", now=now)
+    imu.start_pitch_guard()
+    body = payload(now)
+    body.update(action="V2_PITCH_ADVANCE", leftSpeed=0.50, rightSpeed=0.50)
+
+    motor.block_next_stop = True
+    poll_thread = Thread(
+        target=imu.poll_once,
+        kwargs={"now_monotonic": 0.02, "now": now},
+    )
+    poll_thread.start()
+    assert motor.stop_entered.wait(timeout=2)
+
+    result: list[tuple[int, dict[str, object]]] = []
+    command_done = Event()
+
+    def issue_command() -> None:
+        result.append(service.command("secret", body, now=now))
+        command_done.set()
+
+    command_thread = Thread(target=issue_command)
+    command_thread.start()
+    try:
+        assert not command_done.wait(timeout=0.05)
+    finally:
+        motor.release_stop.set()
+    poll_thread.join(timeout=2)
+    command_thread.join(timeout=2)
+
+    assert not poll_thread.is_alive()
+    assert not command_thread.is_alive()
+    assert imu.phase is expected_phase
+    assert result[0][0] == 200
+    assert result[0][1]["reason"] == "STOP_APPLIED"
+    assert result[0][1]["appliedLeftSpeed"] == 0.0
+    assert result[0][1]["appliedRightSpeed"] == 0.0
+    assert motor.applied == []

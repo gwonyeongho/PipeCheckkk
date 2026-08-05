@@ -126,31 +126,31 @@ def test_obstacle_episode_emits_detected_once_and_completed_after_three_clear_fr
     detected = detector.observe_drive(
         path_blocked_probability=0.80,
         safe_for_control=True,
-        plan_action="AI_NAVIGATION_V2_AVOID_RIGHT",
+        plan_action="AI_NAVIGATION_V3_AVOID_RIGHT",
         steering=0.8,
     )
     duplicate = detector.observe_drive(
         path_blocked_probability=0.90,
         safe_for_control=True,
-        plan_action="AI_NAVIGATION_V2_AVOID_RIGHT",
+        plan_action="AI_NAVIGATION_V3_AVOID_RIGHT",
         steering=0.8,
     )
     clear_1 = detector.observe_drive(
         path_blocked_probability=0.20,
         safe_for_control=True,
-        plan_action="AI_NAVIGATION_V2_FOLLOW",
+        plan_action="AI_NAVIGATION_V3_CAMERA_FORWARD",
         steering=0.0,
     )
     clear_2 = detector.observe_drive(
         path_blocked_probability=0.20,
         safe_for_control=True,
-        plan_action="AI_NAVIGATION_V2_FOLLOW",
+        plan_action="AI_NAVIGATION_V3_CAMERA_FORWARD",
         steering=0.0,
     )
     completed = detector.observe_drive(
         path_blocked_probability=0.20,
         safe_for_control=True,
-        plan_action="AI_NAVIGATION_V2_FOLLOW",
+        plan_action="AI_NAVIGATION_V3_CAMERA_FORWARD",
         steering=0.0,
     )
 

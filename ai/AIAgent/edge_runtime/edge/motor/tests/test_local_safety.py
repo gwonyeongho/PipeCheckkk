@@ -130,6 +130,19 @@ def test_arm_grants_one_heartbeat_window_before_watchdog_disarms() -> None:
     assert safety.armed is False
 
 
+def test_default_watchdog_tolerates_a_subsecond_heartbeat_jitter() -> None:
+    now = datetime(2026, 8, 5, tzinfo=timezone.utc)
+    motor = RecordingMotor()
+    safety = LocalSafetySupervisor(motor)
+
+    safety.arm(now=now)
+
+    assert safety.watchdog_tick(now=now + timedelta(milliseconds=750)) is None
+    assert safety.armed is True
+    assert safety.watchdog_tick(now=now + timedelta(milliseconds=1001)) == "HEARTBEAT_TIMEOUT"
+    assert safety.armed is False
+
+
 def test_arm_starts_a_new_sequence_session_after_emergency_stop_sequence() -> None:
     now = datetime(2026, 7, 23, tzinfo=timezone.utc)
     motor = RecordingMotor()
@@ -174,7 +187,7 @@ def test_ultrasonic_hard_stop_preempts_valid_motor_command() -> None:
     assert safety.front_distance_m == 0.10
 
 
-def test_ultrasonic_distance_does_not_block_motion_when_hard_stop_is_disabled() -> None:
+def test_default_ultrasonic_hard_stop_blocks_motion_at_ten_centimeters() -> None:
     now = datetime(2026, 7, 23, tzinfo=timezone.utc)
     motor = RecordingMotor()
     safety = LocalSafetySupervisor(motor)
@@ -184,8 +197,46 @@ def test_ultrasonic_distance_does_not_block_motion_when_hard_stop_is_disabled() 
 
     ack = safety.apply(command(now), now=now)
 
-    assert ack.accepted is True
-    assert motor.applied == [(0.12, 0.10)]
+    assert ack.accepted is False
+    assert ack.reason == "ULTRASONIC_HARD_STOP"
+    assert motor.applied == []
+
+
+@pytest.mark.parametrize("invalid_distance", [float("nan"), float("inf"), -0.01])
+def test_invalid_ultrasonic_reading_stops_and_rejects_motion(invalid_distance) -> None:
+    now = datetime(2026, 8, 5, tzinfo=timezone.utc)
+    motor = RecordingMotor()
+    safety = LocalSafetySupervisor(motor)
+    safety.arm(now=now)
+    safety.heartbeat(now=now)
+
+    safety.update_ultrasonic(invalid_distance)
+    ack = safety.apply(command(now), now=now)
+
+    assert ack.accepted is False
+    assert ack.reason == "ULTRASONIC_INVALID"
+    assert motor.applied == []
+
+
+@pytest.mark.parametrize("distance", [float("nan"), float("inf"), -0.01, 0.10])
+def test_ultrasonic_safety_also_blocks_pi_local_imu_motion(distance) -> None:
+    now = datetime(2026, 8, 5, tzinfo=timezone.utc)
+    motor = RecordingMotor()
+    safety = LocalSafetySupervisor(motor)
+    safety.arm(now=now)
+    safety.heartbeat(now=now)
+    safety.update_ultrasonic(distance)
+
+    accepted, reason = safety.apply_local_signed(
+        -0.65,
+        0.65,
+        reason="V2_PRIMARY_YAW",
+        now=now,
+    )
+
+    assert accepted is False
+    assert reason in {"ULTRASONIC_INVALID", "ULTRASONIC_HARD_STOP"}
+    assert motor.applied == []
 
 
 @pytest.mark.parametrize(
@@ -243,3 +294,41 @@ def test_real_motor_speed_is_clamped_to_keyboard_ninety_percent() -> None:
     assert ack.applied_left_speed == pytest.approx(0.90)
     assert ack.applied_right_speed == pytest.approx(0.60)
     assert motor.applied == [(0.90, 0.60)]
+
+
+@pytest.mark.parametrize("action", ["V2_PIVOT_LEFT", "V2_PIVOT_RIGHT"])
+def test_legacy_v2_continuous_pivot_actions_are_rejected(action) -> None:
+    now = datetime(2026, 8, 4, tzinfo=timezone.utc)
+    motor = RecordingMotor()
+    safety = LocalSafetySupervisor(motor)
+    safety.arm(now=now)
+    safety.heartbeat(now=now)
+
+    ack = safety.apply(command(now, action=action, left=0.65, right=0.65), now=now)
+
+    assert ack.accepted is False
+    assert ack.reason == "ACTION_NOT_ALLOWED"
+    assert motor.applied == []
+
+
+def test_pi_local_imu_command_requires_arm_heartbeat_and_signed_hard_cap() -> None:
+    now = datetime(2026, 8, 4, tzinfo=timezone.utc)
+    motor = RecordingMotor()
+    safety = LocalSafetySupervisor(motor, max_speed=0.70)
+
+    assert safety.apply_local_signed(-0.65, 0.65, reason="V2_PRIMARY_YAW", now=now) == (
+        False,
+        "EDGE_NOT_ARMED",
+    )
+    safety.arm(now=now)
+    safety.heartbeat(now=now)
+    assert safety.apply_local_signed(-0.65, 0.65, reason="V2_PRIMARY_YAW", now=now) == (
+        True,
+        "COMMAND_APPLIED",
+    )
+    assert motor.applied == [(-0.65, 0.65)]
+    assert safety.apply_local_signed(-0.71, 0.65, reason="V2_BAD", now=now) == (
+        False,
+        "LOCAL_SPEED_LIMIT",
+    )
+    assert motor.stop_count >= 2
