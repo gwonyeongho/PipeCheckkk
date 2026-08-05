@@ -400,6 +400,8 @@ button:focus-visible, select:focus-visible { outline: 3px solid rgba(79, 124, 24
 .report-share { position: relative; }
 .report-share > .primary-button { min-width: 172px; height: 52px; display: grid; place-items: center; font-size: 14px; line-height: 1; }
 .report-share > .primary-button:disabled { opacity: .45; cursor: not-allowed; box-shadow: none; }
+/* 실패 문구는 버튼 아래에 겹치지 않게 띄운다. 버튼 폭이 고정이라 줄바꿈을 허용한다. */
+.report-share-error { position: absolute; top: calc(100% + 6px); right: 0; width: max-content; max-width: 260px; color: #d94334; font-size: 11px; font-weight: 700; line-height: 1.5; text-align: right; }
 .report-hero { min-height: 106px; padding: var(--card-pad); display: flex; align-items: center; justify-content: space-between; border-radius: 18px; color: white; background: radial-gradient(circle at 84% 20%, rgba(125,158,255,.45), transparent 23%), linear-gradient(120deg, #17233b, #263b69); box-shadow: 0 14px 35px rgba(24,38,70,.15); }
 .report-eyebrow { display: flex; align-items: center; gap: 6px; color: #9db8ff; font-size: 7px; font-weight: 800; letter-spacing: .13em; }
 .report-hero h2 { margin: 8px 0 3px; font-size: 20px; }.report-hero p { margin: 0; color: #9eacc5; font-size: 9px; }
