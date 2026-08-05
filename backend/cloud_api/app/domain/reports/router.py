@@ -139,16 +139,16 @@ async def ensure_report_summary(
 ) -> dict:
     """서술형 요약이 없으면 지금 만들어 저장하고, 채워진 보고서를 돌려준다.
 
-    기본은 한 번만 만들고 그 뒤로는 저장된 값을 쓴다. `refresh`나 설정의
-    `LLM_ALWAYS_REFRESH`가 켜져 있으면 매번 다시 만든다 — 결함 데이터가 바뀌는
-    동안에는 옛 요약이 그대로 나오는 편이 더 혼란스럽다.
+    기본은 한 번만 만들고 그 뒤로는 저장된 값을 쓴다. 다시 만들려면 `?refresh=true`를
+    붙인다 — 프론트의 「보고서 생성」 버튼이 이 경로를 쓴다.
+
+    예전에는 `LLM_ALWAYS_REFRESH` 설정으로도 갱신할 수 있었는데 없앴다. 설정으로 켜면
+    HTML 미리보기까지 매번 LLM을 태워 0.07초에서 35초가 된다 — 두 엔드포인트가 이
+    함수를 공유하기 때문이다. 갱신 경로를 쿼리 파라미터 하나로 두는 편이 낫다.
 
     생성이 실패해도 원래 보고서를 그대로 돌려준다 — 요약이 없다고 PDF까지 막을
     이유는 없고, 양식은 요약 없이도 렌더된다(`document.build_rows`).
     """
-    # 쿼리 파라미터가 켜져 있거나 설정이 항상 갱신이면 저장된 값을 무시한다.
-    refresh = refresh or get_settings().llm_always_refresh
-
     if report.get("assessment") and not refresh:
         return report
 
