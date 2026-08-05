@@ -1,4 +1,5 @@
 import { type MouseEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import * as GaussianSplats3D from '@mkkellogg/gaussian-splats-3d';
 import PriorityMap from './components/PriorityMap';
 import {
   Activity, ArrowLeft, ArrowRight, Bot,
@@ -790,11 +791,22 @@ function MonitoringPage({ defects, live, events, session, inspection, robotState
   return <><TopCards live={live} session={session} inspection={inspection} onOpenDashboard={() => setPage('dashboard')} /><section className="monitoring-grid"><RobotLog events={visibleEvents} active={inspectionActive} onForceStop={onForceStop} /><DefectTable defects={visibleDefects} selected={selected} setSelected={setSelected} /></section></>;
 }
 
+type ViewerStatus = 'idle' | 'loading' | 'ready' | 'error';
+
+// public/splats/ 에 포함해 배포하는 씬. 추후 보고서별 모델 URL 로 대체 예정.
+// 새 씬 추가: scripts/create-ksplat.mjs 로 변환해 public/splats/<이름>.ksplat 으로 복사.
+const SPLAT_SCENE = 'p3_w3';
+
 function ThreeDPage({ session, report: initialReport, reports }: { session: CloudSession | null; report: CloudReport | null; reports: CloudReport[] }) {
   const defaultDate = initialReport?.inspection_date ?? session?.started_at?.slice(0, 10) ?? '';
   const [selectedDate, setSelectedDate] = useState(defaultDate);
   const [selectedReportId, setSelectedReportId] = useState(initialReport ? String(initialReport.id) : '');
   const [calendarOpen, setCalendarOpen] = useState(false);
+  const [viewerStatus, setViewerStatus] = useState<ViewerStatus>('idle');
+  const [viewerError, setViewerError] = useState('');
+  const [loadProgress, setLoadProgress] = useState(0);
+  const viewerContainerRef = useRef<HTMLDivElement | null>(null);
+  const splatViewerRef = useRef<GaussianSplats3D.Viewer | null>(null);
   const [calendarMonth, setCalendarMonth] = useState(() => {
     const date = defaultDate ? new Date(`${defaultDate}T00:00:00`) : new Date();
     return new Date(date.getFullYear(), date.getMonth(), 1);
@@ -815,6 +827,48 @@ function ThreeDPage({ session, report: initialReport, reports }: { session: Clou
   const daysInMonth = new Date(calendarYear, calendarMonthIndex + 1, 0).getDate();
   const calendarDays = Array.from({ length: leadingDays + daysInMonth }, (_, index) => index < leadingDays ? null : index - leadingDays + 1);
   const calendarDateKey = (day: number) => `${calendarYear}-${String(calendarMonthIndex + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+
+  useEffect(() => () => {
+    void splatViewerRef.current?.dispose().catch(() => {});
+    splatViewerRef.current = null;
+  }, []);
+
+  const startViewer = async () => {
+    if (!viewerContainerRef.current || splatViewerRef.current) return;
+    setViewerError('');
+    setLoadProgress(0);
+    setViewerStatus('loading');
+    try {
+      const viewer = new GaussianSplats3D.Viewer({
+        rootElement: viewerContainerRef.current,
+        // SharedArrayBuffer 는 COOP/COEP 헤더가 있어야 해서 끈다. 없으면 생성 자체가 실패.
+        sharedMemoryForWorkers: false,
+        // 각도에 따른 색 변화(SH)를 살린다. ksplat 변환도 2차까지 담아서 내보냈다.
+        sphericalHarmonicsDegree: 2,
+        // p3_w3 씬의 첫 촬영 프레임 시점 (gsplat Parser 의 normalize 를 적용한
+        // colmap 포즈에서 추출 — 학습 좌표계 기준이라 PLY/ksplat 과 같은 공간).
+        // 파이프는 +X 방향으로 뻗어 있고 월드 업은 -Z 에 가깝다.
+        // lookAt 은 파이프 중심부(씬 포인트 중앙값). 휠 줌 이동량이 목표점까지의
+        // 거리에 비례하므로 목표점이 가까우면 줌이 답답해진다.
+        cameraUp: [0.064, -0.023, -0.998],
+        initialCameraPosition: [-6.365, 0.221, 0.284],
+        initialCameraLookAt: [-0.115, -0.065, 0.176],
+      });
+      splatViewerRef.current = viewer;
+      await viewer.addSplatScene(`/splats/${SPLAT_SCENE}.ksplat`, {
+        showLoadingUI: false,
+        splatAlphaRemovalThreshold: 5,
+        onProgress: (percent) => setLoadProgress(Math.round(percent)),
+      });
+      viewer.start();
+      setViewerStatus('ready');
+    } catch (error) {
+      void splatViewerRef.current?.dispose().catch(() => {});
+      splatViewerRef.current = null;
+      setViewerError(error instanceof Error ? error.message : '3D 모델을 불러오지 못했습니다.');
+      setViewerStatus('error');
+    }
+  };
 
   return (
     <section className="three-d-page">
@@ -852,6 +906,21 @@ function ThreeDPage({ session, report: initialReport, reports }: { session: Clou
             </select>
           </label>
         </div>
+        <div className="report-actions report-share">
+          <button className="primary-button" disabled={viewerStatus === 'loading' || viewerStatus === 'ready'} onClick={() => void startViewer()}>
+            {viewerStatus === 'loading' ? '3D 모델 로딩 중' : viewerStatus === 'ready' ? '생성 완료' : '생성'}
+          </button>
+        </div>
+      </div>
+      <div className="three-d-viewer-panel">
+        <div className="three-d-viewer-canvas" ref={viewerContainerRef} />
+        {viewerStatus !== 'ready' && (
+          <div className="three-d-viewer-placeholder">
+            {viewerStatus === 'loading' && <><span className="three-d-viewer-spinner" /><p>3D 모델을 불러오는 중입니다{loadProgress > 0 ? ` (${loadProgress}%)` : ''}</p></>}
+            {viewerStatus === 'idle' && <p>생성 버튼을 누르면 3D 재구성 결과가 표시됩니다.</p>}
+            {viewerStatus === 'error' && <p className="three-d-viewer-error">{viewerError || '3D 모델을 불러오지 못했습니다.'}</p>}
+          </div>
+        )}
       </div>
     </section>
   );

@@ -332,7 +332,14 @@ button:focus-visible, select:focus-visible { outline: 3px solid rgba(79, 124, 24
 .report-defect-pagination button:disabled { color: #bbc2ce; background: #fafbfc; cursor: not-allowed; }
 .report-defect-pagination strong { color: #fff; background: #3155a0; font-size: 13px; }
 .report-toolbar { min-height: 0; padding: 14px 16px; display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; border: 1px solid rgba(227,232,241,.95); border-radius: 18px; background: #fff; box-shadow: 0 7px 24px rgba(28,40,70,.045); }
-.three-d-page { display: grid; }
+.three-d-page { display: grid; gap: 16px; align-content: start; }
+.three-d-viewer-panel { position: relative; min-height: 560px; height: calc(100vh - 280px); overflow: hidden; border: 1px solid rgba(227,232,241,.95); border-radius: 18px; background: #fff; box-shadow: 0 7px 24px rgba(28,40,70,.045); }
+.three-d-viewer-canvas { position: absolute; inset: 0; }
+.three-d-viewer-canvas canvas { display: block; width: 100% !important; height: 100% !important; }
+.three-d-viewer-placeholder { position: absolute; inset: 0; display: grid; place-items: center; align-content: center; gap: 14px; padding: 24px; background: #fff; color: #667185; font-size: 14px; font-weight: 700; text-align: center; }
+.three-d-viewer-placeholder .three-d-viewer-error { color: #d64545; }
+.three-d-viewer-spinner { width: 28px; height: 28px; border-radius: 50%; border: 3px solid #dfe5ef; border-top-color: var(--blue); animation: three-d-spin .9s linear infinite; }
+@keyframes three-d-spin { to { transform: rotate(360deg); } }
 .three-d-toolbar { min-height: 0; padding: 14px 16px; align-items: flex-start; }
 .report-filters { display: flex; align-items: flex-start; gap: var(--card-gap); padding-top: 4px; }
 .report-filter { display: grid; gap: 14px; }
@@ -358,7 +365,7 @@ button:focus-visible, select:focus-visible { outline: 3px solid rgba(79, 124, 24
 .report-calendar-days button.has-report.selected { color: #fff; background: var(--blue); box-shadow: 0 5px 13px rgba(79,124,247,.25); }
 .report-filter select { min-width: 400px; padding: 0 40px 0 16px; }
 .report-toolbar .report-actions { margin-left: auto; }
-.report-page .report-toolbar .report-actions { align-self: stretch; display: flex; align-items: center; }
+.report-page .report-toolbar .report-actions, .three-d-toolbar .report-actions { align-self: stretch; display: flex; align-items: center; }
 .report-toolbar .report-actions .outline-button { border-color: #dfe5ef; color: #111722; background: #fff; }
 .report-share { position: relative; }
 .report-share > .primary-button { min-width: 172px; height: 52px; display: grid; place-items: center; font-size: 14px; line-height: 1; }
