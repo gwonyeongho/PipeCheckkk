@@ -49,14 +49,14 @@ export function SidoListPanel({
 }) {
   const sorted = [...rows].sort((a, b) => a.rank - b.rank);
   return (
-    <div>
-      <div className="px-4 py-3 border-b border-[#eeeef2]">
+    <div className="flex min-h-0 flex-1 flex-col">
+      <div className="shrink-0 px-4 py-3 border-b border-[#eeeef2]">
         <h3 className="text-sm font-bold text-[#1a1b20]">시도 순위</h3>
         <p className="text-[11px] text-[#898781] mt-0.5">
           관로가 긴 시군구에 비중을 둔 평균 · 누르면 시군구로 이동
         </p>
       </div>
-      <ul className="max-h-[620px] overflow-y-auto divide-y divide-[#f4f4f7]">
+      <ul className="min-h-0 flex-1 overflow-y-auto divide-y divide-[#f4f4f7]">
         {sorted.map((row) => (
           <li key={row.sido_code}>
             <button
@@ -96,22 +96,30 @@ export function SidoListPanel({
 export function DistrictListPanel({
   title,
   rows,
+  rainMode = false,
+  triggeredRanks,
   onSelect,
   onBack,
 }: {
   title: string;
   rows: PriorityScoreSummary[];
+  /** 강수 반영 보기 — 순위 칸을 triggered 순위 + 공식 대비 변동으로 바꿉니다. */
+  rainMode?: boolean;
+  triggeredRanks?: Map<string, number>;
   onSelect: (code: string) => void;
   onBack: () => void;
 }) {
   return (
-    <div>
-      <div className="flex items-center justify-between px-4 py-3 border-b border-[#eeeef2]">
+    <div className="flex min-h-0 flex-1 flex-col">
+      <div className="flex shrink-0 items-center justify-between px-4 py-3 border-b border-[#eeeef2]">
         <h3 className="text-sm font-bold text-[#1a1b20]">{title}</h3>
         <BackButton label="전국" onClick={onBack} />
       </div>
-      <ul className="max-h-[620px] overflow-y-auto divide-y divide-[#f4f4f7]">
-        {rows.map((row) => (
+      <ul className="min-h-0 flex-1 overflow-y-auto divide-y divide-[#f4f4f7]">
+        {rows.map((row, index) => {
+          const triggered = triggeredRanks?.get(row.sgg_code);
+          const shift = rainMode && triggered != null ? row.rank - triggered : 0;
+          return (
           <li key={row.sgg_code}>
             <button
               onClick={() => onSelect(row.sgg_code)}
@@ -121,10 +129,10 @@ export function DistrictListPanel({
                   숫자가 두 줄로 갈라져 행 높이가 들쑥날쑥해집니다. */}
               <span className="w-11 text-center shrink-0">
                 <span className="block text-sm font-bold text-[#0f458f] tabular-nums">
-                  {row.sido_rank ?? '—'}
+                  {rainMode ? index + 1 : (row.sido_rank ?? '—')}
                 </span>
                 <span className="block text-[10px] text-[#898781] tabular-nums whitespace-nowrap">
-                  전국 {row.rank}
+                  전국 {rainMode && triggered != null ? triggered : row.rank}
                 </span>
               </span>
               <span className="flex-1 min-w-0">
@@ -132,7 +140,24 @@ export function DistrictListPanel({
                   {row.full_name.split(' ').slice(1).join(' ') || row.full_name}
                 </span>
                 <span className="block text-[11px] text-[#898781] tabular-nums">
-                  위험도 {row.score.toFixed(3)}
+                  {rainMode && row.triggered_score != null ? (
+                    <>
+                      강수 반영 {row.triggered_score.toFixed(3)}
+                      {shift !== 0 && (
+                        <span
+                          className={
+                            shift > 0
+                              ? 'ml-1 font-semibold text-[#0f458f]'
+                              : 'ml-1 text-[#a5a3a0]'
+                          }
+                        >
+                          {shift > 0 ? `▲${shift}` : `▼${-shift}`}
+                        </span>
+                      )}
+                    </>
+                  ) : (
+                    <>위험도 {row.score.toFixed(3)}</>
+                  )}
                 </span>
               </span>
               <span
@@ -143,7 +168,8 @@ export function DistrictListPanel({
               </span>
             </button>
           </li>
-        ))}
+          );
+        })}
         {rows.length === 0 && (
           <li className="px-4 py-8 text-center text-sm text-[#898781]">
             표시할 시군구가 없습니다.
@@ -178,8 +204,8 @@ export function DongListPanel({
     selectedRowRef.current?.scrollIntoView({ block: 'nearest' });
   }, [selectedCode]);
   return (
-    <div>
-      <div className="flex items-center justify-between px-4 py-3 border-b border-[#eeeef2]">
+    <div className="flex min-h-0 flex-1 flex-col">
+      <div className="flex shrink-0 items-center justify-between px-4 py-3 border-b border-[#eeeef2]">
         <h3 className="text-sm font-bold text-[#1a1b20]">
           {districtName.split(' ').pop()} 읍면동
         </h3>
@@ -193,7 +219,7 @@ export function DongListPanel({
           목록 어디에도 들어 있지 않습니다.
         </p>
       )}
-      <ul className="max-h-[560px] overflow-y-auto divide-y divide-[#f4f4f7]">
+      <ul className="min-h-0 flex-1 overflow-y-auto divide-y divide-[#f4f4f7]">
         {rows.map((dong) => (
           <li
             key={dong.adm_code}
@@ -244,6 +270,8 @@ export function DetailPanel({
   dongTotal = 0,
   onShowDongs,
   history,
+  rainMode = false,
+  triggeredStats,
   triggeredRank,
 }: {
   detail: PriorityScoreDetail | null;
@@ -252,6 +280,15 @@ export function DetailPanel({
   dongTotal?: number;
   onShowDongs?: () => void;
   history?: PriorityHistoryResponse | null;
+  /** 강수 반영 보기가 켜졌을 때만 강수 블록을 보여줍니다 — 평시 화면과 완전 분리. */
+  rainMode?: boolean;
+  /** 강수 반영 시의 요약 카드 값 — 목록 전체가 있어야 계산되므로 밖에서 받습니다. */
+  triggeredStats?: {
+    rank: number;
+    total: number;
+    sidoRank: number | null;
+    sidoCount: number;
+  } | null;
   /** 강수까지 반영했을 때의 전국 순위. 목록 전체가 있어야 계산되므로 밖에서 받습니다. */
   triggeredRank?: number | null;
 }) {
@@ -270,8 +307,8 @@ export function DetailPanel({
   const label = (key: string) => detail.display_names[key] ?? key;
 
   return (
-    <div>
-      <div className="flex items-start justify-between px-4 py-3 border-b border-[#eeeef2]">
+    <div className="flex min-h-0 flex-1 flex-col">
+      <div className="flex shrink-0 items-start justify-between px-4 py-3 border-b border-[#eeeef2]">
         <h3 className="text-sm font-bold text-[#1a1b20]">{detail.full_name}</h3>
         <button
           onClick={onClose}
@@ -281,26 +318,56 @@ export function DetailPanel({
           <X className="w-4 h-4" />
         </button>
       </div>
+      {/* 본문 스크롤 — 지표·이력이 길면 패널의 overflow-hidden 에 잘려
+          아래 내용이 어떤 화면에서도 안 보였습니다. */}
+      <div className="min-h-0 flex-1 overflow-y-auto">
 
       <div className="px-4 py-3 grid grid-cols-3 gap-2 border-b border-[#eeeef2]">
-        <Stat label="전국 순위" value={`${detail.rank}위`} />
-        <Stat
-          label="시도 내"
-          value={
-            detail.sido_rank != null
-              ? `${detail.sido_rank}/${detail.sido_count}위`
-              : '—'
-          }
-        />
-        <Stat label="전국 상위" value={topShare(detail.percentile)} />
+        {rainMode && triggeredStats ? (
+          // 강수 모드에서는 요약 카드도 강수 반영 값으로 — 목록·지도만 바뀌고
+          // 여기만 공식 값이면 서로 다른 순위가 나란히 보입니다. 파란 숫자가
+          // "강수 반영 값" 표시입니다.
+          <>
+            <Stat label="전국 순위" value={`${triggeredStats.rank}위`} accent />
+            <Stat
+              label="시도 내"
+              value={
+                triggeredStats.sidoRank != null
+                  ? `${triggeredStats.sidoRank}/${triggeredStats.sidoCount}위`
+                  : '—'
+              }
+              accent
+            />
+            <Stat
+              label="전국 상위"
+              value={shareText((triggeredStats.rank / triggeredStats.total) * 100)}
+              accent
+            />
+          </>
+        ) : (
+          <>
+            <Stat label="전국 순위" value={`${detail.rank}위`} />
+            <Stat
+              label="시도 내"
+              value={
+                detail.sido_rank != null
+                  ? `${detail.sido_rank}/${detail.sido_count}위`
+                  : '—'
+              }
+            />
+            <Stat label="전국 상위" value={topShare(detail.percentile)} />
+          </>
+        )}
       </div>
 
-      <RainTrigger
-        features={detail.features}
-        score={detail.score}
-        rank={detail.rank}
-        triggeredRank={triggeredRank}
-      />
+      {rainMode && (
+        <RainTrigger
+          features={detail.features}
+          score={detail.score}
+          rank={detail.rank}
+          triggeredRank={triggeredRank}
+        />
+      )}
 
       {dongTotal > 0 && onShowDongs && (
         <div className="px-4 py-2.5 border-b border-[#eeeef2]">
@@ -326,7 +393,11 @@ export function DetailPanel({
           </span>
         </div>
         <p className="text-[11px] text-[#898781] mb-2.5">
-          위험도 {detail.score.toFixed(3)} 을 항목별로 쪼갠 비율
+          {rainMode
+            ? // 기여도 분해는 강수와 무관한 구조 요인이라 강수 모드에서도 그대로 —
+              // 어느 점수의 분해인지만 못박습니다.
+              `평시 위험도 ${detail.score.toFixed(3)} 기준`
+            : `위험도 ${detail.score.toFixed(3)} 을 항목별로 쪼갠 비율`}
         </p>
         <ul className="space-y-2.5">
           {shares.map(([key, share]) => {
@@ -403,15 +474,20 @@ export function DetailPanel({
           </div>
         )}
       </div>
+      </div>
     </div>
   );
 }
 
 // 위험도 원값(0~1.5)은 절대적인 뜻이 없어 읽히지 않습니다. 백분위를 "상위 몇 %"로
 // 바꿔 보여줍니다 — 1% 미만은 소수 한 자리까지 살립니다.
+function shareText(share: number): string {
+  const clamped = Math.max(share, 0);
+  return clamped < 1 ? `${clamped.toFixed(1)}%` : `${Math.round(clamped)}%`;
+}
+
 function topShare(percentile: number): string {
-  const share = Math.max((1 - percentile) * 100, 0);
-  return share < 1 ? `${share.toFixed(1)}%` : `${Math.round(share)}%`;
+  return shareText((1 - percentile) * 100);
 }
 
 function shortDate(iso: string): string {
@@ -468,12 +544,6 @@ function HistorySparkline({
       <p className="mt-1 text-[11px] text-[#52514e] tabular-nums">
         전국 {previous.rank}위 →{' '}
         <span className="font-semibold">{latest.rank}위</span>
-        {delta !== 0 && (
-          <span className={delta > 0 ? 'text-[#d03b3b]' : 'text-[#006300]'}>
-            {' '}
-            ({delta > 0 ? '위험해짐' : '나아짐'} {Math.abs(delta)}칸)
-          </span>
-        )}
       </p>
     </div>
   );
@@ -498,17 +568,6 @@ function RainTrigger({
 
   if (rainfall == null) return null;
 
-  // 전국 평균과 나란히 놓으면 상대 표현을 따로 붙일 필요가 없습니다.
-  const ratio = nationalMean ? rainfall / nationalMean : null;
-  const gapText =
-    ratio == null
-      ? null
-      : ratio >= 1.15
-        ? '평균보다 많음'
-        : ratio <= 0.85
-          ? '평균보다 적음'
-          : '평균 수준';
-
   // 강수를 반영해도 점수가 사실상 그대로면(비가 적은 구역) 한 줄을 더 쓸 이유가
   // 없습니다. 0.001 미만 차이는 표시 자리수에서 구분되지 않습니다.
   const shift = triggered != null ? triggered - score : 0;
@@ -517,31 +576,26 @@ function RainTrigger({
 
   return (
     <div className="px-4 py-2.5 border-b border-[#eeeef2] space-y-1">
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5 min-w-0">
-          <CloudRain className="w-3.5 h-3.5 text-[#737782] shrink-0" />
-          <span className="text-[11px] text-[#737782] truncate">
-            최근 30일 비 <span className="tabular-nums">{rainfall.toFixed(0)}</span>mm
-            {nationalMean != null && (
-              <span className="text-[#a5a3a0]">
-                {' '}
-                · 전국 평균 <span className="tabular-nums">{nationalMean.toFixed(0)}</span>mm
-              </span>
-            )}
-          </span>
-        </div>
-        {gapText && (
-          <span className="text-[11px] text-[#898781] shrink-0">{gapText}</span>
-        )}
+      <div className="flex items-center gap-1.5 min-w-0">
+        <CloudRain className="w-3.5 h-3.5 text-[#737782] shrink-0" />
+        <span className="text-[11px] text-[#737782] truncate">
+          최근 30일 비 <span className="tabular-nums">{rainfall.toFixed(0)}</span>mm
+          {nationalMean != null && (
+            <span className="text-[#a5a3a0]">
+              {' '}
+              · 전국 평균 <span className="tabular-nums">{nationalMean.toFixed(0)}</span>mm
+            </span>
+          )}
+        </span>
       </div>
       {/* 강수는 순위·등급에 들어가지 않습니다. 이 줄은 "이번 달만 보면" 이라는
-          참고값이라, 위 순위 표기와 헷갈리지 않게 문구로 못박습니다. */}
+          참고값입니다 — 문구 대신 툴팁으로만 설명합니다 (2026-08-05 결정). */}
       {showTriggered && (
         <p
           className="pl-5 text-[11px] text-[#737782]"
           title="강수는 시점에 따라 변하므로 순위·등급에는 반영하지 않습니다. 이번 달 투입 순서를 조정할 때만 참고하세요."
         >
-          비까지 보면{' '}
+          강수 반영 시{' '}
           <span className="tabular-nums text-[#52514e]">{score.toFixed(3)}</span> →{' '}
           <span className="tabular-nums font-semibold text-[#0f458f]">
             {triggered.toFixed(3)}
@@ -554,18 +608,32 @@ function RainTrigger({
               </span>
             </>
           )}
-          <span className="text-[#a5a3a0]"> · 순위 미반영</span>
         </p>
       )}
     </div>
   );
 }
 
-function Stat({ label, value }: { label: string; value: string }) {
+function Stat({
+  label,
+  value,
+  accent = false,
+}: {
+  label: string;
+  value: string;
+  /** 강수 반영 값 표시 — 공식 값과 구분되게 파란 숫자로. */
+  accent?: boolean;
+}) {
   return (
     <div className="bg-[#f8f9fc] rounded-lg px-2.5 py-2 text-center">
       <p className="text-[10px] text-[#898781]">{label}</p>
-      <p className="text-sm font-bold text-[#1a1b20] tabular-nums mt-0.5">{value}</p>
+      <p
+        className={`text-sm font-bold tabular-nums mt-0.5 ${
+          accent ? 'text-[#0f458f]' : 'text-[#1a1b20]'
+        }`}
+      >
+        {value}
+      </p>
     </div>
   );
 }

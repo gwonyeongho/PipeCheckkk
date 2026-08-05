@@ -157,6 +157,23 @@ export function enrich(
     { area: number; lon: number; lat: number; name: string; sido: string; sidoName: string }
   >();
 
+  // 강수 반영 색 — 사전 등록된 배율 공식(triggered_score)의 전국 순위를 공식
+  // 등급과 같은 상대배분(10/20/40/20/10)으로 접습니다. 공식 등급이 아니므로
+  // 지도를 "강수 반영 보기"로 전환했을 때만 씁니다.
+  const triggeredRankByCode = new Map<string, number>();
+  [...scores.entries()]
+    .filter(([, s]) => s.triggered_score != null)
+    .sort(([, a], [, b]) => (b.triggered_score ?? 0) - (a.triggered_score ?? 0))
+    .forEach(([code], index) => triggeredRankByCode.set(code, index + 1));
+  const triggeredTotal = triggeredRankByCode.size;
+  const triggeredColorOf = (code: string): string | null => {
+    const rank = triggeredRankByCode.get(code);
+    if (rank == null || triggeredTotal === 0) return null;
+    const pct = rank / triggeredTotal;
+    const grade = pct <= 0.1 ? 5 : pct <= 0.3 ? 4 : pct <= 0.7 ? 3 : pct <= 0.9 ? 2 : 1;
+    return GRADE_COLORS[grade];
+  };
+
   const features: Feature[] = geo.features.map((feature, index) => {
     const code = feature.properties.code;
     const sido = code.slice(0, 2);
@@ -232,6 +249,8 @@ export function enrich(
         name: feature.properties.name,
         sidoName: feature.properties.sido_name,
         gradeColor: score ? GRADE_COLORS[score.grade] : INACTIVE_FILL,
+        triggeredColor:
+          triggeredColorOf(code) ?? (score ? GRADE_COLORS[score.grade] : INACTIVE_FILL),
         sidoColor: rank != null ? sidoColor(rank, sidoTotal) : INACTIVE_FILL,
       },
     };

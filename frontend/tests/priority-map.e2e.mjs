@@ -50,6 +50,11 @@ check(
   '이동 제한(maxBounds) 설정됨',
   await page.evaluate(() => window.__priorityMap.getMaxBounds() !== null),
 );
+// 더블클릭이 click 을 두 번 발화시켜 "선택 → 해제"가 되는 것을 막습니다.
+check(
+  '더블클릭 줌 비활성',
+  await page.evaluate(() => !window.__priorityMap.doubleClickZoom.isEnabled()),
+);
 
 async function clickLngLat(lng, lat) {
   const point = await page.evaluate(
@@ -79,13 +84,68 @@ await clickLngLat(126.997, 37.56);
 await page.waitForSelector('text=이 구역이 위험한 이유', { timeout: 8000 });
 check('시군구 상세 패널', true);
 check('순위 변화 표기', (await page.textContent('body')).includes('순위 변화'));
-// 강수 트리거는 참고값입니다 — 표시되더라도 "순위 미반영"이 함께 있어야
-// 위 순위 표기와 헷갈리지 않습니다.
-const detailText = await page.textContent('body');
+// 평시 화면에는 강수 정보가 아예 없어야 합니다 — 강수 반영 모드와 완전 분리.
 check(
-  '강수 반영 점수는 참고값임을 함께 표기',
-  !detailText.includes('비까지 보면') || detailText.includes('순위 미반영'),
+  '평시 상세에는 강수 정보 미표시',
+  !(await page.textContent('body')).includes('최근 30일 비'),
 );
+// ── 강수 반영 보기: 색·목록·상세가 바뀌고 참고용 띠가 뜨며, 끄면 원상복구 ──
+await page.getByRole('button', { name: '강수 반영', exact: true }).click();
+await page.waitForTimeout(700);
+check(
+  '강수 모드: 상세에 강수 블록 표시',
+  (await page.textContent('body')).includes('최근 30일 비'),
+);
+// 툴팁으로는 "순위에 반영하지 않는다"가 남아 있어야 오해를 풀 수 있습니다.
+const rainCaveat = await page.evaluate(() => {
+  const line = [...document.querySelectorAll('p[title]')].find((el) =>
+    (el.textContent ?? '').includes('강수 반영 시'),
+  );
+  return line ? line.getAttribute('title') ?? '' : null;
+});
+check(
+  '강수 반영 점수는 참고값임을 툴팁으로 설명',
+  rainCaveat === null || rainCaveat.includes('반영하지 않'),
+  String(rainCaveat),
+);
+check(
+  '강수 모드: 참고용 띠 표시',
+  (await page.textContent('body')).includes('최근 30일 강수 반영'),
+);
+check(
+  '강수 모드: 지도 색이 triggeredColor 로 전환',
+  await page.evaluate(() =>
+    JSON.stringify(
+      window.__priorityMap.getPaintProperty('districts-fill', 'fill-color'),
+    ).includes('triggeredColor'),
+  ),
+);
+// 목록 제목은 상세를 닫아야 보입니다 (상세가 열리면 목록 대신 상세가 렌더).
+await page.getByRole('button', { name: '상세 닫기' }).click();
+await page.waitForTimeout(600);
+check(
+  '강수 모드: 목록이 강수 반영 순위로 전환',
+  (await page.textContent('body')).includes('강수 반영 순위'),
+);
+await page.getByRole('button', { name: '강수 반영', exact: true }).click();
+await page.waitForTimeout(700);
+check(
+  '강수 모드 해제: 공식 등급색 복귀',
+  await page.evaluate(() =>
+    JSON.stringify(
+      window.__priorityMap.getPaintProperty('districts-fill', 'fill-color'),
+    ).includes('gradeColor'),
+  ),
+);
+check(
+  '강수 모드 해제: 목록이 공식 순위로 복귀',
+  (await page.textContent('body')).includes('시군구 순위'),
+);
+
+// 이후 흐름(읍면동 보기)을 위해 중구 상세를 다시 엽니다.
+await clickLngLat(126.997, 37.56);
+await page.waitForSelector('text=이 구역이 위험한 이유', { timeout: 8000 });
+
 // 버튼을 누르기 전에, 클릭만으로 이미 동 경계가 떠 있어야 합니다.
 await page.waitForTimeout(1600);
 const dongOnSelect = await page.evaluate(
@@ -253,8 +313,20 @@ const dongButton2 = page.getByRole('button', { name: /읍면동 \d+개 보기/ }
 await dongButton2.waitFor({ timeout: 8000 });
 await dongButton2.click();
 await page.waitForTimeout(1800);
+// 동 하나를 확대해 둔 채 복귀 — 카메라도 시군구 화면으로 돌아와야 합니다.
+await page
+  .getByRole('button', { name: /확인된 이력 없음|침하 \d+건/ })
+  .first()
+  .click();
+await page.waitForTimeout(1100);
+const zoomAtDong = await page.evaluate(() => window.__priorityMap.getZoom());
 await page.getByRole('button', { name: '시군구 목록으로 돌아가기' }).click();
-await page.waitForTimeout(1000);
+await page.waitForTimeout(1200);
+check(
+  '시군구 복귀 시 카메라도 시군구 화면으로 복귀',
+  (await page.evaluate(() => window.__priorityMap.getZoom())) < zoomAtDong - 0.2,
+  `동 ${zoomAtDong.toFixed(2)} → ${await page.evaluate(() => window.__priorityMap.getZoom().toFixed(2))}`,
+);
 // 시군구를 고르면 지도는 곧바로 동을 보여 줍니다. 패널만 상세로 돌아오므로
 // 동 경계는 그대로 남아 있어야 합니다.
 check(

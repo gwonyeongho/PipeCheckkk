@@ -13,7 +13,7 @@ if (!import.meta.env.DEV) {
   maplibregl.setWorkerUrl(`${import.meta.env.BASE_URL}maplibre/maplibre-gl-worker.mjs`);
 }
 import type { FeatureCollection } from 'geojson';
-import { ChevronRight, Map as MapIcon, Play } from 'lucide-react';
+import { ChevronRight, CloudRain, Map as MapIcon, Play } from 'lucide-react';
 import {
   getDistrictDongs,
   getDongGeojson,
@@ -99,6 +99,10 @@ export default function PriorityMap({
   const [dongSgg, setDongSgg] = useState<string | null>(null);
   // 동 선택: 목록·지도 클릭이 공유. 하이라이트 전용이라 상세 조회는 없습니다.
   const [selectedDong, setSelectedDong] = useState<string | null>(null);
+  // 강수 반영 보기 — 사전 등록된 배율 공식(triggered_score)의 순위를 지도 색과
+  // 목록 순서에 씁니다. 공식 순위·등급은 그대로이므로 참고용 배너를 함께 띄웁니다.
+  const [rainMode, setRainMode] = useState(false);
+  const rainModeRef = useRef(false);
   const [dongInfo, setDongInfo] = useState<DongListResponse | null>(null);
   const [dongVersion, setDongVersion] = useState(0);
   const [hoveredDong, setHoveredDong] = useState<string | null>(null);
@@ -349,6 +353,9 @@ export default function PriorityMap({
       minZoom: MIN_ZOOM,
       dragRotate: false,
       pitchWithRotate: false,
+      // 클릭이 곧 선택인 지도라 더블클릭 줌을 끕니다 — 더블클릭이 click 을
+      // 두 번 발화시켜 "선택 → 해제"가 일어난 채 줌만 남습니다. 줌은 휠·버튼으로.
+      doubleClickZoom: false,
       attributionControl: { compact: true },
     });
     map.touchZoomRotate.disableRotation();
@@ -668,20 +675,23 @@ export default function PriorityMap({
     sido: string | null,
     selected: string | null,
   ) => {
+    // 강수 반영 보기: 등록된 배율 공식의 순위로 칠한 색(triggeredColor).
+    // 공식 등급색과 같은 램프를 쓰되 어디까지나 참고용 — 켠 동안 배너가 뜹니다.
+    const fill = rainModeRef.current ? 'triggeredColor' : 'gradeColor';
     if (!sido) {
       map.setPaintProperty('districts-fill', 'fill-color', ['get', 'sidoColor']);
     } else if (selected) {
       map.setPaintProperty('districts-fill', 'fill-color', [
         'case',
         ['==', ['get', 'code'], selected],
-        ['get', 'gradeColor'],
+        ['get', fill],
         INACTIVE_FILL,
       ]);
     } else {
       map.setPaintProperty('districts-fill', 'fill-color', [
         'case',
         ['==', ['get', 'sidoCode'], sido],
-        ['get', 'gradeColor'],
+        ['get', fill],
         INACTIVE_FILL,
       ]);
     }
@@ -900,13 +910,51 @@ export default function PriorityMap({
     map.setFilter('dong-selected-line', ['==', ['get', 'adm_code'], target]);
   }, [selectedDong]);
 
+  // 강수 모드가 바뀌면 시군구 채움만 다시 칠합니다 (전국 뷰는 시도색이라 무관).
+  useEffect(() => {
+    rainModeRef.current = rainMode;
+    const map = mapRef.current;
+    if (!map || !mapReadyRef.current || !viewSidoRef.current) return;
+    applyDistrictFill(map, viewSidoRef.current, selectedCodeRef.current);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rainMode]);
+
   const rankedDistricts = useMemo(() => {
     const rows = list?.districts ?? [];
     const filtered = viewSido
       ? rows.filter((row) => row.sido_code === viewSido)
       : rows;
+    if (rainMode && viewSido) {
+      return [...filtered].sort(
+        (a, b) =>
+          (triggeredRankByCode.get(a.sgg_code) ?? Infinity) -
+          (triggeredRankByCode.get(b.sgg_code) ?? Infinity),
+      );
+    }
     return [...filtered].sort((a, b) => a.rank - b.rank);
-  }, [list, viewSido]);
+  }, [list, viewSido, rainMode, triggeredRankByCode]);
+
+  // 강수 모드에서 상세 상단 요약 카드(전국 순위·시도 내·전국 상위)를 강수 반영
+  // 값으로 바꿔 끼우기 위한 계산. 공식 값과 같은 형태라 화면 구조는 그대로입니다.
+  const detailTriggeredStats = useMemo(() => {
+    if (!detail || !list) return null;
+    const rank = triggeredRankByCode.get(detail.sgg_code);
+    if (rank == null) return null;
+    const sido = detail.sgg_code.slice(0, 2);
+    const sidoRanks = list.districts
+      .filter(
+        (row) =>
+          row.sido_code === sido && triggeredRankByCode.has(row.sgg_code),
+      )
+      .map((row) => triggeredRankByCode.get(row.sgg_code) as number)
+      .sort((a, b) => a - b);
+    return {
+      rank,
+      total: triggeredRankByCode.size,
+      sidoRank: sidoRanks.indexOf(rank) + 1 || null,
+      sidoCount: sidoRanks.length,
+    };
+  }, [detail, list, triggeredRankByCode]);
 
   const currentSido = viewSido ? sidoByCode.get(viewSido) : undefined;
   const hoveredScore = hovered ? scoreByCode.get(hovered) : undefined;
@@ -946,8 +994,18 @@ export default function PriorityMap({
 
   const backToSido = () => {
     setDongSgg(null);
+    // 동 뷰 이탈이므로 직전 동 선택도 무효 — dongMapCode 가 유지돼 자동으로
+    // 비워지지 않습니다.
+    setSelectedDong(null);
     setHoveredDong(null);
     setTooltip(null);
+    // 동으로 확대한 카메라를 시군구 화면으로 되돌립니다. dongMapCode 가
+    // selectedCode 로 그대로 이어져 [dongMapCode] 효과가 다시 돌지 않기 때문에
+    // 여기서 직접 맞춥니다.
+    const map = mapRef.current;
+    const code = selectedCodeRef.current;
+    const bounds = code ? enrichedRef.current?.districtBounds.get(code) : undefined;
+    if (map && bounds) map.fitBounds(bounds, { padding: 56, maxZoom: 12, duration: 700 });
   };
 
   // 동 목록에서 클릭: 그 동을 선택(하이라이트)하고 경계에 맞춰 다가갑니다.
@@ -1074,6 +1132,30 @@ export default function PriorityMap({
                 시도 {currentSido.rank}위 · 시군구 {currentSido.district_count}개
               </span>
             )}
+            {/* 강수 반영 보기 — 시군구 레벨에서만. 공식 순위는 그대로이므로 켠
+                동안에는 참고용 띠를 함께 노출합니다. */}
+            {!dongSgg && (
+              <span className="ml-2 flex items-center gap-2">
+                <button
+                  onClick={() => setRainMode((prev) => !prev)}
+                  aria-pressed={rainMode}
+                  title="최근 30일 강수까지 반영한 순위로 봅니다. 강수는 시점에 따라 변해 공식 순위·등급에는 반영하지 않습니다."
+                  className={`flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-semibold rounded-lg border transition-colors cursor-pointer ${
+                    rainMode
+                      ? 'bg-[#0f458f] border-[#0f458f] text-white'
+                      : 'bg-[#e3eefc] border-[#b7d0f2] text-[#0f458f] hover:bg-[#d3e4fa]'
+                  }`}
+                >
+                  <CloudRain className="w-3.5 h-3.5" />
+                  강수 반영
+                </button>
+                {rainMode && (
+                  <span className="text-[11px] font-medium text-[#0f458f]">
+                    최근 30일 강수 반영
+                  </span>
+                )}
+              </span>
+            )}
           </>
         )}
         {dongSgg && (
@@ -1105,7 +1187,7 @@ export default function PriorityMap({
         {/* 지도 */}
         <div
           ref={mapBoxRef}
-          className="relative bg-white border border-[#e2e2e9] rounded-xl shadow-sm overflow-hidden"
+          className="priority-map-card relative bg-white border border-[#e2e2e9] rounded-xl shadow-sm overflow-hidden"
         >
           <div ref={mapContainerRef} className="priority-map-frame w-full" />
           {!enriched && !loadError && (
@@ -1257,14 +1339,22 @@ export default function PriorityMap({
               dongTotal={dongInfo?.total ?? 0}
               onShowDongs={() => detail && setDongSgg(detail.sgg_code)}
               history={history}
+              rainMode={rainMode}
+              triggeredStats={detailTriggeredStats}
               triggeredRank={
                 detail ? triggeredRankByCode.get(detail.sgg_code) : undefined
               }
             />
           ) : viewSido ? (
             <DistrictListPanel
-              title={`${currentSido?.sido_name ?? ''} 시군구 순위`}
+              title={
+                rainMode
+                  ? `${currentSido?.sido_name ?? ''} 강수 반영 순위`
+                  : `${currentSido?.sido_name ?? ''} 시군구 순위`
+              }
               rows={rankedDistricts}
+              rainMode={rainMode}
+              triggeredRanks={triggeredRankByCode}
               onSelect={(code) => setSelectedCode(code)}
               onBack={backToNation}
             />

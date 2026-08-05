@@ -100,7 +100,23 @@ button:focus-visible, select:focus-visible { outline: 3px solid rgba(79, 124, 24
 .priority-page-shell > .flex.items-center.gap-1.mb-3 button[aria-current="page"] { color: #000; font-weight: 900; }
 .priority-page-shell > .flex.items-center.gap-1.mb-3 .relative { top: auto; }
 .priority-layout { grid-template-columns: minmax(0, 3fr) minmax(320px, 1fr); }
-.priority-map-frame, .priority-side-panel { height: max(640px, calc(100vh - 220px)); }
+/* 높이는 카드 두 개(지도 카드·패널)에 같은 규칙 하나로 겁니다. 안쪽 프레임에
+   걸면 카드 테두리 2px 만큼 밑변이 어긋납니다. */
+.priority-map-card, .priority-side-panel { height: max(640px, calc(100vh - 220px)); }
+.priority-map-frame { height: 100%; }
+/* 패널을 flex 기둥으로 — 목록·상세가 패널 높이에 맞춰 늘고 줄며 자체 스크롤합니다.
+   고정 px 캡은 낮은 화면에서 목록 아랫단이 overflow-hidden 밖으로 밀려 마지막
+   행이 스크롤로도 안 나오는 원인이었습니다 (17위 시도가 안 보이던 버그). */
+.priority-side-panel { display: flex; flex-direction: column; }
+/* 셸의 min-width 1180px 는 대시보드·보고서의 고정 그리드용 바닥입니다. 우선순위와
+   3D 는 아래에서 세로 적층으로 좁은 창을 감당하므로 이 두 페이지에서만 풉니다 —
+   안 풀면 좁은 창에서 우측 패널과 "검사 시작"이 잘리고 가로 스크롤이 생깁니다. */
+.app-shell:has(.priority-page-shell), .app-shell:has(.three-d-page) { min-width: 0; }
+@media (max-width: 1180px) {
+  .priority-layout { grid-template-columns: minmax(0, 1fr); }
+  .priority-map-card { height: max(480px, calc(100vh - 380px)); }
+  .priority-side-panel { height: auto; max-height: 72vh; }
+}
 .priority-side-panel [class*="px-4"] { padding-left: var(--card-pad); padding-right: var(--card-pad); }
 .priority-side-panel [class*="py-3"] { padding-top: var(--card-pad-sm); padding-bottom: var(--card-pad-sm); }
 .priority-side-panel [class*="py-2.5"] { padding-top: 14px; padding-bottom: 14px; }
@@ -337,8 +353,11 @@ button:focus-visible, select:focus-visible { outline: 3px solid rgba(79, 124, 24
 .report-toolbar { min-height: 0; padding: 14px 16px; display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; border: 1px solid rgba(227,232,241,.95); border-radius: 18px; background: #fff; box-shadow: 0 7px 24px rgba(28,40,70,.045); }
 /* 날짜 고르기(왼쪽) + 뷰어(오른쪽). 달력 폭이 292px 고정이라 왼쪽은 그것에
    맞춰 고정하고 뷰어가 남는 폭을 전부 먹습니다. */
-.three-d-page { display: grid; grid-template-columns: 324px minmax(0, 1fr); gap: 16px; align-items: start; }
-.three-d-picker { display: grid; gap: 14px; padding: var(--card-pad); border: 1px solid rgba(227,232,241,.95); border-radius: 18px; background: #fff; box-shadow: 0 7px 24px rgba(28,40,70,.045); }
+.three-d-page { display: grid; grid-template-columns: 324px minmax(0, 1fr); gap: 16px; align-items: stretch; }
+/* align-content: start — 행 높이는 뷰어가 늘려 놓는데, 그리드 기본(stretch)이면
+   달력·보고서·버튼 사이가 벌어져 카드 안이 성겨 보입니다. 내용은 위에 붙이고
+   카드 테두리만 뷰어 하단까지 내려가 두 카드 밑변이 맞습니다. */
+.three-d-picker { display: grid; gap: 14px; align-content: start; padding: var(--card-pad); border: 1px solid rgba(227,232,241,.95); border-radius: 18px; background: #fff; box-shadow: 0 7px 24px rgba(28,40,70,.045); }
 .three-d-picker-block { display: grid; gap: 10px; }
 .three-d-picker-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
 .three-d-picker-title { display: inline-flex; align-items: center; gap: 6px; color: #111722; font-size: 14px; font-weight: 800; }
@@ -358,10 +377,12 @@ button:focus-visible, select:focus-visible { outline: 3px solid rgba(79, 124, 24
 .three-d-generate { width: 100%; height: 42px; }
 .three-d-generate:disabled { opacity: .5; cursor: not-allowed; }
 .three-d-generate-hint { margin: -8px 0 0; color: #8a94a6; font-size: 11px; font-weight: 600; text-align: center; }
-.three-d-viewer-panel { position: relative; min-height: 560px; height: calc(100vh - 220px); overflow: hidden; border: 1px solid rgba(227,232,241,.95); border-radius: 18px; background: #fff; box-shadow: 0 7px 24px rgba(28,40,70,.045); }
+/* height 대신 min-height — 왼쪽 카드 내용이 화면보다 길면 행이 그만큼 자라고
+   뷰어도 따라 늘어나 두 카드 밑변이 항상 같습니다. */
+.three-d-viewer-panel { position: relative; min-height: max(560px, calc(100vh - 220px)); overflow: hidden; border: 1px solid rgba(227,232,241,.95); border-radius: 18px; background: #fff; box-shadow: 0 7px 24px rgba(28,40,70,.045); }
 @media (max-width: 1180px) {
   .three-d-page { grid-template-columns: minmax(0, 1fr); }
-  .three-d-viewer-panel { height: calc(100vh - 420px); }
+  .three-d-viewer-panel { min-height: max(420px, calc(100vh - 420px)); }
 }
 .three-d-viewer-canvas { position: absolute; inset: 0; }
 .three-d-viewer-canvas canvas { display: block; width: 100% !important; height: 100% !important; }
