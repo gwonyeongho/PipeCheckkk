@@ -25,8 +25,12 @@ DEFAULT_PIPE_FIELDS: dict[str, object] = {
     "undriven_distance_m": 0.0,
 }
 
-# 양식 1면에 들어가는 결함 사진 수. 사진 67.3×50.5mm 기준 A4 세로에 4행이 맞다.
-DEFECTS_PER_PAGE = 4
+# 양식 1면에 들어가는 결함 사진 수.
+#
+# 사진 상자(67.3×50.5mm)만 보면 4행이 들어가지만, 행 높이를 정하는 것은 사진이 아니라
+# **판독 소견 문장**이다. 소견이 6~8줄이면 한 행이 60~70mm가 되어 4행은 한 면을 넘긴다.
+# 실측에서 3행이 A4 한 면을 거의 꽉 채웠으므로 3으로 둔다.
+DEFECTS_PER_PAGE = 3
 
 
 class DefectObservation(BaseModel):
@@ -59,7 +63,7 @@ class ReportSummaryUpdateRequest(BaseModel):
     operational_grade_class: int | None = Field(default=None, ge=1, le=5)
     segment_count: int | None = Field(default=None, ge=1)
     segment_length_m: float | None = Field(default=None, gt=0.0)
-    # 쓴 배점표. 예: "표 5.6 연성관 · 표 5.8"
+    # 배점을 가른 관종 구분. "연성관" 또는 "강성관".
     grade_score_basis: str | None = Field(default=None, max_length=64)
     # 결함 등급(대/중/소)을 관경·관둘레 대신 면적 비율로 정했는지. 각주에 밝힌다.
     grade_scores_estimated: bool | None = None
