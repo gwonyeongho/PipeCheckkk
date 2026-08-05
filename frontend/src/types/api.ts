@@ -39,7 +39,6 @@ export interface ApiDefect {
   defect_type: string;
   severity: string;
   confidence: number;
-  blockage_ratio: number | null;
   approx_position_m: number | null;
   snapshot_path: string;
   repair_status: 'BEFORE' | 'IN_PROGRESS' | 'COMPLETED' | 'NOT_NEEDED';
@@ -58,7 +57,6 @@ export interface DefectCaptureCreate {
   defect_type: string;
   severity: string;
   confidence: number;
-  blockage_ratio: number | null;
   approx_position_m: number | null;
   snapshot_path: string;
   detected_at?: string | null;

@@ -45,8 +45,9 @@ NARRATIVE_SYSTEM_PROMPT = (
 # 뿌리 침투 관찰됨"이 나왔다. 라벨 없이 물으면 같은 사진에 "큰 결함은 보이지 않으며
 # 결함이나 막힘은 없다"고 답한다.
 #
-# 그래서 이 프롬프트에는 결함 종류·심각도·폐색률을 넣지 않는다. 탐지 결과와의
-# 비교는 보고서를 읽는 사람이 두 섹션을 나란히 보고 판단한다.
+# 그래서 종류와 심각도만 주고 수치는 주지 않으며, 「찾아보라」고만 지시한다
+# (자세한 근거는 `build_photo_payload`). 두 섹션이 어긋날 수 있게 두는 것이
+# 목적이므로 검증기가 동의를 요구하지 않는다.
 PHOTO_SYSTEM_PROMPT = (
     "너는 하수관로 내부 CCTV 사진을 판독한다. "
     # 사진은 다른 결함이 있는 부분을 검게 덮어 보낸다. 이 설명이 없으면 모델이
@@ -159,11 +160,6 @@ def build_narrative_payload(facts: SessionFacts, grades: StateGrades) -> dict[st
                 "type": DEFECT_TYPE_LABELS[defect.defect_type.value],
                 "severity": SEVERITY_LABELS[defect.severity.value],
                 "confidence": defect.confidence,
-                **(
-                    {"blockageRatio": defect.blockage_ratio}
-                    if defect.blockage_ratio is not None
-                    else {}
-                ),
             }
             for defect in facts.defects
         ],
@@ -183,10 +179,10 @@ def build_photo_payload(defect: DefectFact) -> dict[str, Any]:
     **주는 것**은 결함 종류와 심각도다. 모델이 사진에서 무엇을 찾아야 하는지 알면
     얇은 균열처럼 놓치기 쉬운 결함을 확인할 확률이 올라간다.
 
-    **빼는 것**은 신뢰도와 폐색률 같은 수치다. 수치를 주면 모델이 그것을 사진에서
-    읽어낸 것처럼 문장에 옮긴다 — 화면의 15%를 차지하는 퇴적물에 폐색률 72%를
-    갖다 붙인 전례가 있다. 숫자는 코드가 「탐지 결과」 섹션에 따로 적으므로
-    판독 소견이 다시 말할 이유가 없다.
+    **빼는 것**은 신뢰도 같은 수치다. 수치를 주면 모델이 그것을 사진에서 읽어낸 것처럼
+    문장에 옮긴다 — 지금은 없어진 폐색률 필드를 줬을 때, 화면의 15%를 차지하는
+    퇴적물에 폐색률 72%를 갖다 붙인 전례가 있다. 숫자는 코드가 「탐지 결과」 섹션에
+    따로 적으므로 판독 소견이 다시 말할 이유가 없다.
 
     거리(`position_m`)도 빼둔다. 사진 한 장으로는 확인할 수 없는 값이고, 주면
     묘사에 섞여 나온다. 검증기가 거리 환각을 잡는 근거도 여기에 있다.

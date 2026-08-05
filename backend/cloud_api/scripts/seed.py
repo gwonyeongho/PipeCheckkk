@@ -84,7 +84,6 @@ async def seed() -> None:
             "defect_type": "BLOCKAGE",
             "severity": "CRITICAL",
             "confidence": 0.94,
-            "blockage_ratio": 0.72,
             "approx_position_m": 1.2,
             "snapshot_path": "/media/defects/blockage-01.jpg",
             "repair_status": "BEFORE",

@@ -141,7 +141,6 @@ def build_rows(
                 "severity_label": SEVERITY_LABELS.get(severity, "경미"),
                 "severity_class": SEVERITY_CLASSES.get(severity, "normal"),
                 "confidence_label": _percent(defect.get("confidence")),
-                "blockage_label": _percent(defect.get("blockage_ratio")),
                 # 상대 경로를 쓰면 호스트가 바뀌어도 사진이 깨지지 않는다.
                 "image_path": snapshot_path,
                 "description": description,

@@ -107,11 +107,11 @@ def render_detection_description(defect: DefectFact) -> str:
     kind = DEFECT_TYPE_LABELS[defect.defect_type.value]
     level = SEVERITY_LABELS[defect.severity.value]
 
-    parts = [f"{defect.position_m:g}m 지점에서 {kind} 탐지됨. 심각도 {level} 등급으로 분류됨."]
-    if defect.blockage_ratio is not None:
-        parts.append(f"단면 폐색률 {defect.blockage_ratio * 100:.0f}%로 측정됨.")
-    parts.append(f"탐지 신뢰도 {defect.confidence * 100:.0f}%.")
-    return " ".join(parts)
+    return (
+        f"{defect.position_m:g}m 지점에서 {kind} 탐지됨. "
+        f"심각도 {level} 등급으로 분류됨. "
+        f"탐지 신뢰도 {defect.confidence * 100:.0f}%."
+    )
 
 
 def describe_photo_failure(
