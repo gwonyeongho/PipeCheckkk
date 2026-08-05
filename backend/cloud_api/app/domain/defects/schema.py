@@ -35,7 +35,6 @@ class DefectCaptureRequest(BaseModel):
     defect_type: DefectType
     severity: Severity
     confidence: float = Field(default=0.0, ge=0.0, le=1.0)
-    blockage_ratio: float | None = Field(default=None, ge=0.0, le=1.0)
     approx_position_m: float | None = None
     snapshot_path: str
     detected_at: datetime | None = None
@@ -71,7 +70,6 @@ class DetectionItem(BaseModel):
     bbox: BoundingBox
     # YOLO는 심각도를 내지 않는다. 없으면 요청의 `default_severity`를 쓴다.
     severity: Severity | None = None
-    blockage_ratio: float | None = Field(default=None, ge=0.0, le=1.0)
 
     @field_validator("defect_type", "severity", mode="before")
     @classmethod
@@ -96,18 +94,9 @@ class DetectionCaptureRequest(BaseModel):
     snapshot_path: str
     approx_position_m: float | None = None
     detected_at: datetime | None = None
-    # 탐지 항목이 심각도를 안 주면 이 값을 쓴다.
-    default_severity: Severity = Severity.WARNING
     detections: list[DetectionItem] | None = Field(default=None, max_length=50)
     # YOLO 결과 텍스트를 그대로 보내도 된다: `LABEL CONF x1 y1 x2 y2` 한 줄에 결함 하나.
     detections_text: str | None = None
-
-    @field_validator("default_severity", mode="before")
-    @classmethod
-    def normalize_enum(cls, value: object) -> object:
-        if isinstance(value, str):
-            return value.upper()
-        return value
 
     @model_validator(mode="after")
     def exactly_one_source(self) -> "DetectionCaptureRequest":
@@ -137,7 +126,6 @@ class DefectResponse(BaseModel):
     defect_type: DefectType
     severity: Severity
     confidence: float
-    blockage_ratio: float | None
     approx_position_m: float | None
     # 결함별 크롭. 보고서 양식과 판독 모델이 쓰는 사진이다.
     snapshot_path: str

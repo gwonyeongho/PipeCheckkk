@@ -478,7 +478,6 @@
           <div class="reading-facts">
             <span>심각도 <b class="sev-{{ row.severity_class }}">{{ row.severity_label }}</b></span>
             {%- if row.confidence_label %}<span>신뢰도 <b>{{ row.confidence_label }}</b></span>{% endif %}
-            {%- if row.blockage_label %}<span>폐색률 <b>{{ row.blockage_label }}</b></span>{% endif %}
           </div>
           {#- 두 서술을 나란히 싣는다. 합치면 모델이 탐지 라벨에 맞춰 사진 묘사를
               지어내므로, 어긋남이 드러나도록 출처를 나눠 표시한다. #}

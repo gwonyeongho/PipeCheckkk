@@ -1,6 +1,7 @@
 import { type MouseEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as GaussianSplats3D from '@mkkellogg/gaussian-splats-3d';
 import PriorityMap from './components/PriorityMap';
+import { sectionOptionsFor } from './data/inspectionSections';
 import {
   Activity, ArrowLeft, ArrowRight, Bot,
   Box, CalendarDays, CircleStop, Clock3, FileBarChart, Home, LayoutDashboard, MapPin,
@@ -115,7 +116,10 @@ interface CloudOperator {
 }
 
 interface InspectionSetupValues {
+  /** 지도에서 고른 동. 「광주광역시 광산구 하남동」처럼 시도까지 붙는다. */
   sectionName: string;
+  /** 그 동 안에서 실제로 점검할 구간. 「... 하남동 구간2」 */
+  section: string;
   robotId: string;
   operatorId: string;
   direction: string;
@@ -129,6 +133,7 @@ const AGENT_WS_URL = String(import.meta.env.VITE_AGENT_WS_URL ?? AGENT_API_URL.r
 
 const createInspectionSetupValues = (): InspectionSetupValues => ({
   sectionName: '',
+  section: '',
   robotId: '',
   operatorId: '',
   direction: '',
@@ -479,7 +484,7 @@ function TopCards({ live, session, inspection, summary, onOpenDashboard }: { liv
   const inspectionActive = Boolean(missionState && ['RUNNING', 'PAUSED', 'RETURNING', 'DRIVING'].includes(missionState));
   const startedAt = inspectionActive ? textValue(inspection?.configuredAt, session?.started_at) : undefined;
   const allDetails = [
-    ['점검 구간', inspectionActive ? textValue(inspection?.sectionName, live.section, session?.area, session?.region, session?.district_id === undefined ? undefined : `검사 구역 ${session.district_id}`) : undefined],
+    ['점검 구간', inspectionActive ? textValue(inspection?.section, inspection?.sectionName, live.section, session?.area, session?.region, session?.district_id === undefined ? undefined : `검사 구역 ${session.district_id}`) : undefined],
     ['점검 방향', inspectionActive ? inspectionDirectionLabel(textValue(inspection?.direction, session?.direction, session?.inspection_direction)) : undefined],
     ['시작 지점', inspectionActive ? textValue(session?.start_point, session?.startPoint, session?.manhole) : undefined],
     ['실행 시간', inspectionActive ? inspectionElapsedLabel(startedAt) : undefined],
@@ -568,8 +573,10 @@ function InspectionSetupModal({
   onClose: () => void;
   onSubmit: () => void;
 }) {
+  const sectionOptions = sectionOptionsFor(values.sectionName);
   const isComplete = Boolean(
     values.sectionName
+    && values.section
     && values.robotId
     && values.operatorId
     && values.direction
@@ -585,8 +592,22 @@ function InspectionSetupModal({
 
         <form className="inspection-setup-form" onSubmit={(event) => { event.preventDefault(); if (isComplete) onSubmit(); }}>
           <label className="inspection-field inspection-field-full">
-            <span>점검 구간명</span>
-            <input value={values.sectionName} onChange={(event) => onChange('sectionName', event.target.value)} placeholder="점검 구간명 작성" autoFocus />
+            <span>점검 위치</span>
+            <input value={values.sectionName} onChange={(event) => onChange('sectionName', event.target.value)} placeholder="점검 위치 작성" autoFocus />
+          </label>
+
+          {/* 구간 목록은 동 면적으로 정해진 개수(3~6개)만큼 나온다. 위치를 손으로
+              고쳐 표에 없는 동이 되면 목록이 비므로 안내 문구를 대신 띄운다. */}
+          <label className="inspection-field inspection-field-full">
+            <span>점검 구간</span>
+            <select
+              value={values.section}
+              onChange={(event) => onChange('section', event.target.value)}
+              disabled={sectionOptions.length === 0}
+            >
+              <option value="" disabled>{sectionOptions.length === 0 ? '점검 위치를 먼저 선택하세요' : '선택'}</option>
+              {sectionOptions.map((option) => <option key={option} value={option}>{option}</option>)}
+            </select>
           </label>
 
           <label className="inspection-field">
@@ -1335,7 +1356,10 @@ export default function App() {
       setNotice('검사를 시작할 동을 선택해 주세요.');
       return;
     }
-    setInspectionSetup({ ...createInspectionSetupValues(), sectionName });
+    // 구간은 첫 번째를 미리 골라 둔다. 동을 정한 순간 구간 목록이 확정되므로
+    // 빈 값으로 두면 사용자가 한 번 더 눌러야 하고, 안 누르면 시작이 막힌다.
+    const [firstSection = ''] = sectionOptionsFor(sectionName);
+    setInspectionSetup({ ...createInspectionSetupValues(), sectionName, section: firstSection });
     setInspectionSetupOpen(true);
   }, []);
 

@@ -1017,7 +1017,6 @@ export default function RealTimeMonitor({
           defect_type: getApiDefectType(manualDefectType),
           severity: manualSeverity.toUpperCase(),
           confidence: 1,
-          blockage_ratio: null,
           approx_position_m: manualDefectDistance,
           snapshot_path: snapshotPath,
           detected_at: now.toISOString(),
