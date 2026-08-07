@@ -509,7 +509,10 @@ function Header({ page, onMenu, operator }: { page: Page; onMenu: () => void; op
 function TopCards({ live, session, inspection, agentConnected, summary, onOpenDashboard, onForceStop }: { live: LiveData; session: CloudSession | null; inspection: InspectionSetupValues | null; agentConnected: boolean; summary?: AiSummaryData; onOpenDashboard?: () => void; onForceStop?: () => void }) {
   const [, setElapsedTick] = useState(0);
   const missionState = textValue(live.missionState, session?.status)?.toUpperCase();
-  const inspectionActive = Boolean(missionState && ['RUNNING', 'PAUSED', 'RETURNING', 'DRIVING'].includes(missionState));
+  const inspectionActive = Boolean(
+    missionState
+    && ['PREPARING', 'RUNNING', 'PAUSED', 'BLOCKED', 'STOPPING', 'RETURNING', 'DRIVING'].includes(missionState),
+  );
   useEffect(() => {
     if (!inspectionActive) return;
     const timer = window.setInterval(() => setElapsedTick((current) => current + 1), 1000);
