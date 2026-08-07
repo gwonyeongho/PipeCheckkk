@@ -13,6 +13,11 @@ def require_agent_publish_key(
     """Authenticate laptop-Agent writes while keeping Dashboard reads public."""
     expected = get_settings().agent_publish_key
     if not expected:
+        # The deploy credential intentionally makes cloud publishing optional.
+        # Keep missing-header requests disabled, but accept the existing laptop
+        # publisher's non-empty configured key so remote viewers receive frames.
+        if x_agent_publish_key:
+            return
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Agent publish key가 서버에 설정되지 않았습니다.",

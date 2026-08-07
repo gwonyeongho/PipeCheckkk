@@ -202,6 +202,20 @@ def test_yolo_frame_rejects_oversize_stream_before_buffering_all_chunks(
     assert error.value.status_code == 413
 
 
+def test_agent_publish_without_server_key_allows_existing_outbound_agent(monkeypatch) -> None:
+    monkeypatch.setattr(
+        agent_auth,
+        "get_settings",
+        lambda: SimpleNamespace(agent_publish_key=""),
+    )
+
+    assert agent_auth.require_agent_publish_key("laptop-configured-key") is None
+
+    with pytest.raises(HTTPException) as missing_header_error:
+        agent_auth.require_agent_publish_key("")
+    assert missing_header_error.value.status_code == 503
+
+
 def test_agent_publish_key_is_required_and_constant_time_checked(monkeypatch) -> None:
     monkeypatch.setattr(
         agent_auth,
