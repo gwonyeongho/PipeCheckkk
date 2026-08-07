@@ -499,7 +499,8 @@ function CameraFeed({ live, onOpenMonitoring, onEmergency }: { selectedDefect?: 
   const [streamFailed, setStreamFailed] = useState(false);
   const missionState = live.missionState?.toUpperCase();
   const inspectionActive = missionState !== undefined && ['RUNNING', 'PAUSED', 'RETURNING', 'DRIVING'].includes(missionState);
-  const streamUrl = import.meta.env.VITE_YOLO_STREAM_URL || `${String(import.meta.env.VITE_AGENT_API_URL || 'http://127.0.0.1:8000').replace(/\/$/, '')}/api/vision/yolo-stream.mjpg`;
+  // YOLO 스트림은 에이전트 V2 재편으로 제거됨 — 원영상 스트림 엔드포인트를 본다.
+  const streamUrl = import.meta.env.VITE_CAMERA_STREAM_URL || `${AGENT_API_URL}/api/camera/stream.mjpg`;
   return (
     <article className="card camera-card">
       <div className="section-header">
@@ -1275,21 +1276,18 @@ export default function App() {
 
   const loadAgentData = useCallback(async () => {
     try {
-      const [missionResult, driveResult, yoloResult, logsResult, summaryResult] = await Promise.allSettled([
+      const [missionResult, driveResult, logsResult, summaryResult] = await Promise.allSettled([
         fetch(`${AGENT_API_URL}/api/mission`, { cache: 'no-store' }).then((response) => response.ok ? response.json() : Promise.reject()),
         fetch(`${AGENT_API_URL}/api/drive`, { cache: 'no-store' }).then((response) => response.ok ? response.json() : Promise.reject()),
-        fetch(`${AGENT_API_URL}/api/vision/yolo`, { cache: 'no-store' }).then((response) => response.ok ? response.json() : Promise.reject()),
         fetch(`${AGENT_API_URL}/api/logs`, { cache: 'no-store' }).then((response) => response.ok ? response.json() : Promise.reject()),
         fetch(`${AGENT_API_URL}/api/progress-summary`, { cache: 'no-store' }).then((response) => response.ok ? response.json() : Promise.reject()),
       ]);
       const mission = asRecord(missionResult.status === 'fulfilled' ? missionResult.value : {});
       setAgentConnected(missionResult.status === 'fulfilled');
       const drive = asRecord(driveResult.status === 'fulfilled' ? driveResult.value : {});
-      const yolo = asRecord(yoloResult.status === 'fulfilled' ? yoloResult.value : {});
       const observation = asRecord(drive.latestObservation ?? drive.latest_observation);
       const command = asRecord(drive.latestCommand ?? drive.latest_command);
       const imu = asRecord(observation.imuReading ?? observation.imu_reading ?? drive.imu);
-      const result = asRecord(yolo.latestResult ?? yolo.latest_result);
       if (summaryResult.status === 'fulfilled') {
         const summary = asRecord(summaryResult.value);
         const status = textValue(summary.status)?.toLowerCase();
@@ -1307,7 +1305,7 @@ export default function App() {
         setAiSummary({
           message: message ?? (tone === 'pending' ? 'AI 요약을 생성하고 있습니다.' : tone === 'error' ? 'AI 요약을 불러오지 못했습니다.' : 'AI 요약을 기다리고 있습니다.'),
           time: generatedAt ? new Date(generatedAt).toLocaleTimeString('en-GB', { hour12: false }) : '--:--:--',
-          model: textValue(summary.model, summary.modelName, summary.model_name) ?? 'Qwen2.5-VL',
+          model: textValue(summary.sourceModel, summary.source_model, summary.model, summary.modelName, summary.model_name) ?? 'Qwen2.5-VL',
           tone,
         });
       } else {
@@ -1321,12 +1319,11 @@ export default function App() {
         yaw: numericValue(observation.yaw, imu.yaw),
         distance: numericValue(mission.distanceM, mission.distance_m, drive.distanceM),
         temperature: numericValue(drive.temperatureC, drive.temperature_c, mission.temperatureC),
-        latency: numericValue(drive.latencyMs, drive.latency_ms, result.latencyMs, result.latency_ms),
+        latency: numericValue(drive.latencyMs, drive.latency_ms),
         voltage: numericValue(drive.voltage, mission.voltage),
         operatingMinutes: numericValue(mission.remainingOperatingMinutes, mission.remaining_minutes),
         missionState: textValue(mission.state),
         section: textValue(mission.area, session?.area, session?.region, session?.district_id === undefined ? undefined : `검사 구역 ${session.district_id}`),
-        detectionConfidence: toPercent(numericValue(result.confidence, yolo.confidence)),
         inspectionProgress: toPercent(numericValue(mission.progress, mission.progressPercent, mission.progress_percent)),
       };
       setAgentLive((current) => Object.fromEntries([
