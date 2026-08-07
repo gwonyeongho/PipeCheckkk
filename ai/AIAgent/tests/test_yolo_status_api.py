@@ -32,6 +32,14 @@ class FakeYoloDetector:
         return [Detection(label="defect", confidence=0.91, bbox=[1, 2, 3, 4])]
 
 
+def test_default_yolo_labels_match_the_loaded_pipe_model(tmp_path: Path) -> None:
+    app = create_app(
+        snapshot_fetcher=lambda _url: b"frame",
+        yolo_capture_store=YoloCaptureStore(tmp_path),
+    )
+    assert app.state.yolo_detector.class_names == {0: "damage", 1: "defect"}
+
+
 def test_yolo_status_analyzes_latest_pi_frame(tmp_path: Path) -> None:
     detector = FakeYoloDetector()
     fetched: list[str] = []

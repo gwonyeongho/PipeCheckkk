@@ -67,13 +67,27 @@ test('dashboard defects are isolated to the newly created session and deduplicat
   assert.match(app, /JSON\.stringify\(\[String\(row\.operation_id\), String\(row\.event_id\), Number\(row\.detection_index\)\]\)/)
 })
 
+test('robot logs use AIagent and hide internal replay names', async () => {
+  const app = await source('src/App.tsx')
+  assert.match(app, /const sanitizeRobotLogText/)
+  assert.match(app, /replaceAll\('Discord Hermes VL', 'AIagent'\)[\s\S]{0,80}replaceAll\('Hermes VL', 'AIagent'\)/)
+  assert.match(app, /replaceAll\('기록1', ''\)/)
+  assert.match(app, /category: sanitizeRobotLogSource/)
+  assert.match(app, /message: sanitizeRobotLogText/)
+  assert.match(app, /setServerEvents\(mapDriveLogRows\(driveLogs\)\)/)
+})
+
 test('dashboard camera and status continuously read the deployed EC2 Agent telemetry', async () => {
   const app = await source('src/App.tsx')
 
   assert.match(app, /agent\/yolo-frame\.jpg/)
-  assert.match(app, /window\.setInterval\(\(\) => setFrameRevision/)
-  assert.match(app, /setFrameRevision\(\(current\) => current \+ 1\), 200\)/)
   const cameraFeed = app.slice(app.indexOf('function CameraFeed'), app.indexOf('function DetectionSummary'))
+  assert.doesNotMatch(cameraFeed, /window\.setInterval/)
+  assert.doesNotMatch(cameraFeed, /if \(frameUrl\) requestNextFrame\(\)/)
+  assert.match(cameraFeed, /window\.setTimeout\(requestNextFrame, 120\)/)
+  assert.match(cameraFeed, /document\.visibilityState === 'hidden'/)
+  assert.match(cameraFeed, /onLoad=\{\(\) => \{ setStreamFailed\(false\); scheduleNextFrame\(\); \}\}/)
+  assert.match(cameraFeed, /onError=\{\(\) => \{ setStreamFailed\(true\); scheduleNextFrame\(800\); \}\}/)
   assert.doesNotMatch(cameraFeed, /inspectionActive/)
   assert.match(cameraFeed, /frameReady && sessionId !== undefined && operationId/)
   assert.match(cameraFeed, /API_BASE_URL.*agent\/live-frame\.jpg/)
@@ -94,6 +108,7 @@ test('dashboard camera and status continuously read the deployed EC2 Agent telem
   assert.match(app, /operationId=\{inspection\?\.operationId \?\? agentIdentity\.operationId\}/)
   assert.match(loadAgentData, /const telemetryUpdatedAt = parseUtcTimestamp\(textValue\(telemetry\.updatedAt, telemetry\.updated_at\)\)/)
   assert.match(app, /const parseUtcTimestamp = \(value\?: string\)/)
+  assert.match(app, /const detectedTimestamp = parseUtcTimestamp\(detectedAt\)/)
   assert.match(app, /hasTimezone = \/\[zZ\]\$\|\[\+\-\]\\d\{2\}:\\d\{2\}\$\//)
   assert.match(loadAgentData, /if \(!telemetryMatchesInspection\)[\s\S]{0,120}setAgentLive\(\{\}\)/)
   assert.match(loadAgentData, /Date\.now\(\) - telemetryUpdatedAt > 15_000/)

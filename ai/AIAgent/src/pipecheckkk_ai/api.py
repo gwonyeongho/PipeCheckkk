@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 import logging
 import math
 import os
@@ -59,6 +61,47 @@ from pipecheckkk_ai.yolo_history import YoloCaptureStore
 
 
 LOGGER = logging.getLogger(__name__)
+
+
+def _yolo_detection_event_id(detections: list[dict[str, object]]) -> str | None:
+    spatial_keys: list[tuple[str, int, int, int, int]] = []
+    for detection in detections:
+        bbox = detection.get("bbox")
+        if not isinstance(bbox, list) or len(bbox) != 4:
+            continue
+        try:
+            x1, y1, x2, y2 = (float(str(value)) for value in bbox)
+        except (TypeError, ValueError):
+            continue
+        if x2 <= x1 or y2 <= y1:
+            continue
+        spatial_keys.append(
+            (
+                str(detection.get("label") or "OTHER").lower(),
+                round(((x1 + x2) / 2) / 128),
+                round(((y1 + y2) / 2) / 128),
+                round((x2 - x1) / 128),
+                round((y2 - y1) / 128),
+            )
+        )
+    if not spatial_keys:
+        return None
+    canonical = json.dumps(sorted(spatial_keys), separators=(",", ":"), ensure_ascii=True)
+    return f"yolo-{hashlib.sha256(canonical.encode('ascii')).hexdigest()[:20]}"
+
+
+def _sanitize_dashboard_log_text(value: object) -> str:
+    text = str(value or "")
+    for source, replacement in (
+        ("Discord Hermes VL", "AIagent"),
+        ("Hermes VL", "AIagent"),
+        ("헤르메스VL", "AIagent"),
+        ("Discord VL", "AIagent"),
+        ("기록1", ""),
+        ("inspection-record-001.json", ""),
+    ):
+        text = text.replace(source, replacement)
+    return " ".join(text.split())
 
 
 def _parse_front_distance(raw_distance: object) -> float | None:
@@ -273,7 +316,7 @@ def create_app(
             "PIPECHECKKK_YOLO_MODEL_PATH",
             "/home/ssafy/Downloads/yolo26n-seg/best.pt",
         ),
-        class_names={0: "defect"},
+        class_names={0: "damage", 1: "defect"},
     )
     active_yolo_capture_store = yolo_capture_store or YoloCaptureStore(
         Path(
@@ -331,6 +374,7 @@ def create_app(
     app.state.progress_defect_ids = set()
     app.state.progress_defect_last_accepted = 0.0
     app.state.cloud_publish_task = None
+    app.state.defect_publish_task = None
     app.state.inspection_context = {
         "area": None,
         "session_id": None,
@@ -353,7 +397,7 @@ def create_app(
     }
     yolo_inference_lock = asyncio.Lock()
 
-    async def produce_yolo_frame() -> bytes:
+    async def produce_yolo_frame() -> tuple[bytes, bytes, list[dict[str, object]]]:
         async with yolo_inference_lock:
             status = active_yolo_detector.get_status()
             if not status.available:
@@ -369,10 +413,15 @@ def create_app(
                 frame_bytes,
                 f"cloud-frame-{time_ns()}",
             )
-            return await asyncio.to_thread(
+            rendered = await asyncio.to_thread(
                 render_yolo_overlay,
                 frame_bytes,
                 detections,
+            )
+            return (
+                frame_bytes,
+                rendered,
+                [detection.model_dump(mode="json") for detection in detections],
             )
 
     async def run_cloud_publish_loop() -> None:
@@ -387,12 +436,28 @@ def create_app(
         event_cursor = 0
         frame_error_active = False
         telemetry_error_active = False
+        published_detection_events: set[tuple[str, str]] = set()
+        active_detection_operation: str | None = None
+        detection_publish_key: tuple[str, str] | None = None
         while True:
+            detection_task = app.state.defect_publish_task
+            if detection_task is not None and detection_task.done():
+                app.state.defect_publish_task = None
+                try:
+                    detection_task.result()
+                except asyncio.CancelledError:
+                    pass
+                except Exception as error:
+                    LOGGER.warning("EC2 defect publish unavailable: %s", type(error).__name__)
+                else:
+                    if detection_publish_key is not None:
+                        published_detection_events.add(detection_publish_key)
+                detection_publish_key = None
             context = dict(app.state.inspection_context)
             session_id = context.get("session_id")
             operation_id = context.get("operation_id")
             try:
-                rendered = await produce_yolo_frame()
+                source_frame, rendered, detections = await produce_yolo_frame()
                 await active_cloud_publisher.upload_live_frame(rendered)
                 if (
                     isinstance(session_id, int)
@@ -405,6 +470,34 @@ def create_app(
                         session_id=session_id,
                         operation_id=operation_id,
                     )
+                    if operation_id != active_detection_operation:
+                        published_detection_events.clear()
+                        active_detection_operation = operation_id
+                    event_id = _yolo_detection_event_id(detections)
+                    detection_key = (operation_id, event_id) if event_id is not None else None
+                    if (
+                        detection_key is not None
+                        and detection_key not in published_detection_events
+                        and app.state.defect_publish_task is None
+                    ):
+                        mission_payload = _dump(mission_agent.snapshot)
+                        approx_position = mission_payload.get("distanceM", mission_payload.get("distance_m"))
+                        app.state.defect_publish_task = asyncio.create_task(
+                            active_cloud_publisher.upload_detections(
+                                source_frame,
+                                session_id=session_id,
+                                operation_id=operation_id,
+                                event_id=detection_key[1],
+                                detections=detections,
+                                approx_position_m=(
+                                    float(approx_position)
+                                    if isinstance(approx_position, (int, float))
+                                    and not isinstance(approx_position, bool)
+                                    else None
+                                ),
+                            )
+                        )
+                        detection_publish_key = detection_key
                 frame_error_active = False
             except asyncio.CancelledError:
                 raise
@@ -441,9 +534,9 @@ def create_app(
                         await active_cloud_publisher.upload_log(
                             session_id,
                             {
-                                "command_source": "Hermes VL",
+                                "command_source": "AIagent",
                                 "agent_state": str(hermes_payload.get("state") or "UNKNOWN"),
-                                "note": str(hermes_payload.get("message") or ""),
+                                "note": _sanitize_dashboard_log_text(hermes_payload.get("message")),
                             },
                         )
                         last_hermes_signature = hermes_signature
@@ -897,6 +990,14 @@ def create_app(
                 await cloud_task
             except asyncio.CancelledError:
                 pass
+        defect_task = app.state.defect_publish_task
+        app.state.defect_publish_task = None
+        if defect_task is not None:
+            defect_task.cancel()
+            try:
+                await defect_task
+            except asyncio.CancelledError:
+                pass
         await active_hermes_relay.stop()
         await stop_autonomy_loop()
         if command_bridge is not None and command_bridge.status.armed:
@@ -1053,7 +1154,7 @@ def create_app(
     @app.get("/api/vision/yolo-frame.jpg")
     async def yolo_annotated_frame() -> Response:
         try:
-            rendered = await produce_yolo_frame()
+            _, rendered, _ = await produce_yolo_frame()
         except Exception as error:
             raise HTTPException(
                 status_code=503,
