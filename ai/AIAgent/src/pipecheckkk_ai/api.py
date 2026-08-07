@@ -18,6 +18,7 @@ from pydantic import Field
 
 from pipecheckkk_ai.agent import IntegratedAgent
 from pipecheckkk_ai.cloud_publisher import CloudTelemetryPublisher
+from pipecheckkk_ai.frame_stream_publisher import CloudFrameStreamPublisher
 from pipecheckkk_ai.command.bridge import CommandBridge
 from pipecheckkk_ai.command.edge_client import HttpEdgeClient
 from pipecheckkk_ai.control import DriveController
@@ -284,11 +285,18 @@ def create_app(
         )
     )
     cloud_api_url = os.environ.get("PIPECHECKKK_CLOUD_API_URL", "").strip()
+    cloud_publish_key = os.environ.get("PIPECHECKKK_CLOUD_PUBLISH_KEY", "")
     active_cloud_publisher = cloud_publisher or (
         CloudTelemetryPublisher(
             base_url=cloud_api_url,
-            publish_key=os.environ.get("PIPECHECKKK_CLOUD_PUBLISH_KEY", ""),
+            publish_key=cloud_publish_key,
         ) if cloud_api_url else None
+    )
+    active_frame_stream_publisher = (
+        CloudFrameStreamPublisher(
+            base_url=cloud_api_url,
+            publish_key=cloud_publish_key,
+        ) if cloud_api_url and cloud_publish_key else None
     )
 
     async def publish_progress(announcement: ProgressAnnouncement) -> None:
@@ -331,6 +339,7 @@ def create_app(
     app.state.progress_defect_ids = set()
     app.state.progress_defect_last_accepted = 0.0
     app.state.cloud_publish_task = None
+    app.state.frame_stream_publish_task = None
     app.state.inspection_context = {
         "area": None,
         "session_id": None,
@@ -393,6 +402,8 @@ def create_app(
             operation_id = context.get("operation_id")
             try:
                 rendered = await produce_yolo_frame()
+                if active_frame_stream_publisher is not None:
+                    active_frame_stream_publisher.submit(rendered)
                 await active_cloud_publisher.upload_live_frame(rendered)
                 if (
                     isinstance(session_id, int)
@@ -494,6 +505,10 @@ def create_app(
                 await asyncio.to_thread(load_progress)
         if active_cloud_publisher is not None:
             app.state.cloud_publish_task = asyncio.create_task(run_cloud_publish_loop())
+        if active_frame_stream_publisher is not None:
+            app.state.frame_stream_publish_task = asyncio.create_task(
+                active_frame_stream_publisher.run()
+            )
 
     def publish_new_events(start_index: int, snapshot: MissionSnapshot) -> None:
         added_count = mission_agent.event_cursor - start_index
@@ -889,6 +904,14 @@ def create_app(
 
     @app.on_event("shutdown")
     async def shutdown_autonomy() -> None:
+        frame_stream_task = app.state.frame_stream_publish_task
+        app.state.frame_stream_publish_task = None
+        if frame_stream_task is not None:
+            frame_stream_task.cancel()
+            try:
+                await frame_stream_task
+            except asyncio.CancelledError:
+                pass
         cloud_task = app.state.cloud_publish_task
         app.state.cloud_publish_task = None
         if cloud_task is not None:

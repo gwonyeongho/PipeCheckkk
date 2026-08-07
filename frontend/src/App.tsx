@@ -529,22 +529,94 @@ function TopCards({ live, session, inspection, agentConnected, summary, onOpenDa
 
 function CameraFeed({ sessionId, operationId, frameReady, onOpenMonitoring, onEmergency }: { selectedDefect?: Defect | null; monitoring?: boolean; live: LiveData; sessionId?: string | number; operationId?: string; frameReady: boolean; onOpenMonitoring?: () => void; onEmergency?: () => void }) {
   const [streamFailed, setStreamFailed] = useState(false);
-  const [frameRevision, setFrameRevision] = useState(0);
+  const [websocketFrameUrl, setWebsocketFrameUrl] = useState('');
+  const [fallbackRevision, setFallbackRevision] = useState(0);
+  const websocketFrameUrlRef = useRef('');
+  const fallbackTimerRef = useRef<number | null>(null);
   const scopedFrameReady = frameReady && sessionId !== undefined && operationId;
-  const frameUrl = scopedFrameReady
+  const fallbackFrameUrl = scopedFrameReady
     ? `${API_BASE_URL}/agent/yolo-frame.jpg?session_id=${encodeURIComponent(String(sessionId))}&operation_id=${encodeURIComponent(operationId)}`
     : frameReady
       ? `${API_BASE_URL}/agent/live-frame.jpg`
       : '';
+  const frameSocketHttpUrl = new URL('/ws/agent/frame-stream', window.location.origin);
+  frameSocketHttpUrl.protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const frameWebSocketUrl = frameSocketHttpUrl.toString();
+
+  const replaceWebsocketFrame = useCallback((nextUrl: string) => {
+    const previous = websocketFrameUrlRef.current;
+    websocketFrameUrlRef.current = nextUrl;
+    setWebsocketFrameUrl(nextUrl);
+    if (previous) URL.revokeObjectURL(previous);
+  }, []);
+
   useEffect(() => {
-    setStreamFailed(!frameUrl);
-    if (!frameUrl) return;
-    setFrameRevision((current) => current + 1);
-    const interval = window.setInterval(() => setFrameRevision((current) => current + 1), 200);
-    return () => window.clearInterval(interval);
-  }, [frameUrl]);
-  const separator = frameUrl.includes('?') ? '&' : '?';
-  const refreshedFrameUrl = frameUrl ? `${frameUrl}${separator}frame=${frameRevision}` : '';
+    if (!frameReady) {
+      replaceWebsocketFrame('');
+      setStreamFailed(true);
+      return;
+    }
+    let active = true;
+    let socket: WebSocket | null = null;
+    let reconnectTimer: number | null = null;
+    let reconnectDelay = 500;
+
+    const connect = () => {
+      if (!active || document.visibilityState === 'hidden') return;
+      socket = new WebSocket(frameWebSocketUrl);
+      socket.binaryType = 'arraybuffer';
+      socket.onopen = () => { reconnectDelay = 500; };
+      socket.onmessage = (event) => {
+        if (!active) return;
+        const blob = event.data instanceof Blob
+          ? event.data
+          : new Blob([event.data], { type: 'image/jpeg' });
+        replaceWebsocketFrame(URL.createObjectURL(blob));
+        setStreamFailed(false);
+      };
+      socket.onerror = () => socket?.close();
+      socket.onclose = () => {
+        if (!active) return;
+        replaceWebsocketFrame('');
+        setStreamFailed(true);
+        reconnectTimer = window.setTimeout(connect, reconnectDelay);
+        reconnectDelay = Math.min(reconnectDelay * 2, 10_000);
+      };
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        socket?.close();
+      } else if (!socket || socket.readyState === WebSocket.CLOSED) {
+        connect();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    connect();
+    return () => {
+      active = false;
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
+      socket?.close();
+      replaceWebsocketFrame('');
+    };
+  }, [frameReady, frameWebSocketUrl, replaceWebsocketFrame]);
+
+  const scheduleFallbackRefresh = useCallback(() => {
+    if (fallbackTimerRef.current !== null) window.clearTimeout(fallbackTimerRef.current);
+    fallbackTimerRef.current = window.setTimeout(
+      () => setFallbackRevision((current) => current + 1),
+      700,
+    );
+  }, []);
+  useEffect(() => () => {
+    if (fallbackTimerRef.current !== null) window.clearTimeout(fallbackTimerRef.current);
+  }, []);
+
+  const separator = fallbackFrameUrl.includes('?') ? '&' : '?';
+  const refreshedFallbackUrl = fallbackFrameUrl
+    ? `${fallbackFrameUrl}${separator}frame=${fallbackRevision}`
+    : '';
+  const displayedFrameUrl = websocketFrameUrl || refreshedFallbackUrl;
   return (
     <article className="card camera-card">
       <div className="section-header">
@@ -557,7 +629,7 @@ function CameraFeed({ sessionId, operationId, frameReady, onOpenMonitoring, onEm
         )}
       </div>
       <div className="camera-viewport">
-        {refreshedFrameUrl && <img src={refreshedFrameUrl} alt="AI 관로 검사 카메라 영상" style={{ opacity: streamFailed ? 0 : 1 }} onLoad={() => setStreamFailed(false)} onError={() => setStreamFailed(true)} />}
+        {displayedFrameUrl && <img src={displayedFrameUrl} alt="AI 관로 검사 카메라 영상" style={{ opacity: streamFailed && !refreshedFallbackUrl ? 0 : 1 }} onLoad={() => { setStreamFailed(false); if (!websocketFrameUrl) scheduleFallbackRefresh(); }} onError={() => { setStreamFailed(true); if (!websocketFrameUrl) scheduleFallbackRefresh(); }} />}
       </div>
     </article>
   );
