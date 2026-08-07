@@ -3,6 +3,7 @@ import * as GaussianSplats3D from '@mkkellogg/gaussian-splats-3d';
 import PriorityMap from './components/PriorityMap';
 import { useSessionState } from './hooks/useSessionState';
 import { sectionOptionsFor } from './data/inspectionSections';
+import { motorOutputPercent } from './services/agent.mjs';
 import {
   Activity, ArrowLeft, ArrowRight, Bot,
   Box, CalendarDays, CircleCheck, CircleStop, Clock3, FileBarChart, Home, LayoutDashboard, MapPin,
@@ -540,7 +541,7 @@ function TopCards({ live, session, inspection, agentConnected, summary, onOpenDa
         <article className="card combined-status-card">
           <section className="combined-status-section robot-card">
             <div className="card-heading"><div><h3>로봇 정보</h3></div></div>
-            <div className="robot-info-grid"><div><span>서버 연결</span><strong className={agentConnected ? 'green-text' : ''}>{agentConnected ? '연결됨' : '연결 안 됨'}</strong></div><div><span>기울기</span><strong className="tilt-axis-values"><small>X:</small> {formatNumber(live.roll)} <small>Y:</small> {formatNumber(live.pitch)} <small>Z:</small> {formatNumber(live.yaw)}</strong></div><div><span>속도</span><strong>{formatNumber(live.speed, 2)} <small>m/s</small></strong></div></div>
+            <div className="robot-info-grid"><div><span>서버 연결</span><strong className={agentConnected ? 'green-text' : ''}>{agentConnected ? '연결됨' : '연결 안 됨'}</strong></div><div><span>기울기</span><strong className="tilt-axis-values"><small>X:</small> {formatNumber(live.roll)} <small>Y:</small> {formatNumber(live.pitch)} <small>Z:</small> {formatNumber(live.yaw)}</strong></div><div><span>속도</span><strong>{formatNumber(live.speed, 0)} <small>%</small></strong></div></div>
           </section>
           {onForceStop && <section className="combined-status-section emergency-stop-card"><div className="emergency-stop-body"><button type="button" className="robot-force-stop" onClick={onForceStop}>STOP</button></div></section>}
         </article>
@@ -1532,10 +1533,14 @@ export default function App() {
       const observation = asRecord(drive.latestObservation ?? drive.latest_observation);
       const command = asRecord(drive.latestCommand ?? drive.latest_command);
       const imu = asRecord(observation.imuReading ?? observation.imu_reading ?? drive.imu);
+      const motorOutput = asRecord(drive.motorOutput ?? drive.motor_output);
+      const motorLeft = numericValue(motorOutput.left, command.leftSpeed, command.left_speed);
+      const motorRight = numericValue(motorOutput.right, command.rightSpeed, command.right_speed);
       const result = asRecord(drive.latestPerception ?? drive.latest_perception);
       const summaryStatus = textValue(summary.status)?.toLowerCase();
       const generatedAt = textValue(summary.generatedAt, summary.generated_at, summary.updatedAt, summary.updated_at);
-      const summaryMessage = textValue(summary.message, summary.summary);
+      const rawSummaryMessage = textValue(summary.message, summary.summary);
+      const summaryMessage = rawSummaryMessage?.trim().split(/\r?\n/, 1)[0].slice(0, 20);
       const tone: AiSummaryData['tone'] = summaryStatus === 'ready'
         ? 'ready'
         : summaryStatus === 'pending'
@@ -1546,7 +1551,7 @@ export default function App() {
               ? 'ready'
               : 'idle';
       setAiSummary({
-        message: summaryMessage ?? (tone === 'pending' ? 'AI 요약을 생성하고 있습니다.' : tone === 'error' ? 'AI 요약을 불러오지 못했습니다.' : 'AI 요약을 기다리고 있습니다.'),
+        message: summaryMessage ?? (tone === 'pending' ? '상황 분석 중' : tone === 'error' ? '상태 확인 중' : '요약 대기 중'),
         time: generatedAt ? new Date(generatedAt).toLocaleTimeString('en-GB', { hour12: false }) : '--:--:--',
         model: textValue(summary.model, summary.modelName, summary.model_name) ?? 'Qwen2.5-VL',
         tone,
@@ -1569,11 +1574,13 @@ export default function App() {
           ? reportedState ?? 'RUNNING'
           : reportedState;
       const nextAgentLive: LiveData = {
-        speed: numericValue(drive.speedMps, drive.speed_mps, command.speed, mission.speedMps),
-        tilt: numericValue(observation.inclineDegrees, observation.pitchDegrees, imu.pitch),
-        roll: numericValue(observation.roll, imu.roll),
-        pitch: numericValue(observation.pitchDegrees, observation.pitch, imu.pitch),
-        yaw: numericValue(observation.yaw, imu.yaw),
+        speed: motorLeft === undefined && motorRight === undefined
+          ? undefined
+          : motorOutputPercent({ left: motorLeft ?? 0, right: motorRight ?? 0 }),
+        tilt: numericValue(imu.pitchDeg, imu.pitch_deg, observation.inclineDegrees, observation.pitchDegrees, imu.pitch),
+        roll: numericValue(imu.rollDeg, imu.roll_deg, observation.roll, imu.roll),
+        pitch: numericValue(imu.pitchDeg, imu.pitch_deg, observation.pitchDegrees, observation.pitch, imu.pitch),
+        yaw: numericValue(imu.yawDeg, imu.yaw_deg, observation.yaw, imu.yaw),
         distance: numericValue(mission.distanceM, mission.distance_m, drive.distanceM),
         temperature: numericValue(drive.temperatureC, drive.temperature_c, mission.temperatureC),
         latency: numericValue(drive.latencyMs, drive.latency_ms),
