@@ -1064,6 +1064,8 @@ function ReportPage({ session, report: initialReport, reports }: { session: Clou
   const [pdfStage, setPdfStage] = useState<'idle' | 'pdf'>('idle');
   // 「요약 재생성」은 PDF 흐름과 별개다. 같은 상태를 쓰면 버튼 문구가 서로 바뀐다.
   const [regenerating, setRegenerating] = useState(false);
+  // 재생성이 끝나도 화면에 아무 변화가 없으면 됐는지 알 수 없다. 한 줄로 알린다.
+  const [regenerated, setRegenerated] = useState(false);
   const [pdfError, setPdfError] = useState<string | null>(null);
   const [calendarMonth, setCalendarMonth] = useState(() => {
     const date = defaultDate ? new Date(`${defaultDate}T00:00:00`) : new Date();
@@ -1107,16 +1109,14 @@ function ReportPage({ session, report: initialReport, reports }: { session: Clou
   // 저장된 요약을 쓰면 HTML 이 0.07초에 뜨고, 시간이 걸리는 PDF(사진 5장 기준 약 1분)는
   // 그 뒤에서 돈다 — 읽을 것은 이미 화면에 있으니 기다림이 체감되지 않는다.
   //
-  // `viewer` 는 호출자가 미리 열어 둔 빈 탭이다. 「요약 재생성」이 끝난 뒤 이 함수를
-  // 부를 때 필요하다. 새 창은 **클릭 처리 중에** 열어야 하는데, await 를 건너온 뒤에
-  // 열면 사용자 동작과의 연결이 끊겨 팝업 차단에 막히기 때문이다.
-  const openReport = async (viewer?: Window | null) => {
+  // 새 탭은 **클릭 처리 중에** 연다. await 를 건너온 뒤에 열면 팝업 차단에 막힌다.
+  const openReport = async () => {
     if (!report || pdfStage !== 'idle') return;
     const documentUrl = `${API_BASE_URL}/reports/${report.id}/document`;
-    const target = viewer ?? window.open('', '_blank');
-    if (target) target.location.href = documentUrl;
+    window.open(documentUrl, '_blank');
 
     setPdfError(null);
+    setRegenerated(false);
     setPdfStage('pdf');
     try {
       const response = await fetch(`${documentUrl}.pdf`);
@@ -1137,26 +1137,28 @@ function ReportPage({ session, report: initialReport, reports }: { session: Clou
     }
   };
 
-  // 「요약 재생성」 — LLM 을 다시 돌려 문장을 새로 뽑고, 끝나면 보고서를 열어 준다.
-  // 판독이 실패했거나 문장이 마음에 안 들 때 쓴다. 다시 뽑아 놓고 결과를 안 보여 주면
-  // 사용자가 버튼을 한 번 더 눌러야 하므로, 여기서 이어서 연다.
+  // 「요약 재생성」 — LLM 을 다시 돌려 문장을 새로 뽑아 저장한다. 판독이 실패했거나
+  // 문장이 마음에 안 들 때 쓴다.
+  //
+  // 끝나고 보고서를 **자동으로 열지 않는다.** 새 탭은 사용자가 방금 클릭했을 때만
+  // 열 수 있는데(transient activation), 1분짜리 요청을 기다리는 사이 그 자격이 사라진다.
+  // 코드로 버튼을 눌러도 마찬가지다 — 자동 클릭은 이 자격을 만들어 주지 않는다.
+  // 미리 빈 탭을 잡아 두면 자동으로 열 수 있지만 1분간 빈 화면이 떠 있게 된다.
+  // 그래서 여기서는 끝났다고 알리고, 여는 것은 사용자가 「보고서 열기」로 한다.
   const regenerateSummary = async () => {
     if (!report || regenerating || pdfStage !== 'idle') return;
-    // 재생성이 끝난 **뒤에** 열어야 새 문장이 담긴다. 창은 지금 잡아 둔다(팝업 차단).
-    const viewer = window.open('', '_blank');
     setPdfError(null);
+    setRegenerated(false);
     setRegenerating(true);
     try {
       const response = await fetch(`${API_BASE_URL}/reports/${report.id}/document?refresh=true`);
       if (!response.ok) throw new Error('요약 재생성에 실패했습니다.');
+      setRegenerated(true);
     } catch (error) {
-      if (viewer) viewer.close();   // 빈 탭을 남기지 않는다
       setPdfError(error instanceof Error ? error.message : '요약 재생성에 실패했습니다.');
+    } finally {
       setRegenerating(false);
-      return;
     }
-    setRegenerating(false);
-    await openReport(viewer);
   };
 
   const defectTypeCountMap = reportDefects.reduce<Record<string, number>>((counts, defect) => {
@@ -1215,7 +1217,9 @@ function ReportPage({ session, report: initialReport, reports }: { session: Clou
             <ul className="three-d-report-list">
               {reportsForDate.map((item) => {
                 const id = String(item.id);
-                return <li key={id}><button type="button" aria-pressed={selectedReportId === id} className={selectedReportId === id ? 'selected' : ''} onClick={() => setSelectedReportId(id)}><strong>{item.report_no?.replace(/^R-/, '') ?? `보고서 ${item.id}`}</strong><span>{item.region ?? `세션 ${item.session_id}`}</span></button></li>;
+                // 보고서를 바꾸면 이전 보고서에 대한 안내·오류는 더 이상 맞지 않는다.
+                const select = () => { setSelectedReportId(id); setRegenerated(false); setPdfError(null); };
+                return <li key={id}><button type="button" aria-pressed={selectedReportId === id} className={selectedReportId === id ? 'selected' : ''} onClick={select}><strong>{item.report_no?.replace(/^R-/, '') ?? `보고서 ${item.id}`}</strong><span>{item.region ?? `세션 ${item.session_id}`}</span></button></li>;
               })}
             </ul>
           )}
@@ -1224,6 +1228,7 @@ function ReportPage({ session, report: initialReport, reports }: { session: Clou
         {/* 최초 생성은 점검 종료 팝업이 이미 했다. 여기서는 열어 보거나 다시 뽑는다. */}
         <button className="primary-button three-d-generate" disabled={!report || regenerating || pdfStage !== 'idle'} onClick={() => void openReport()}>{pdfStage === 'pdf' ? 'PDF 렌더링 중…' : '보고서 열기'}</button>
         <button type="button" className="outline-button three-d-generate" disabled={!report || regenerating || pdfStage !== 'idle'} onClick={() => void regenerateSummary()}>{regenerating ? '재생성 중…' : '요약 재생성'}</button>
+        {regenerated && <p className="three-d-generate-hint" role="status">요약을 새로 만들었습니다. 「보고서 열기」로 확인하세요.</p>}
         {pdfError && <p className="report-picker-error" role="alert">{pdfError}</p>}
       </aside>
 
