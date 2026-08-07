@@ -352,17 +352,6 @@ const mapDriveLogRows = (payload: unknown): RobotEvent[] => asArray(payload).map
   };
 });
 
-const mapAgentEventRows = (payload: unknown): RobotEvent[] => asArray(payload).map((event, index) => {
-  const timestamp = textValue(event.timestamp, event.created_at);
-  return {
-    id: String(event.id ?? `agent-event-${index}`),
-    time: timestamp ? new Date(timestamp).toLocaleTimeString('en-GB', { hour12: false }) : '--',
-    category: textValue(event.category) ?? 'agent',
-    message: textValue(event.message) ?? '--',
-    level: textValue(event.level) ?? 'info',
-  };
-});
-
 const operatorRoleLabel = (role?: string) => {
   if (!role) return '운영자';
   const labels: Record<string, string> = {
@@ -535,12 +524,14 @@ function TopCards({ live, session, inspection, agentConnected, summary, onOpenDa
 function CameraFeed({ sessionId, operationId, frameReady, onOpenMonitoring, onEmergency }: { selectedDefect?: Defect | null; monitoring?: boolean; live: LiveData; sessionId?: string | number; operationId?: string; frameReady: boolean; onOpenMonitoring?: () => void; onEmergency?: () => void }) {
   const [streamFailed, setStreamFailed] = useState(false);
   const [frameRevision, setFrameRevision] = useState(0);
-  const frameUrl = frameReady ? `${AGENT_API_URL}/api/vision/yolo-frame.jpg` : '';
+  const frameUrl = frameReady && sessionId !== undefined && operationId
+    ? `${API_BASE_URL}/agent/yolo-frame.jpg?session_id=${encodeURIComponent(String(sessionId))}&operation_id=${encodeURIComponent(operationId)}`
+    : '';
   useEffect(() => {
     setStreamFailed(!frameUrl);
     if (!frameUrl) return;
     setFrameRevision((current) => current + 1);
-    const interval = window.setInterval(() => setFrameRevision((current) => current + 1), 700);
+    const interval = window.setInterval(() => setFrameRevision((current) => current + 1), 200);
     return () => window.clearInterval(interval);
   }, [frameUrl]);
   const separator = frameUrl.includes('?') ? '&' : '?';
@@ -739,8 +730,8 @@ function DefectStatistics({ defects }: { defects: Defect[] }) {
   );
 }
 
-function DashboardPage({ defects, robotState, onRobotAction, setPage, live, agentConnected, aiSummary, session, inspection, onEndInspection, ending }: { defects: Defect[]; robotState: RobotState; onRobotAction: (state: RobotState) => void; setPage: (page: Page) => void; live: LiveData; agentConnected: boolean; aiSummary: AiSummaryData; session: CloudSession | null; inspection: InspectionSetupValues | null; onEndInspection: () => void; ending: boolean }) {
-  return <><TopCards live={live} session={session} inspection={inspection} agentConnected={agentConnected} summary={aiSummary} /><section className="dashboard-grid"><CameraFeed live={live} sessionId={inspection?.sessionId} operationId={inspection?.operationId} frameReady={agentConnected} onOpenMonitoring={() => setPage('monitoring')} /><ControlPanel state={robotState} onAction={onRobotAction} onEndInspection={onEndInspection} ending={ending} /><DefectStatistics defects={defects} /></section></>;
+function DashboardPage({ defects, robotState, onRobotAction, setPage, live, agentConnected, agentIdentity, aiSummary, session, inspection, onEndInspection, ending }: { defects: Defect[]; robotState: RobotState; onRobotAction: (state: RobotState) => void; setPage: (page: Page) => void; live: LiveData; agentConnected: boolean; agentIdentity: { sessionId?: string | number; operationId?: string }; aiSummary: AiSummaryData; session: CloudSession | null; inspection: InspectionSetupValues | null; onEndInspection: () => void; ending: boolean }) {
+  return <><TopCards live={live} session={session} inspection={inspection} agentConnected={agentConnected} summary={aiSummary} /><section className="dashboard-grid"><CameraFeed live={live} sessionId={inspection?.sessionId ?? agentIdentity.sessionId} operationId={inspection?.operationId ?? agentIdentity.operationId} frameReady={agentConnected} onOpenMonitoring={() => setPage('monitoring')} /><ControlPanel state={robotState} onAction={onRobotAction} onEndInspection={onEndInspection} ending={ending} /><DefectStatistics defects={defects} /></section></>;
 }
 
 function RobotLog({ events, active }: { events: RobotEvent[]; active: boolean }) {
@@ -1227,6 +1218,7 @@ export default function App() {
   const [serverLive, setServerLive] = useState<LiveData>({});
   const [agentLive, setAgentLive] = useState<LiveData>({});
   const [agentConnected, setAgentConnected] = useState(false);
+  const [agentIdentity, setAgentIdentity] = useState<{ sessionId?: string | number; operationId?: string }>({});
   const [serverEvents, setServerEvents] = useState<RobotEvent[]>([]);
   const [aiSummary, setAiSummary] = useState<AiSummaryData>(idleAiSummary);
   const [notice, setNotice] = useState<string | null>(null);
@@ -1307,6 +1299,7 @@ export default function App() {
         setRobot(null);
         setOperator(null);
         setServerLive({});
+        setServerEvents([]);
         return;
       }
 
@@ -1342,6 +1335,16 @@ export default function App() {
         section: current.district_id === undefined ? `세션 ${current.id}` : `검사 구역 ${current.district_id}`,
         detectionConfidence: confidenceValues.length ? confidenceValues.reduce((sum, value) => sum + value, 0) / confidenceValues.length : undefined,
       });
+      setServerEvents(driveLogs.map((log, index) => {
+        const timestamp = textValue(log.logged_at, log.timestamp);
+        return {
+          id: String(log.id ?? `drive-log-${index}`),
+          time: timestamp ? new Date(timestamp).toLocaleTimeString('en-GB', { hour12: false }) : '--',
+          category: textValue(log.command_source) ?? '주행 제어',
+          message: textValue(log.note, log.command, log.agent_state) ?? '--',
+          level: 'info',
+        };
+      }));
     } catch (error) {
       if (!requestIsCurrent()) return;
       // 예전에는 조용히 삼켰습니다. 그러면 "데이터가 없는 것"과 "서버가 죽은 것"을
@@ -1360,35 +1363,51 @@ export default function App() {
       generation === inspectionGenerationRef.current && requestId === agentRequestRef.current
     );
     try {
-      const [hermesResponse, missionResponse, edgeResponse, driveResponse, logsResponse, summaryResponse] = await Promise.all([
-        fetch(`${AGENT_API_URL}/api/hermes/status`, { cache: 'no-store' }),
-        fetch(`${AGENT_API_URL}/api/mission`, { cache: 'no-store' }),
-        fetch(`${AGENT_API_URL}/api/edge`, { cache: 'no-store' }),
-        fetch(`${AGENT_API_URL}/api/drive`, { cache: 'no-store' }),
-        fetch(`${AGENT_API_URL}/api/logs`, { cache: 'no-store' }),
-        fetch(`${AGENT_API_URL}/api/progress-summary`, { cache: 'no-store' }),
-      ]);
-      const failed = [hermesResponse, missionResponse, edgeResponse, driveResponse, logsResponse, summaryResponse]
-        .find((response) => !response.ok);
-      if (failed) throw new Error(`Local Agent API ${failed.status}`);
-      const [hermes, mission, edge, drive, logsPayload, summary] = await Promise.all([
-        hermesResponse.json(),
-        missionResponse.json(),
-        edgeResponse.json(),
-        driveResponse.json(),
-        logsResponse.json(),
-        summaryResponse.json(),
-      ]).then((values) => values.map(asRecord));
+      const response = await fetch(`${API_BASE_URL}/agent/telemetry`, { cache: 'no-store' });
+      if (!response.ok) throw new Error(`Cloud Agent telemetry ${response.status}`);
+      const telemetry = asRecord(await response.json());
       if (!requestIsCurrent()) return;
-
+      const telemetryUpdatedAt = Date.parse(textValue(telemetry.updatedAt, telemetry.updated_at) ?? '');
+      if (!Number.isFinite(telemetryUpdatedAt) || Date.now() - telemetryUpdatedAt > 15_000) {
+        setAgentConnected(false);
+        setAgentLive({});
+        setAgentIdentity({});
+        setAiSummary(idleAiSummary());
+        return;
+      }
+      const telemetrySessionId = telemetry.sessionId ?? telemetry.session_id;
+      const telemetryOperationId = telemetry.operationId ?? telemetry.operation_id;
+      const expectedSessionId = configuredInspection?.sessionId;
+      const expectedOperationId = configuredInspection?.operationId;
+      const telemetryMatchesInspection = !configuredInspection || (
+        expectedSessionId !== undefined
+        && telemetrySessionId !== undefined
+        && String(telemetrySessionId) === String(expectedSessionId)
+        && expectedOperationId !== undefined
+        && telemetryOperationId !== undefined
+        && String(telemetryOperationId) === String(expectedOperationId)
+      );
+      if (!telemetryMatchesInspection) {
+        setAgentConnected(false);
+        setAgentLive({});
+        setAgentIdentity({});
+        setAiSummary(idleAiSummary());
+        return;
+      }
+      setAgentIdentity({ sessionId: telemetrySessionId, operationId: telemetryOperationId });
+      const mission = asRecord(telemetry.mission);
+      const hermes = asRecord(telemetry.hermes);
+      const drive = asRecord(telemetry.drive);
+      const summary = asRecord(telemetry.qwenSummary ?? telemetry.qwen_summary);
       setAgentConnected(true);
+
       const observation = asRecord(drive.latestObservation ?? drive.latest_observation);
       const command = asRecord(drive.latestCommand ?? drive.latest_command);
-      const imu = asRecord(observation.imuReading ?? observation.imu_reading ?? edge.imu);
+      const imu = asRecord(observation.imuReading ?? observation.imu_reading ?? drive.imu);
       const result = asRecord(drive.latestPerception ?? drive.latest_perception);
       const summaryStatus = textValue(summary.status)?.toLowerCase();
-      const generatedAt = textValue(summary.generatedAt, summary.generated_at);
-      const summaryMessage = textValue(summary.message);
+      const generatedAt = textValue(summary.generatedAt, summary.generated_at, summary.updatedAt, summary.updated_at);
+      const summaryMessage = textValue(summary.message, summary.summary);
       const tone: AiSummaryData['tone'] = summaryStatus === 'ready'
         ? 'ready'
         : summaryStatus === 'pending'
@@ -1401,7 +1420,7 @@ export default function App() {
       setAiSummary({
         message: summaryMessage ?? (tone === 'pending' ? 'AI 요약을 생성하고 있습니다.' : tone === 'error' ? 'AI 요약을 불러오지 못했습니다.' : 'AI 요약을 기다리고 있습니다.'),
         time: generatedAt ? new Date(generatedAt).toLocaleTimeString('en-GB', { hour12: false }) : '--:--:--',
-        model: textValue(summary.sourceModel, summary.source_model) ?? 'Qwen2.5-VL',
+        model: textValue(summary.model, summary.modelName, summary.model_name) ?? 'Qwen2.5-VL',
         tone,
       });
 
@@ -1415,9 +1434,7 @@ export default function App() {
           : ['ERROR', 'FAILED', 'BLOCKED', 'ABORTED'].includes(hermesState ?? '')
               || ['ERROR', 'FAILED', 'BLOCKED', 'ABORTED'].includes(missionState ?? '')
             ? 'ERROR'
-            : hermesState === 'RUNNING'
-              ? 'RUNNING'
-              : missionState;
+            : hermesState ?? missionState;
       const currentInspectionState = cloudSessionState === 'COMPLETED' || cloudSessionState === 'ABORTED'
         ? cloudSessionState
         : configuredInspection
@@ -1425,43 +1442,33 @@ export default function App() {
           : reportedState;
       const nextAgentLive: LiveData = {
         speed: numericValue(drive.speedMps, drive.speed_mps, command.speed, mission.speedMps),
-        tilt: numericValue(observation.inclineDegrees, observation.pitchDegrees, imu.pitchDeg, imu.pitch),
-        roll: numericValue(observation.roll, imu.rollDeg, imu.roll),
-        pitch: numericValue(observation.pitchDegrees, observation.pitch, imu.pitchDeg, imu.pitch),
-        yaw: numericValue(observation.yaw, imu.yawDeg, imu.yaw),
+        tilt: numericValue(observation.inclineDegrees, observation.pitchDegrees, imu.pitch),
+        roll: numericValue(observation.roll, imu.roll),
+        pitch: numericValue(observation.pitchDegrees, observation.pitch, imu.pitch),
+        yaw: numericValue(observation.yaw, imu.yaw),
         distance: numericValue(mission.distanceM, mission.distance_m, drive.distanceM),
         temperature: numericValue(drive.temperatureC, drive.temperature_c, mission.temperatureC),
         latency: numericValue(drive.latencyMs, drive.latency_ms),
         voltage: numericValue(drive.voltage, mission.voltage),
         operatingMinutes: numericValue(mission.remainingOperatingMinutes, mission.remaining_minutes),
         missionState: currentInspectionState,
-        section: textValue(mission.area, configuredInspection?.sectionName, session?.area, session?.region, session?.district_id === undefined ? undefined : `검사 구역 ${session.district_id}`),
+        section: textValue(mission.area, session?.area, session?.region, session?.district_id === undefined ? undefined : `검사 구역 ${session.district_id}`),
         detectionConfidence: toPercent(numericValue(result.confidence)),
         inspectionProgress: toPercent(numericValue(mission.progress, mission.progressPercent, mission.progress_percent)),
       };
       setAgentLive(Object.fromEntries(
         Object.entries(nextAgentLive).filter(([, value]) => value !== undefined && value !== null),
       ) as LiveData);
-
-      const hermesStartedAt = textValue(hermes.started_at, hermes.startedAt);
-      const hermesStatusEvent: RobotEvent | undefined = hermesStartedAt ? {
-        id: `hermes-${hermesStartedAt}-${hermesState ?? 'UNKNOWN'}`,
-        time: new Date(hermesStartedAt).toLocaleTimeString('en-GB', { hour12: false }),
-        category: 'agent',
-        message: textValue(hermes.message) ?? `Hermes ${hermesState ?? 'UNKNOWN'}`,
-        level: hermesState === 'ERROR' ? 'alert' : hermesState === 'STOPPED' ? 'warn' : 'info',
-      } : undefined;
-      setServerEvents(mapAgentEventRows(logsPayload).concat(hermesStatusEvent ? [hermesStatusEvent] : []));
       agentFailuresRef.current = 0;
     } catch (error) {
       if (!requestIsCurrent()) return;
       setAgentConnected(false);
       setAgentLive({});
-      setServerEvents([]);
+      setAgentIdentity({});
       setAiSummary(idleAiSummary());
       agentFailuresRef.current += 1;
       if (agentFailuresRef.current === 1) {
-        console.warn('[local-agent] 워크스테이션 Agent 연결 실패 — 폴링 간격을 늘립니다.', error);
+        console.warn('[cloud-agent] EC2 telemetry 연결 실패 — 폴링 간격을 늘립니다.', error);
       }
     }
   }, [configuredInspection, session?.area, session?.region, session?.district_id, session?.status]);
@@ -1861,8 +1868,8 @@ export default function App() {
     if (page === 'report') return <ReportPage session={session} report={report} reports={reports} />;
     if (page === 'threeD') return <ThreeDPage session={session} report={report} reports={reports} />;
     if (page === 'priority') return <PriorityMap active onStartInspection={openInspectionSetup} />;
-    return <DashboardPage defects={defects} robotState={robotState} onRobotAction={handleInspectionControl} setPage={setPage} live={live} agentConnected={agentConnected} aiSummary={aiSummary} session={session} inspection={configuredInspection} onEndInspection={() => { void handleEndInspection(); }} ending={endingInspection} />;
-  }, [page, defects, robotState, live, agentConnected, events, session, report, reports, aiSummary, configuredInspection, handleInspectionControl, openInspectionSetup, handleEndInspection, endingInspection]);
+    return <DashboardPage defects={defects} robotState={robotState} onRobotAction={handleInspectionControl} setPage={setPage} live={live} agentConnected={agentConnected} agentIdentity={agentIdentity} aiSummary={aiSummary} session={session} inspection={configuredInspection} onEndInspection={() => { void handleEndInspection(); }} ending={endingInspection} />;
+  }, [page, defects, robotState, live, agentConnected, agentIdentity, events, session, report, reports, aiSummary, configuredInspection, handleInspectionControl, openInspectionSetup, handleEndInspection, endingInspection]);
   const selectedRobot = availableRobots.find((item) => String(item.id) === configuredInspection?.robotId) ?? robot;
   const selectedOperator = availableOperators.find((item) => String(item.id) === configuredInspection?.operatorId) ?? operator;
   return <div className="app-shell"><Sidebar page={page} setPage={setPage} open={sidebarOpen} setOpen={setSidebarOpen} live={live} robotName={selectedRobot?.name} /><div className="app-main"><Header page={page} onMenu={() => setSidebarOpen(true)} operator={selectedOperator} /><main className={`page-content ${page === 'priority' ? 'priority-page-content' : ''}`}>{pageContent}</main></div>{inspectionSetupOpen && <InspectionSetupModal values={inspectionSetup} robots={availableRobots} operators={availableOperators} onChange={updateInspectionSetup} onClose={() => setInspectionSetupOpen(false)} onSubmit={submitInspectionSetup} />}{inspectionResultOpen && <div className="inspection-setup-backdrop"><section className="inspection-result-modal" role="dialog" aria-modal="true" aria-labelledby="inspection-result-title"><span className="inspection-result-icon"><CircleCheck size={34} /></span><h2 id="inspection-result-title">점검이 종료되었습니다</h2><p className="inspection-result-summary">{configuredInspection?.section ?? configuredInspection?.sectionName ?? '점검 구간 미지정'} · 결함 {defects.length}건</p><div className="inspection-result-actions"><button type="button" className="inspection-cancel" disabled={creatingReport} onClick={() => { void handleNewInspection(); }}>새로운 점검</button><button type="button" className="inspection-submit" disabled={creatingReport} onClick={() => { void handleCreateReportAndReset(); }}>{creatingReport ? '보고서 생성 중…' : '보고서 생성'}</button></div></section></div>}{emergencyAlertOpen && <div className="emergency-alert-backdrop"><section className="emergency-alert-modal" role="alertdialog" aria-modal="true" aria-labelledby="emergency-alert-title" aria-describedby="emergency-alert-message"><span className="emergency-alert-icon"><CircleStop size={34} /></span><h2 id="emergency-alert-title">서버 오류 발생</h2><p id="emergency-alert-message">로봇 자세 이상이 감지되어 긴급 정지를 시행했습니다.</p><button type="button" onClick={() => setEmergencyAlertOpen(false)}>확인</button></section></div>}{backendDown && <div className="toast danger"><ShieldCheck size={18} />백엔드에 연결하지 못했습니다 — cloud_api 와 MongoDB 를 확인하세요</div>}{notice && <div className={`toast notice-toast ${robotState === 'emergency' ? 'danger' : ''}`}>{notice}</div>}</div>;

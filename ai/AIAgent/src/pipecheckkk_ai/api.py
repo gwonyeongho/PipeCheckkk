@@ -378,8 +378,8 @@ def create_app(
     async def run_cloud_publish_loop() -> None:
         assert active_cloud_publisher is not None
         interval_s = max(
-            0.25,
-            float(os.environ.get("PIPECHECKKK_CLOUD_PUBLISH_INTERVAL_S", "0.7")),
+            0.2,
+            float(os.environ.get("PIPECHECKKK_CLOUD_PUBLISH_INTERVAL_S", "0.2")),
         )
         agent_id = os.environ.get("PIPECHECKKK_AGENT_ID", "laptop-4070")
         last_hermes_signature: tuple[object, ...] | None = None
