@@ -116,13 +116,21 @@ def test_websocket_relay_rejects_invalid_publisher_key(monkeypatch) -> None:
     assert asyncio.run(scenario()) == 1008
 
 
-def test_websocket_publish_auth_fails_closed_when_server_key_is_missing(monkeypatch) -> None:
+def test_websocket_publish_auth_matches_http_when_server_key_is_missing(monkeypatch) -> None:
+    """서버 키가 없을 때 WebSocket 도 HTTP 와 **같은** 판정을 해야 한다.
+
+    한쪽만 열어 두면 텔레메트리는 올라오는데 영상만 안 나오는, 원인을 찾기 어려운
+    상태가 된다. 임시 완화의 배경은
+    `test_agent_telemetry.test_agent_publish_without_server_key_allows_configured_agent`
+    주석 참고.
+    """
     monkeypatch.setattr(
         agent_auth,
         "get_settings",
         lambda: type("Settings", (), {"agent_publish_key": ""})(),
     )
-    assert agent_auth.agent_publish_key_is_valid("any-non-empty-value") is False
+    assert agent_auth.agent_publish_key_is_valid("any-non-empty-value") is True
+    assert agent_auth.agent_publish_key_is_valid("") is False
 
 
 def test_publisher_text_message_closes_with_unsupported_data(monkeypatch) -> None:

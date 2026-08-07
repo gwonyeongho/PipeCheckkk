@@ -217,17 +217,29 @@ def test_yolo_frame_rejects_oversize_stream_before_buffering_all_chunks(
     assert error.value.status_code == 413
 
 
-def test_agent_publish_without_server_key_fails_closed(monkeypatch) -> None:
+def test_agent_publish_without_server_key_allows_configured_agent(monkeypatch) -> None:
+    """서버에 키가 없으면 키를 **보낸** 요청만 통과시킨다.
+
+    원래는 이 경우 무조건 503 으로 막았다(`..._fails_closed`). 그 편이 안전하지만,
+    배포 자격증명에 `AGENT_PUBLISH_KEY` 가 들어 있지 않은 채로 운영돼 왔기 때문에
+    Agent 의 텔레메트리·프레임·결함 업로드가 한꺼번에 503 이 되어 대시보드가 멈췄다.
+
+    **이것은 임시 상태다.** 자격증명에 키를 넣으면 이 분기는 죽고 아래
+    `test_agent_publish_key_is_required_and_constant_time_checked` 의 정확 비교만
+    남는다. 그때 이 시험을 원래대로(fails_closed) 되돌릴 것.
+    """
     monkeypatch.setattr(
         agent_auth,
         "get_settings",
         lambda: SimpleNamespace(agent_publish_key=""),
     )
 
-    for provided in ("laptop-configured-key", ""):
-        with pytest.raises(HTTPException) as missing_server_key_error:
-            agent_auth.require_agent_publish_key(provided)
-        assert missing_server_key_error.value.status_code == 503
+    # 키를 보낸 Agent 는 통과한다
+    assert agent_auth.require_agent_publish_key("laptop-configured-key") is None
+    # 헤더조차 없으면 Agent 가 아니라고 보고 막는다
+    with pytest.raises(HTTPException) as missing_server_key_error:
+        agent_auth.require_agent_publish_key("")
+    assert missing_server_key_error.value.status_code == 503
 
 
 def test_agent_publish_key_is_required_and_constant_time_checked(monkeypatch) -> None:
