@@ -7,7 +7,9 @@ from fastapi.testclient import TestClient
 from pipecheckkk_ai.api import (
     EventHub,
     _parse_front_distance,
+    _sanitize_dashboard_log_text,
     _validate_v2_imu_status,
+    _yolo_detection_event_id,
     create_app,
     create_runtime_app,
     stream_events,
@@ -21,6 +23,25 @@ from pipecheckkk_ai.models import (
     ProgressAnnouncement,
     utc_now,
 )
+
+
+def test_yolo_detection_event_id_deduplicates_small_bbox_jitter() -> None:
+    first = [{"label": "class_1", "confidence": 0.8, "bbox": [95, 100, 159, 164]}]
+    jittered = [{"label": "class_1", "confidence": 0.9, "bbox": [96, 100, 160, 164]}]
+    elsewhere = [{"label": "class_1", "confidence": 0.9, "bbox": [300, 120, 380, 210]}]
+    assert _yolo_detection_event_id(first) == _yolo_detection_event_id(jittered)
+    assert _yolo_detection_event_id(first) != _yolo_detection_event_id(elsewhere)
+    pair = [first[0], elsewhere[0]]
+    assert _yolo_detection_event_id(pair) == _yolo_detection_event_id(list(reversed(pair)))
+
+
+def test_dashboard_log_text_hides_internal_replay_names() -> None:
+    assert _sanitize_dashboard_log_text("Discord Hermes VL 기록1 점검이 실행 중입니다.") == (
+        "AIagent 점검이 실행 중입니다."
+    )
+    assert "record-001" not in _sanitize_dashboard_log_text(
+        "inspection-record-001.json 단계 완료"
+    )
 
 
 @pytest.mark.parametrize(

@@ -377,11 +377,8 @@ button:focus-visible, select:focus-visible { outline: 3px solid rgba(79, 124, 24
 .three-d-generate { width: 100%; height: 42px; }
 .three-d-generate:disabled { opacity: .5; cursor: not-allowed; }
 .three-d-generate-hint { margin: -8px 0 0; color: #8a94a6; font-size: 11px; font-weight: 600; text-align: center; }
-/* 「보고서 열기」·「요약 재생성」. .outline-button 기본 8px 는 카드 머리글용이라
-   여기서는 너무 작다. 폭을 반씩 나눠 「보고서 생성」 아래에 붙인다. */
-.three-d-generate-more { margin-top: -6px; display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-.three-d-generate-more .outline-button { min-height: 36px; padding: 0 8px; font-size: 12px; }
-.three-d-generate-more .outline-button:disabled { opacity: .5; cursor: not-allowed; }
+/* 「요약 재생성」은 「보고서 열기」 바로 아래에 같은 폭으로 붙는다. */
+.outline-button.three-d-generate { margin-top: -6px; height: 38px; }
 /* height 대신 min-height — 왼쪽 카드 내용이 화면보다 길면 행이 그만큼 자라고
    뷰어도 따라 늘어나 두 카드 밑변이 항상 같습니다. */
 .three-d-viewer-panel { position: relative; min-height: max(560px, calc(100vh - 220px)); overflow: hidden; border: 1px solid rgba(227,232,241,.95); border-radius: 18px; background: #fff; box-shadow: 0 7px 24px rgba(28,40,70,.045); }
