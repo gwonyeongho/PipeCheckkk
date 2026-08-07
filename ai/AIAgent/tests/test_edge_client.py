@@ -92,6 +92,31 @@ def test_imu_calibration_uses_extended_timeout_without_changing_normal_requests(
     ]
 
 
+def test_yaw_scan_and_reference_restore_use_dedicated_authenticated_routes() -> None:
+    observed = []
+
+    def opener(request, timeout):
+        observed.append((request.full_url, json.loads(request.data), request.headers["X-edge-token"]))
+        return FakeResponse({"ok": True})
+
+    client = HttpEdgeClient("http://edge:8765", "secret", opener=opener)
+    client.imu_restore_reference({"version": 1, "nonce": "checkpoint-12"})
+    client.yaw_scan_360(deadline_s=45.0)
+
+    assert observed == [
+        (
+            "http://edge:8765/imu/reference/restore",
+            {"version": 1, "nonce": "checkpoint-12"},
+            "secret",
+        ),
+        (
+            "http://edge:8765/yaw-scan-360",
+            {"deadlineSeconds": 45.0},
+            "secret",
+        ),
+    ]
+
+
 def test_imu_yaw_step_posts_direction_to_pi_endpoint() -> None:
     observed: list[tuple[str, dict[str, object]]] = []
 

@@ -1,8 +1,9 @@
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pymongo import DESCENDING, ReturnDocument
 
+from app.core.agent_auth import require_agent_publish_key
 from app.db.sequence import get_next_sequence
 from app.domain.drive_logs.schema import DriveLogCreateRequest, DriveLogResponse
 
@@ -30,6 +31,7 @@ async def get_drive_logs(session_id: int, request: Request) -> list[DriveLogResp
     "/sessions/{session_id}/drive-logs",
     response_model=DriveLogResponse,
     status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(require_agent_publish_key)],
 )
 async def create_drive_log(
     session_id: int,

@@ -98,6 +98,14 @@ class HttpEdgeClient:
     def imu_start_recovery(self) -> dict[str, object]:
         return self._request("POST", "/imu/recover", {})
 
+    def imu_restore_reference(self, state: dict[str, object]) -> dict[str, object]:
+        return self._request("POST", "/imu/reference/restore", state)
+
+    def yaw_scan_360(self, *, deadline_s: float = 45.0) -> dict[str, object]:
+        return self._request(
+            "POST", "/yaw-scan-360", {"deadlineSeconds": deadline_s}
+        )
+
     def imu_reset(self) -> dict[str, object]:
         return self._request("POST", "/imu/reset", {})
 

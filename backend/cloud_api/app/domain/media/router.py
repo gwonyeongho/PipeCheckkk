@@ -1,8 +1,9 @@
 from pathlib import Path
 from uuid import uuid4
 
-from fastapi import APIRouter, File, HTTPException, UploadFile, status
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
 
+from app.core.agent_auth import require_agent_publish_key
 from app.core.config import get_settings
 from app.domain.media.schema import CaptureUploadResponse
 
@@ -20,6 +21,7 @@ ALLOWED_IMAGE_TYPES = {
     "/captures",
     response_model=CaptureUploadResponse,
     status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(require_agent_publish_key)],
 )
 async def upload_capture(
     file: UploadFile = File(...),

@@ -12,6 +12,22 @@ async def ensure_database_indexes(database: AsyncDatabase) -> None:
 
     await database.defects.create_index("id", unique=True)
     await database.defects.create_index([("session_id", ASCENDING)])
+    await database.defects.create_index(
+        [
+            ("session_id", ASCENDING),
+            ("operation_id", ASCENDING),
+            ("event_id", ASCENDING),
+            ("detection_index", ASCENDING),
+        ],
+        unique=True,
+        partialFilterExpression={
+            "operation_id": {"$type": "string"},
+            "event_id": {"$type": "string"},
+            "detection_index": {"$type": "int"},
+        },
+    )
+
+    await database.agent_telemetry.create_index("agent_id", unique=True)
 
     await database.drive_logs.create_index("id", unique=True)
     await database.drive_logs.create_index([("session_id", ASCENDING)])

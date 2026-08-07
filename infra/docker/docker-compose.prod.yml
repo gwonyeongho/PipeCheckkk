@@ -65,6 +65,7 @@ services:
       # 자격증명이 MONGODB_URL 안에 또 박히지 않게 여기서 조립한다. .env 에는
       # MONGO_USER/MONGO_PASSWORD 만 있으면 된다.
       MONGODB_URL: mongodb://${MONGO_USER}:${MONGO_PASSWORD}@mongodb:27017/sewer_inspection?authSource=admin
+      AGENT_PUBLISH_KEY: ${AGENT_PUBLISH_KEY:?infra/docker/.env 에 AGENT_PUBLISH_KEY 를 설정하세요}
     ports:
       - "127.0.0.1:8001:8000"
     volumes:

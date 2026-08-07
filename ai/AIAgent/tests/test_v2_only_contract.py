@@ -30,9 +30,12 @@ def test_navigation_api_exposes_only_v2() -> None:
     assert client.put("/api/navigation", json={"version": "v3"}).status_code == 405
 
 
-def test_yolo_runtime_surface_is_removed() -> None:
-    client = TestClient(create_app())
+def test_yolo_surface_is_read_only_visualization_only() -> None:
+    app = create_app()
+    route_paths = {route.path for route in app.routes}
 
     assert not (AGENT_ROOT / "src" / "pipecheckkk_ai" / "perception" / "yolo.py").exists()
-    assert client.get("/api/vision/yolo").status_code == 404
-    assert client.get("/api/vision/yolo-stream.mjpg").status_code == 404
+    assert "/api/vision/yolo-frame.jpg" in route_paths
+    assert "/api/vision/yolo" not in route_paths
+    assert "/api/drive/step" not in route_paths
+    assert "/api/drive/camera-step" not in route_paths

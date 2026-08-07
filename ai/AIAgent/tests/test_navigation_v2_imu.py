@@ -61,7 +61,7 @@ def trigger_avoidance(
     return [
         planner.plan(
             observed,
-            ultrasonic_distance_m=0.10 if index == 0 else 0.05,
+            ultrasonic_distance_m=0.05,
             imu_status={"phase": "READY", "yawDeg": 0.0},
         )
         for index in range(3)
@@ -114,7 +114,7 @@ def test_v2_does_not_retrigger_yaw_drift_recovery_during_obstacle_avoidance() ->
     planner = V2ImuNavigationPlanner(FakeDepthPlanner())
     planner.plan(
         perception(0.90),
-        ultrasonic_distance_m=0.10,
+        ultrasonic_distance_m=0.05,
         imu_status={"phase": "READY", "yawDeg": 0.0},
     )
 
@@ -160,7 +160,7 @@ def test_v2_requests_pi_local_ten_degree_steps_and_waits_while_pi_turns():
     assert "-20°" in second_step.reason
 
 
-def test_v2_requests_final_five_degree_yaw_step_after_thirty_degrees():
+def test_v2_continues_ten_degree_yaw_steps_after_thirty_degrees():
     planner = V2ImuNavigationPlanner(FakeDepthPlanner())
     trigger_avoidance(planner)
     reached = {"phase": "YAW_STEP_REACHED", "yawDeg": 30.0, "yawTargetDeg": 30.0}
@@ -169,11 +169,11 @@ def test_v2_requests_final_five_degree_yaw_step_after_thirty_degrees():
 
     assert fourth_step.action == "V2_YAW_STEP_LEFT"
     assert fourth_step.throttle == 0.0
-    assert "35°" in fourth_step.reason
-    assert "5°" in fourth_step.reason
+    assert "40°" in fourth_step.reason
+    assert "10°" in fourth_step.reason
 
 
-def test_v2_forces_three_ten_degree_steps_then_one_five_degree_step():
+def test_v2_keeps_all_yaw_steps_at_ten_degrees_without_a_limit():
     planner = V2ImuNavigationPlanner(FakeDepthPlanner())
     trigger_avoidance(planner)
 
@@ -190,30 +190,27 @@ def test_v2_forces_three_ten_degree_steps_then_one_five_degree_step():
         imu_status={"phase": "YAW_STEP_REACHED", "yawDeg": 30.0, "yawTargetDeg": 30.0},
     )
 
-    assert second_step.action == "V2_YAW_STEP_LEFT"
     assert "20°" in second_step.reason
-    assert third_step.action == "V2_YAW_STEP_LEFT"
     assert "30°" in third_step.reason
-    assert fourth_step.action == "V2_YAW_STEP_LEFT"
-    assert "35°" in fourth_step.reason
-    assert "5°" in fourth_step.reason
+    assert "40°" in fourth_step.reason
+    assert all(plan.action == "V2_YAW_STEP_LEFT" for plan in (second_step, third_step, fourth_step))
 
 
-def test_v2_forces_advance_at_thirty_five_degree_yaw_limit_even_if_obstacle_visible():
+def test_v2_keeps_rotating_past_thirty_five_degrees_if_obstacle_is_visible():
     planner = V2ImuNavigationPlanner(FakeDepthPlanner())
     trigger_avoidance(planner)
 
     plan = planner.plan(
         perception(0.90, left=0.2, center=0.2, right=0.2),
-        imu_status={"phase": "YAW_STEP_REACHED", "yawDeg": 35.0, "yawTargetDeg": 35.0},
+        imu_status={"phase": "YAW_STEP_REACHED", "yawDeg": 40.0, "yawTargetDeg": 40.0},
     )
 
-    assert plan.action == "V2_PITCH_ADVANCE"
-    assert plan.throttle == 0.50
-    assert "35°" in plan.reason
+    assert plan.action == "V2_YAW_STEP_LEFT"
+    assert plan.throttle == 0.0
+    assert "50°" in plan.reason
 
 
-def test_v2_rejects_pi_reported_yaw_configuration_outside_fixed_contract():
+def test_v2_rejects_pi_reported_finite_yaw_limit():
     planner = V2ImuNavigationPlanner(FakeDepthPlanner())
     trigger_avoidance(planner)
 
@@ -233,13 +230,27 @@ def test_v2_rejects_pi_reported_yaw_configuration_outside_fixed_contract():
     assert "yaw 설정" in plan.reason
 
 
+def _enter_pitch_advance_after_visual_clear(planner: V2ImuNavigationPlanner) -> None:
+    reached = {
+        "phase": "YAW_STEP_REACHED",
+        "yawDeg": 40.0,
+        "yawTargetDeg": 40.0,
+        "yawStepDeg": 10.0,
+        "yawLimitDeg": None,
+    }
+    for _ in range(3):
+        plan = planner.plan(perception(0.20), imu_status=reached)
+    assert plan.action == "V2_PITCH_ADVANCE"
+
+
 def test_v2_pitch_advance_status_reports_thirty_five_degree_stop():
     planner = V2ImuNavigationPlanner(FakeDepthPlanner())
     trigger_avoidance(planner)
 
+    _enter_pitch_advance_after_visual_clear(planner)
     plan = planner.plan(
         perception(0.20),
-        imu_status={"phase": "YAW_STEP_REACHED", "yawDeg": 35.0, "yawTargetDeg": 35.0},
+        imu_status={"phase": "PITCH_GUARD", "pitchDeg": 2.0},
     )
 
     assert plan.action == "V2_PITCH_ADVANCE"
@@ -249,17 +260,11 @@ def test_v2_pitch_advance_status_reports_thirty_five_degree_stop():
 def test_v2_visual_clear_never_starts_recovery_before_pitch_limit():
     planner = V2ImuNavigationPlanner(FakeDepthPlanner())
     trigger_avoidance(planner)
-    planner.plan(
-        perception(0.90, left=0.2, center=0.2, right=0.2),
-        imu_status={"phase": "YAW_STEP_REACHED", "yawDeg": 35.0, "yawTargetDeg": 35.0},
-    )
+    _enter_pitch_advance_after_visual_clear(planner)
     pitch_guard = {"phase": "PITCH_GUARD", "pitchDeg": 2.0}
 
     still_advancing = planner.plan(perception(0.80, left=0.2), imu_status=pitch_guard)
-    clear_plans = [
-        planner.plan(perception(0.20), imu_status=pitch_guard)
-        for _ in range(10)
-    ]
+    clear_plans = [planner.plan(perception(0.20), imu_status=pitch_guard) for _ in range(10)]
     recover = planner.plan(
         perception(0.20),
         imu_status={"phase": "PITCH_LIMIT_REACHED", "pitchDeg": 35.0},

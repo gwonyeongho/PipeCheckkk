@@ -43,7 +43,7 @@ def test_planner_drives_fast_and_centered_when_depth_model_sees_open_corridor() 
     assert plan.action == "AI_LOCAL_PLAN"
 
 
-@pytest.mark.parametrize("distance", [float("nan"), float("inf"), -0.01, 0.10])
+@pytest.mark.parametrize("distance", [float("nan"), float("inf"), -0.01, 0.05])
 def test_local_planner_fails_closed_for_invalid_or_hard_stop_ultrasonic(distance) -> None:
     planner = LocalFreeSpacePlanner(ema_alpha=1.0)
 
@@ -55,6 +55,18 @@ def test_local_planner_fails_closed_for_invalid_or_hard_stop_ultrasonic(distance
     assert plan.action == "STOP"
     assert plan.throttle == 0.0
     assert plan.steering == 0.0
+
+
+def test_local_planner_does_not_stop_for_distance_just_above_five_centimeters() -> None:
+    planner = LocalFreeSpacePlanner(ema_alpha=1.0)
+
+    plan = planner.plan(
+        perception([0.8] * 9, blocked=0.05),
+        ultrasonic_distance_m=0.051,
+    )
+
+    assert plan.action == "AI_LOCAL_PLAN"
+    assert plan.throttle == pytest.approx(0.40)
 
 
 def test_planner_uses_full_depth_profile_to_steer_toward_open_right_side() -> None:

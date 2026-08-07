@@ -1,44 +1,56 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from hmac import compare_digest
+import hashlib
+from hmac import compare_digest, new as hmac_new
+import json
+import math
+import os
+from pathlib import Path
+import stat
+import tempfile
 from typing import Any
 
 from edge.motor.local_safety import CommandAck, LocalSafetySupervisor, MotorCommand
 
 
 class EdgeCommandService:
+    MAX_CONSUMED_REFERENCE_NONCES = 1024
+
     def __init__(
         self,
         safety: LocalSafetySupervisor,
         *,
         token: str,
         imu: Any | None = None,
+        reference_nonce_store: str | os.PathLike[str] = "/run/pipecheckkk-reference-nonces.json",
     ) -> None:
         if not token:
             raise ValueError("edge command token must not be empty")
         self.safety = safety
         self._token = token
+        self._reference_nonce_store = Path(reference_nonce_store)
         self.imu = imu
 
     def health(self) -> dict[str, object]:
-        payload: dict[str, object] = {
-            "ok": True,
-            "service": "pipecheckkk-edge-motor",
-            "controlMode": "real-motor",
-            "armed": self.safety.armed,
-            "emergencyStop": self.safety.emergency_stop,
-            "maxSpeed": self.safety.max_speed,
-            "frontDistanceM": self.safety.front_distance_m,
-            "ultrasonicStopM": self.safety.ultrasonic_stop_m,
-            "lastSequence": self.safety.last_sequence,
-        }
-        payload["imu"] = (
-            self.imu.status()
-            if self.imu is not None
-            else {"available": False, "calibrated": False, "phase": "UNAVAILABLE"}
-        )
-        return payload
+        with self.safety.safety_lock:
+            payload: dict[str, object] = {
+                "ok": True,
+                "service": "pipecheckkk-edge-motor",
+                "controlMode": "real-motor",
+                "armed": self.safety.armed,
+                "emergencyStop": self.safety.emergency_stop,
+                "maxSpeed": self.safety.max_speed,
+                "frontDistanceM": self.safety.front_distance_m,
+                "ultrasonicStopM": self.safety.ultrasonic_stop_m,
+                "lastSequence": self.safety.last_sequence,
+            }
+            payload["imu"] = (
+                self.imu.status()
+                if self.imu is not None
+                else {"available": False, "calibrated": False, "phase": "UNAVAILABLE"}
+            )
+            return payload
 
     def imu_calibrate(
         self,
@@ -118,6 +130,138 @@ class EdgeCommandService:
                 "reason": "IMU_RECOVERY_REJECTED",
                 "detail": str(error),
             }
+
+    def recover_path(
+        self,
+        token: str,
+        payload: dict[str, Any],
+        *,
+        now: datetime | None = None,
+    ) -> tuple[int, dict[str, object]]:
+        if not self._authorized(token):
+            return self._unauthorized()
+        if self.imu is None:
+            self.safety.disarm("RECOVER_PATH_IMU_UNAVAILABLE")
+            return 409, {"ok": False, "reason": "IMU_UNAVAILABLE"}
+        deadline_s = payload.get("deadlineSeconds", 60.0)
+        if (
+            not isinstance(deadline_s, (int, float))
+            or isinstance(deadline_s, bool)
+            or not math.isfinite(deadline_s)
+            or not 0 < deadline_s <= 60.0
+        ):
+            self.safety.disarm("INVALID_RECOVER_PATH_DEADLINE")
+            return 400, {"ok": False, "reason": "INVALID_RECOVER_PATH_DEADLINE"}
+        try:
+            status = dict(
+                self.imu.start_local_recovery(
+                    now=now or datetime.now(timezone.utc),
+                    deadline_s=float(deadline_s),
+                )
+            )
+        except Exception as error:
+            self.safety.disarm("RECOVER_PATH_START_FAILED")
+            return 409, {
+                "ok": False,
+                "reason": "RECOVER_PATH_START_FAILED",
+                "detail": str(error),
+            }
+        if str(status.get("phase")) != "PRIMARY_YAW":
+            self.safety.disarm(str(status.get("reason", "RECOVER_PATH_START_FAILED")))
+            return 409, status
+        return 202, status
+
+    def yaw_scan_360(
+        self,
+        token: str,
+        payload: dict[str, Any],
+        *,
+        now: datetime | None = None,
+    ) -> tuple[int, dict[str, object]]:
+        if not self._authorized(token):
+            return self._unauthorized()
+        if self.imu is None:
+            self.safety.disarm("YAW_SCAN_360_IMU_UNAVAILABLE")
+            return 409, {"ok": False, "reason": "IMU_UNAVAILABLE"}
+        deadline_s = payload.get("deadlineSeconds", 60.0)
+        if (
+            not isinstance(deadline_s, (int, float))
+            or isinstance(deadline_s, bool)
+            or not math.isfinite(deadline_s)
+            or not 0 < deadline_s <= 60.0
+        ):
+            self.safety.disarm("INVALID_YAW_SCAN_360_DEADLINE")
+            return 400, {"ok": False, "reason": "INVALID_YAW_SCAN_360_DEADLINE"}
+        try:
+            status = dict(
+                self.imu.start_yaw_scan_360(
+                    now=now or datetime.now(timezone.utc),
+                    deadline_s=float(deadline_s),
+                )
+            )
+        except Exception as error:
+            self.safety.disarm("YAW_SCAN_360_START_FAILED")
+            return 409, {
+                "ok": False,
+                "reason": "YAW_SCAN_360_START_FAILED",
+                "detail": str(error),
+            }
+        if (
+            str(status.get("phase")) != "YAW_SCAN_360"
+            or status.get("localOperation") != "YAW_SCAN_360"
+        ):
+            self.safety.disarm(str(status.get("reason", "YAW_SCAN_360_START_FAILED")))
+            return 409, status
+        return 202, status
+
+    def imu_restore_reference(
+        self,
+        token: str,
+        payload: dict[str, Any],
+        *,
+        now: datetime | None = None,
+    ) -> tuple[int, dict[str, object]]:
+        if not self._authorized(token):
+            return self._unauthorized()
+        if not self._valid_reference_auth(payload):
+            return 400, {"ok": False, "reason": "INVALID_REFERENCE_AUTH"}
+        if self.imu is None:
+            return 409, {"ok": False, "reason": "IMU_UNAVAILABLE"}
+        with self.safety.safety_lock:
+            if self.safety.armed or str(self.imu.status().get("phase")) != "UNCALIBRATED":
+                return 409, {
+                    "ok": False,
+                    "reason": "REFERENCE_RESTORE_REQUIRES_UNCALIBRATED_DISARMED",
+                }
+            nonce = payload.get("nonce")
+            if not isinstance(nonce, str) or not nonce.strip() or len(nonce) > 128:
+                return 400, {"ok": False, "reason": "INVALID_REFERENCE_NONCE"}
+            try:
+                consumed = self._consume_reference_nonce(nonce)
+            except Exception:
+                self.safety.disarm("REFERENCE_NONCE_PERSISTENCE_FAILED")
+                return 409, {
+                    "ok": False,
+                    "reason": "REFERENCE_NONCE_PERSISTENCE_FAILED",
+                }
+            if not consumed:
+                return 409, {"ok": False, "reason": "REFERENCE_NONCE_REPLAYED"}
+            try:
+                status = dict(
+                    self.imu.restore_reference_state(
+                        payload,
+                        now=now or datetime.now(timezone.utc),
+                        max_age_s=300.0,
+                    )
+                )
+            except Exception as error:
+                self.safety.disarm("IMU_REFERENCE_RESTORE_FAILED")
+                return 409, {
+                    "ok": False,
+                    "reason": "IMU_REFERENCE_RESTORE_FAILED",
+                    "detail": str(error),
+                }
+        return 200, status
 
     def imu_reset(self, token: str) -> tuple[int, dict[str, object]]:
         if not self._authorized(token):
@@ -241,6 +385,88 @@ class EdgeCommandService:
 
     def _authorized(self, token: str) -> bool:
         return compare_digest(token, self._token)
+
+    def _valid_reference_auth(self, payload: dict[str, Any]) -> bool:
+        auth_tag = payload.get("authTag")
+        if not isinstance(auth_tag, str):
+            return False
+        unsigned = {key: value for key, value in payload.items() if key != "authTag"}
+        try:
+            canonical = json.dumps(
+                unsigned, sort_keys=True, separators=(",", ":")
+            ).encode("utf-8")
+        except (TypeError, ValueError):
+            return False
+        expected = hmac_new(
+            self._token.encode("utf-8"), canonical, hashlib.sha256
+        ).hexdigest()
+        return compare_digest(auth_tag, expected)
+
+    def _consume_reference_nonce(self, nonce: str) -> bool:
+        consumed = self._read_reference_nonces()
+        if nonce in consumed:
+            return False
+        consumed = consumed[-(self.MAX_CONSUMED_REFERENCE_NONCES - 1) :] + [nonce]
+        self._write_reference_nonces(consumed)
+        return True
+
+    def _read_reference_nonces(self) -> list[str]:
+        try:
+            descriptor = os.open(
+                self._reference_nonce_store, os.O_RDONLY | os.O_NOFOLLOW
+            )
+        except FileNotFoundError:
+            return []
+        with os.fdopen(descriptor, "r", encoding="utf-8") as handle:
+            metadata = os.fstat(handle.fileno())
+            if not stat.S_ISREG(metadata.st_mode):
+                raise RuntimeError("reference nonce store is not a regular file")
+            if stat.S_IMODE(metadata.st_mode) != 0o600:
+                raise RuntimeError("reference nonce store mode is not 0600")
+            raw = handle.read(262_145)
+        if len(raw) > 262_144:
+            raise RuntimeError("reference nonce store is too large")
+        values = json.loads(raw)
+        if (
+            not isinstance(values, list)
+            or len(values) > self.MAX_CONSUMED_REFERENCE_NONCES
+            or not all(
+                isinstance(value, str) and value.strip() and len(value) <= 128
+                for value in values
+            )
+            or len(set(values)) != len(values)
+        ):
+            raise RuntimeError("reference nonce store is invalid")
+        return values
+
+    def _write_reference_nonces(self, consumed: list[str]) -> None:
+        parent = self._reference_nonce_store.parent
+        descriptor, temporary_name = tempfile.mkstemp(
+            dir=parent, prefix=f".{self._reference_nonce_store.name}.", suffix=".tmp"
+        )
+        try:
+            os.fchmod(descriptor, 0o600)
+            with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+                descriptor = -1
+                json.dump(consumed, handle, separators=(",", ":"))
+                handle.write("\n")
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(temporary_name, self._reference_nonce_store)
+            temporary_name = ""
+            directory = os.open(parent, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(directory)
+            finally:
+                os.close(directory)
+        finally:
+            if descriptor >= 0:
+                os.close(descriptor)
+            if temporary_name:
+                try:
+                    os.unlink(temporary_name)
+                except FileNotFoundError:
+                    pass
 
     @staticmethod
     def _unauthorized() -> tuple[int, dict[str, object]]:

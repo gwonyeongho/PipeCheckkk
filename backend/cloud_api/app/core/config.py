@@ -13,6 +13,8 @@ class Settings(BaseSettings):
     mongodb_url: str
     mongodb_db_name: str = "sewer_inspection"
     media_root: str = "/app/media"
+    # Laptop Agent의 telemetry/frame/log 쓰기 전용 공유 키. Dashboard GET은 공개다.
+    agent_publish_key: str = ""
 
     # 우선순위 엔진 산출물(JSON/GeoJSON) 위치. 저장소에서는 cloud_api 와
     # priority_engine 이 backend/ 아래 형제라 상대 경로로 찾을 수 있지만,

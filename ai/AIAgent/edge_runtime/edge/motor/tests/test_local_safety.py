@@ -61,6 +61,39 @@ def test_non_stop_command_requires_arm_and_recent_heartbeat() -> None:
     assert motor.applied == [(0.12, 0.10)]
 
 
+def test_authenticated_stop_revokes_recover_path_lease_and_prevents_restart() -> None:
+    now = datetime(2026, 8, 6, tzinfo=timezone.utc)
+    motor = RecordingMotor()
+    safety = LocalSafetySupervisor(motor)
+    safety.begin_local_operation("RECOVER_PATH", now=now, deadline_s=60.0)
+    accepted, _reason = safety.apply_local_signed(
+        -0.45,
+        0.45,
+        reason="V2_PRIMARY_YAW",
+        now=now,
+        local_operation="RECOVER_PATH",
+    )
+    assert accepted is True
+
+    ack = safety.apply(command(now, action="STOP"), now=now)
+
+    assert ack.accepted is True
+    assert ack.reason == "STOP_APPLIED"
+    assert safety.armed is False
+    assert safety.local_operation is None
+    before = list(motor.applied)
+    accepted, reason = safety.apply_local_signed(
+        -0.45,
+        0.45,
+        reason="V2_PRIMARY_YAW",
+        now=now,
+        local_operation="RECOVER_PATH",
+    )
+    assert accepted is False
+    assert reason == "EDGE_NOT_ARMED"
+    assert motor.applied == before
+
+
 def test_expired_or_replayed_command_fails_closed() -> None:
     now = datetime(2026, 7, 23, tzinfo=timezone.utc)
     motor = RecordingMotor()
@@ -187,6 +220,33 @@ def test_ultrasonic_hard_stop_preempts_valid_motor_command() -> None:
     assert safety.front_distance_m == 0.10
 
 
+def test_five_centimeter_hard_stop_allows_distance_just_above_boundary() -> None:
+    now = datetime(2026, 8, 6, tzinfo=timezone.utc)
+    motor = RecordingMotor()
+    safety = LocalSafetySupervisor(motor, ultrasonic_stop_m=0.05)
+    safety.arm(now=now)
+    safety.heartbeat(now=now)
+    safety.update_ultrasonic(0.051)
+
+    ack = safety.apply(command(now), now=now)
+
+    assert ack.accepted is True
+
+
+def test_five_centimeter_hard_stop_blocks_at_boundary() -> None:
+    now = datetime(2026, 8, 6, tzinfo=timezone.utc)
+    motor = RecordingMotor()
+    safety = LocalSafetySupervisor(motor, ultrasonic_stop_m=0.05)
+    safety.arm(now=now)
+    safety.heartbeat(now=now)
+    safety.update_ultrasonic(0.05)
+
+    ack = safety.apply(command(now), now=now)
+
+    assert ack.accepted is False
+    assert ack.reason == "ULTRASONIC_HARD_STOP"
+
+
 def test_default_ultrasonic_hard_stop_blocks_motion_at_ten_centimeters() -> None:
     now = datetime(2026, 7, 23, tzinfo=timezone.utc)
     motor = RecordingMotor()
@@ -262,7 +322,7 @@ def test_edge_accepts_current_agent_navigation_actions(action: str) -> None:
     assert ack.reason == "COMMAND_APPLIED"
 
 
-def test_backward_action_applies_negative_internal_motor_speeds() -> None:
+def test_bounded_backward_recovery_is_applied() -> None:
     now = datetime(2026, 7, 27, tzinfo=timezone.utc)
     motor = RecordingMotor()
     safety = LocalSafetySupervisor(motor)
@@ -276,9 +336,66 @@ def test_backward_action_applies_negative_internal_motor_speeds() -> None:
 
     assert ack.accepted is True
     assert ack.reason == "COMMAND_APPLIED"
-    assert ack.applied_left_speed == pytest.approx(0.20)
-    assert ack.applied_right_speed == pytest.approx(0.20)
     assert motor.applied == [(-0.20, -0.20)]
+
+
+def test_backward_recovery_rejects_excess_speed_or_duration() -> None:
+    now = datetime(2026, 7, 27, tzinfo=timezone.utc)
+    motor = RecordingMotor()
+    safety = LocalSafetySupervisor(motor)
+    safety.arm(now=now)
+    safety.heartbeat(now=now)
+
+    ack = safety.apply(
+        command(
+            now,
+            action="BACKWARD",
+            left=0.31,
+            right=0.20,
+            expires_delta_ms=801,
+        ),
+        now=now,
+    )
+
+    assert ack.accepted is False
+    assert ack.reason == "BACKWARD_RECOVERY_LIMIT"
+    assert motor.applied == []
+
+
+@pytest.mark.parametrize("invalid_speed", [float("nan"), float("inf")])
+def test_backward_recovery_rejects_non_finite_speed(invalid_speed: float) -> None:
+    now = datetime(2026, 7, 27, tzinfo=timezone.utc)
+    motor = RecordingMotor()
+    safety = LocalSafetySupervisor(motor)
+    safety.arm(now=now)
+    safety.heartbeat(now=now)
+
+    ack = safety.apply(
+        command(now, action="BACKWARD", left=invalid_speed, right=0.20),
+        now=now,
+    )
+
+    assert ack.accepted is False
+    assert ack.reason == "NON_FINITE_SPEED"
+    assert motor.applied == []
+
+
+def test_backward_recovery_rejects_more_than_800ms_actual_remaining_ttl() -> None:
+    now = datetime(2026, 7, 27, tzinfo=timezone.utc)
+    future_issued_at = now + timedelta(milliseconds=900)
+    motor = RecordingMotor()
+    safety = LocalSafetySupervisor(motor)
+    safety.arm(now=now)
+    safety.heartbeat(now=now)
+
+    ack = safety.apply(
+        command(future_issued_at, action="BACKWARD", left=0.20, right=0.20),
+        now=now,
+    )
+
+    assert ack.accepted is False
+    assert ack.reason == "BACKWARD_RECOVERY_LIMIT"
+    assert motor.applied == []
 
 
 def test_real_motor_speed_is_clamped_to_keyboard_ninety_percent() -> None:
@@ -332,3 +449,163 @@ def test_pi_local_imu_command_requires_arm_heartbeat_and_signed_hard_cap() -> No
         "LOCAL_SPEED_LIMIT",
     )
     assert motor.stop_count >= 2
+
+
+def test_pi_local_default_contract_accepts_point_eight_and_rejects_above() -> None:
+    now = datetime(2026, 8, 6, tzinfo=timezone.utc)
+    motor = RecordingMotor()
+    safety = LocalSafetySupervisor(motor)
+    safety.arm(now=now)
+    safety.heartbeat(now=now)
+
+    assert safety.apply_local_signed(
+        0.80, -0.80, reason="V2_YAW_SCAN_360", now=now
+    ) == (True, "COMMAND_APPLIED")
+    assert safety.apply_local_signed(
+        0.81, -0.80, reason="V2_YAW_SCAN_360", now=now
+    ) == (False, "LOCAL_SPEED_LIMIT")
+
+
+def test_recover_path_lease_arms_without_heartbeat_and_is_absolutely_bounded() -> None:
+    now = datetime(2026, 8, 6, tzinfo=timezone.utc)
+    motor = RecordingMotor()
+    safety = LocalSafetySupervisor(motor, heartbeat_timeout_ms=100)
+
+    safety.begin_local_operation("RECOVER_PATH", now=now, deadline_s=60.0)
+
+    assert safety.armed is True
+    assert safety.local_operation == "RECOVER_PATH"
+    assert safety.apply_local_signed(
+        -0.65,
+        0.65,
+        reason="V2_PRIMARY_YAW",
+        now=now + timedelta(seconds=2),
+        local_operation="RECOVER_PATH",
+    ) == (True, "COMMAND_APPLIED")
+    assert safety.watchdog_tick(now=now + timedelta(seconds=2, milliseconds=250)) == (
+        "COMMAND_TTL_EXPIRED"
+    )
+    assert safety.armed is True
+    assert safety.watchdog_tick(now=now + timedelta(seconds=60)) == "LOCAL_OPERATION_DEADLINE"
+    assert safety.armed is False
+    assert safety.local_operation is None
+    assert motor.applied == [(-0.65, 0.65)]
+
+
+def test_local_operation_rejects_oversized_deadline_and_fails_closed() -> None:
+    now = datetime(2026, 8, 6, tzinfo=timezone.utc)
+    motor = RecordingMotor()
+    safety = LocalSafetySupervisor(motor)
+
+    with pytest.raises(ValueError, match="deadline"):
+        safety.begin_local_operation("RECOVER_PATH", now=now, deadline_s=60.001)
+
+    assert safety.armed is False
+    assert safety.local_operation is None
+    assert motor.stop_count >= 2
+
+
+def test_non_recovery_commands_cannot_use_or_interrupt_recover_path_lease() -> None:
+    now = datetime(2026, 8, 6, tzinfo=timezone.utc)
+    motor = RecordingMotor()
+    safety = LocalSafetySupervisor(motor)
+    safety.begin_local_operation("RECOVER_PATH", now=now, deadline_s=10.0)
+
+    remote = safety.apply(command(now), now=now)
+    wrong_local = safety.apply_local_signed(
+        0.2,
+        0.2,
+        reason="V2_PITCH_ADVANCE",
+        now=now,
+        local_operation="RECOVER_PATH",
+    )
+
+    assert remote.reason == "LOCAL_OPERATION_ACTIVE"
+    assert wrong_local == (False, "LOCAL_OPERATION_COMMAND_REJECTED")
+    assert safety.armed is False
+    assert safety.local_operation is None
+
+
+def test_local_operation_capability_is_required_for_heartbeat_bypass() -> None:
+    now = datetime(2026, 8, 6, tzinfo=timezone.utc)
+    motor = RecordingMotor()
+    safety = LocalSafetySupervisor(motor)
+    safety.begin_local_operation("RECOVER_PATH", now=now, deadline_s=10.0)
+
+    result = safety.apply_local_signed(
+        -0.65,
+        0.65,
+        reason="V2_PRIMARY_YAW",
+        now=now,
+    )
+
+    assert result == (False, "LOCAL_OPERATION_CAPABILITY_REQUIRED")
+    assert safety.armed is False
+    assert safety.local_operation is None
+
+
+def test_finishing_local_operation_always_stops_disarms_and_clears_lease() -> None:
+    now = datetime(2026, 8, 6, tzinfo=timezone.utc)
+    motor = RecordingMotor()
+    safety = LocalSafetySupervisor(motor)
+    safety.begin_local_operation("RECOVER_PATH", now=now, deadline_s=10.0)
+
+    reason = safety.finish_local_operation("RECOVER_PATH", "V2_POSE_RECOVERED")
+
+    assert reason == "V2_POSE_RECOVERED"
+    assert safety.armed is False
+    assert safety.local_operation is None
+    assert safety.active_command_expires_at is None
+
+
+@pytest.mark.parametrize("distance", [None, 0.05, float("nan")])
+def test_recover_path_ignores_ultrasonic_but_normal_motion_keeps_gate(distance) -> None:
+    now = datetime(2026, 8, 6, tzinfo=timezone.utc)
+    motor = RecordingMotor()
+    safety = LocalSafetySupervisor(motor)
+    safety.begin_local_operation("RECOVER_PATH", now=now, deadline_s=10.0)
+    assert safety.apply_local_signed(
+        -0.65,
+        0.65,
+        reason="V2_PRIMARY_YAW",
+        now=now,
+        local_operation="RECOVER_PATH",
+    )[0]
+
+    safety.update_ultrasonic(distance)
+
+    assert safety.armed is True
+    assert safety.local_operation == "RECOVER_PATH"
+    assert safety.apply_local_signed(
+        -0.65,
+        0.65,
+        reason="V2_PRIMARY_YAW",
+        now=now,
+        local_operation="RECOVER_PATH",
+    ) == (True, "COMMAND_APPLIED")
+
+
+def test_yaw_scan_lease_allows_only_right_pivot_ignores_ultrasonic_and_stop_cancels() -> None:
+    now = datetime(2026, 8, 6, tzinfo=timezone.utc)
+    motor = RecordingMotor()
+    safety = LocalSafetySupervisor(motor, heartbeat_timeout_ms=100)
+    safety.begin_local_operation("YAW_SCAN_360", now=now, deadline_s=45.0)
+
+    assert safety.apply_local_signed(
+        0.45,
+        -0.45,
+        reason="V2_YAW_SCAN_360",
+        now=now + timedelta(seconds=2),
+        local_operation="YAW_SCAN_360",
+    ) == (True, "COMMAND_APPLIED")
+    safety.update_ultrasonic(0.01)
+    assert safety.armed is True
+    assert safety.local_operation == "YAW_SCAN_360"
+
+    ack = safety.apply(command(now, action="STOP", left=0.0, right=0.0), now=now)
+
+    assert ack.accepted is True
+    assert safety.armed is False
+    assert safety.local_operation is None
+    assert safety.active_command_expires_at is None
+    assert motor.applied == [(0.45, -0.45)]

@@ -5,19 +5,23 @@ import logging
 import math
 import os
 from contextlib import asynccontextmanager
-from time import monotonic
+from dataclasses import asdict
+from pathlib import Path
+from time import monotonic, time_ns
 from typing import AsyncIterator, Callable, Literal
 from urllib.request import urlopen
 
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import Field
 
 from pipecheckkk_ai.agent import IntegratedAgent
+from pipecheckkk_ai.cloud_publisher import CloudTelemetryPublisher
 from pipecheckkk_ai.command.bridge import CommandBridge
 from pipecheckkk_ai.command.edge_client import HttpEdgeClient
 from pipecheckkk_ai.control import DriveController
+from pipecheckkk_ai.hermes_relay import HermesInspectionRelay
 from pipecheckkk_ai.decision.qwen2_5_vl_3b_instruct_awq.adapter import (
     Qwen25Vl3BAwqProvider,
 )
@@ -49,6 +53,9 @@ from pipecheckkk_ai.progress_summary import (
     ProgressAnnouncementService,
     ProgressEventDetector,
 )
+from pipecheckkk_ai.vision.yolo_detector import YoloDetector
+from pipecheckkk_ai.vision.yolo_overlay import render_yolo_overlay
+from pipecheckkk_ai.yolo_history import YoloCaptureStore
 
 
 LOGGER = logging.getLogger(__name__)
@@ -68,7 +75,6 @@ def _parse_front_distance(raw_distance: object) -> float | None:
 def _validate_v2_imu_status(imu_status: dict[str, object]) -> None:
     expected = {
         "yawStepDeg": 10.0,
-        "yawLimitDeg": 35.0,
         "pitchStopDeg": 35.0,
         "warningPitchDeg": 34.0,
         "rollStopDeg": 45.0,
@@ -82,10 +88,18 @@ def _validate_v2_imu_status(imu_status: dict[str, object]) -> None:
             or float(value) != required
         ):
             raise RuntimeError("Pi Edge violates the fixed V2 IMU contract")
+    if imu_status.get("yawLimitDeg") is not None:
+        raise RuntimeError("Pi Edge violates the unlimited-yaw V2 IMU contract")
 
 
 class StartMissionRequest(ApiModel):
     area: str
+
+
+class HermesStartRequest(ApiModel):
+    area: str = Field(min_length=1, max_length=200)
+    session_id: int = Field(gt=0)
+    operation_id: str = Field(min_length=1, max_length=200, pattern=r"^[A-Za-z0-9._:-]+$")
 
 
 class BlockedMissionRequest(ApiModel):
@@ -227,6 +241,11 @@ def create_app(
     progress_provider: ProgressAnnouncementProvider | None = None,
     drive_loop_interval_s: float = 0.10,
     drive_snapshot_url: str = "http://192.168.100.246:8081/snapshot.jpg",
+    hermes_relay: HermesInspectionRelay | None = None,
+    vl_snapshot_dir: Path | None = None,
+    yolo_detector: YoloDetector | None = None,
+    yolo_capture_store: YoloCaptureStore | None = None,
+    cloud_publisher: CloudTelemetryPublisher | None = None,
 ) -> FastAPI:
     mission_agent = agent or IntegratedAgent()
     active_perception = perception_provider or create_perception_provider()
@@ -242,6 +261,35 @@ def create_app(
     mission_agent.snapshot.control_mode = drive_status.control_mode
     hub = EventHub()
     active_progress_provider = progress_provider or UnavailableProgressProvider()
+    active_hermes_relay = hermes_relay or HermesInspectionRelay()
+    active_vl_snapshot_dir = vl_snapshot_dir or Path(
+        os.environ.get(
+            "PIPECHECKKK_VL_SNAPSHOT_DIR",
+            str(Path.home() / ".local/share/pipecheckkk/vl-inspections"),
+        )
+    )
+    active_yolo_detector = yolo_detector or YoloDetector(
+        model_path=os.environ.get(
+            "PIPECHECKKK_YOLO_MODEL_PATH",
+            "/home/ssafy/Downloads/yolo26n-seg/best.pt",
+        ),
+        class_names={0: "defect"},
+    )
+    active_yolo_capture_store = yolo_capture_store or YoloCaptureStore(
+        Path(
+            os.environ.get(
+                "PIPECHECKKK_YOLO_CAPTURE_DIR",
+                str(Path.home() / ".local/share/pipecheckkk/yolo-captures"),
+            )
+        )
+    )
+    cloud_api_url = os.environ.get("PIPECHECKKK_CLOUD_API_URL", "").strip()
+    active_cloud_publisher = cloud_publisher or (
+        CloudTelemetryPublisher(
+            base_url=cloud_api_url,
+            publish_key=os.environ.get("PIPECHECKKK_CLOUD_PUBLISH_KEY", ""),
+        ) if cloud_api_url else None
+    )
 
     async def publish_progress(announcement: ProgressAnnouncement) -> None:
         hub.publish({"type": "progress.summary", "summary": _dump(announcement)})
@@ -255,6 +303,7 @@ def create_app(
     app.add_middleware(
         CORSMiddleware,
         allow_origins=[
+            "https://i15c102.p.ssafy.io",
             "http://127.0.0.1:3000",
             "http://localhost:3000",
             "http://127.0.0.1:5173",
@@ -270,6 +319,9 @@ def create_app(
     app.state.navigation_router = active_navigation
     app.state.perception_provider = active_perception
     app.state.command_bridge = command_bridge
+    app.state.hermes_relay = active_hermes_relay
+    app.state.yolo_detector = active_yolo_detector
+    app.state.yolo_capture_store = active_yolo_capture_store
     app.state.autonomy_task = None
     app.state.heartbeat_task = None
     app.state.perception_loaded = False
@@ -278,6 +330,19 @@ def create_app(
     app.state.progress_tasks = {}
     app.state.progress_defect_ids = set()
     app.state.progress_defect_last_accepted = 0.0
+    app.state.cloud_publish_task = None
+    app.state.inspection_context = {
+        "area": None,
+        "session_id": None,
+        "operation_id": None,
+    }
+
+    def clear_inspection_context() -> None:
+        app.state.inspection_context = {
+            "area": None,
+            "session_id": None,
+            "operation_id": None,
+        }
     app.state.progress_trusted_hosts = {
         host.strip()
         for host in os.environ.get(
@@ -286,6 +351,134 @@ def create_app(
         ).split(",")
         if host.strip()
     }
+    yolo_inference_lock = asyncio.Lock()
+
+    async def produce_yolo_frame() -> bytes:
+        async with yolo_inference_lock:
+            status = active_yolo_detector.get_status()
+            if not status.available:
+                raise RuntimeError(status.message)
+            if not status.loaded:
+                await asyncio.to_thread(active_yolo_detector.load)
+            frame_bytes = await asyncio.to_thread(
+                active_snapshot_fetcher,
+                drive_snapshot_url,
+            )
+            detections = await asyncio.to_thread(
+                active_yolo_detector.infer_to_temp,
+                frame_bytes,
+                f"cloud-frame-{time_ns()}",
+            )
+            return await asyncio.to_thread(
+                render_yolo_overlay,
+                frame_bytes,
+                detections,
+            )
+
+    async def run_cloud_publish_loop() -> None:
+        assert active_cloud_publisher is not None
+        interval_s = max(
+            0.25,
+            float(os.environ.get("PIPECHECKKK_CLOUD_PUBLISH_INTERVAL_S", "0.7")),
+        )
+        agent_id = os.environ.get("PIPECHECKKK_AGENT_ID", "laptop-4070")
+        last_hermes_signature: tuple[object, ...] | None = None
+        last_qwen_revision: object = None
+        event_cursor = 0
+        frame_error_active = False
+        telemetry_error_active = False
+        while True:
+            context = dict(app.state.inspection_context)
+            session_id = context.get("session_id")
+            operation_id = context.get("operation_id")
+            if (
+                isinstance(session_id, int)
+                and session_id > 0
+                and isinstance(operation_id, str)
+                and operation_id
+            ):
+                try:
+                    rendered = await produce_yolo_frame()
+                    await active_cloud_publisher.upload_frame(
+                        rendered,
+                        session_id=session_id,
+                        operation_id=operation_id,
+                    )
+                    frame_error_active = False
+                except asyncio.CancelledError:
+                    raise
+                except Exception as error:
+                    if not frame_error_active:
+                        LOGGER.warning(
+                            "EC2 YOLO frame publish unavailable: %s", type(error).__name__
+                        )
+                        frame_error_active = True
+
+            try:
+                hermes_payload = asdict(active_hermes_relay.status())
+                qwen_payload = _dump(progress_service.current)
+                await active_cloud_publisher.upload_telemetry(
+                    {
+                        "agent_id": agent_id,
+                        "session_id": context.get("session_id"),
+                        "operation_id": context.get("operation_id"),
+                        "hermes": hermes_payload,
+                        "mission": _dump(mission_agent.snapshot),
+                        "qwen_summary": qwen_payload,
+                        "drive": _dump(drive_status),
+                    }
+                )
+
+                session_id = context.get("session_id")
+                if isinstance(session_id, int):
+                    hermes_signature = (
+                        hermes_payload.get("state"),
+                        hermes_payload.get("message"),
+                        hermes_payload.get("ended_at"),
+                    )
+                    if hermes_signature != last_hermes_signature:
+                        await active_cloud_publisher.upload_log(
+                            session_id,
+                            {
+                                "command_source": "Hermes VL",
+                                "agent_state": str(hermes_payload.get("state") or "UNKNOWN"),
+                                "note": str(hermes_payload.get("message") or ""),
+                            },
+                        )
+                        last_hermes_signature = hermes_signature
+
+                    qwen_revision = qwen_payload.get("revision")
+                    if qwen_revision != last_qwen_revision:
+                        await active_cloud_publisher.upload_log(
+                            session_id,
+                            {
+                                "command_source": "Qwen progress",
+                                "agent_state": str(qwen_payload.get("status") or "idle"),
+                                "note": str(qwen_payload.get("message") or "진행 요약 대기"),
+                            },
+                        )
+                        last_qwen_revision = qwen_revision
+
+                    events = mission_agent.events
+                    for index, event in enumerate(events[event_cursor:], start=event_cursor):
+                        await active_cloud_publisher.upload_log(
+                            session_id,
+                            {
+                                "command_source": event.category,
+                                "agent_state": event.level,
+                                "note": event.message,
+                                "logged_at": event.timestamp.isoformat(),
+                            },
+                        )
+                        event_cursor = index + 1
+                telemetry_error_active = False
+            except asyncio.CancelledError:
+                raise
+            except Exception as error:
+                if not telemetry_error_active:
+                    LOGGER.warning("EC2 telemetry publish unavailable: %s", type(error).__name__)
+                    telemetry_error_active = True
+            await asyncio.sleep(interval_s)
 
     @app.on_event("startup")
     async def preload_active_models() -> None:
@@ -298,6 +491,8 @@ def create_app(
             load_progress = getattr(active_progress_provider, "load", None)
             if callable(load_progress):
                 await asyncio.to_thread(load_progress)
+        if active_cloud_publisher is not None:
+            app.state.cloud_publish_task = asyncio.create_task(run_cloud_publish_loop())
 
     def publish_new_events(start_index: int, snapshot: MissionSnapshot) -> None:
         added_count = mission_agent.event_cursor - start_index
@@ -462,11 +657,11 @@ def create_app(
                     if obstacle_preempted:
                         await asyncio.to_thread(
                             command_bridge.hold_stop,
-                            "V2_ULTRASONIC_10CM_PREEMPT",
+                            "V2_ULTRASONIC_5CM_PREEMPT",
                         )
                         mission_agent.snapshot.agent_action = "V2_OBSTACLE_PRESTOP"
                         mission_agent.snapshot.agent_reason = (
-                            f"전방 초음파 {distance_m:.3f}m가 0.10m 이하라 "
+                            f"전방 초음파 {distance_m:.3f}m가 0.05m 이하라 "
                             "Depth 분석 전에 먼저 정지합니다."
                         )
                         hub.publish(
@@ -693,6 +888,15 @@ def create_app(
 
     @app.on_event("shutdown")
     async def shutdown_autonomy() -> None:
+        cloud_task = app.state.cloud_publish_task
+        app.state.cloud_publish_task = None
+        if cloud_task is not None:
+            cloud_task.cancel()
+            try:
+                await cloud_task
+            except asyncio.CancelledError:
+                pass
+        await active_hermes_relay.stop()
         await stop_autonomy_loop()
         if command_bridge is not None and command_bridge.status.armed:
             try:
@@ -708,6 +912,173 @@ def create_app(
             "service": "pipecheckkk-ai",
             "controlMode": "real-motor" if command_bridge else "simulation-no-motor",
         }
+
+
+    @app.get("/api/hermes/status")
+    async def hermes_status() -> dict[str, object]:
+        return asdict(active_hermes_relay.status())
+
+    @app.post("/api/hermes/start", status_code=202)
+    async def start_hermes_vl(
+        request: HermesStartRequest,
+    ) -> dict[str, object]:
+        if command_bridge is not None:
+            try:
+                if command_bridge.status.armed:
+                    await asyncio.to_thread(
+                        command_bridge.hold_stop,
+                        "HERMES_VL_AWAITING_APPROVAL",
+                    )
+                await asyncio.to_thread(
+                    command_bridge.stop_and_disarm,
+                    "HERMES_VL_AWAITING_APPROVAL",
+                )
+            except Exception as error:
+                raise HTTPException(
+                    status_code=503,
+                    detail="motor edge could not be made safe before VL analysis",
+                ) from error
+        try:
+            frame = await asyncio.to_thread(active_snapshot_fetcher, drive_snapshot_url)
+            if not frame:
+                raise RuntimeError("camera returned an empty snapshot")
+            await asyncio.to_thread(active_vl_snapshot_dir.mkdir, parents=True, exist_ok=True)
+            image_path = active_vl_snapshot_dir / f"inspection-{time_ns()}.jpg"
+            await asyncio.to_thread(image_path.write_bytes, frame)
+            edge_status = (
+                await asyncio.to_thread(command_bridge.health)
+                if command_bridge is not None
+                else {
+                    "ok": False,
+                    "armed": False,
+                    "controlMode": "simulation-no-motor",
+                    "reason": "EDGE_NOT_CONFIGURED",
+                }
+            )
+        except Exception as error:
+            raise HTTPException(
+                status_code=503,
+                detail="failed to capture VL inspection context",
+            ) from error
+        app.state.inspection_context = request.model_dump()
+        try:
+            status = await active_hermes_relay.start(
+                {
+                    "image_path": str(image_path.resolve()),
+                    "edge_status": edge_status,
+                }
+            )
+        except RuntimeError as error:
+            clear_inspection_context()
+            raise HTTPException(status_code=409, detail=str(error)) from error
+        return asdict(status)
+
+    @app.post("/api/hermes/stop")
+    async def stop_hermes_vl() -> dict[str, object]:
+        relay_status = await active_hermes_relay.stop()
+        await stop_autonomy_loop()
+        if command_bridge is not None:
+            if command_bridge.status.armed:
+                await asyncio.to_thread(
+                    command_bridge.hold_stop,
+                    "HERMES_DASHBOARD_STOP",
+                )
+            await asyncio.to_thread(
+                command_bridge.stop_and_disarm,
+                "HERMES_DASHBOARD_STOP",
+            )
+        clear_inspection_context()
+        return asdict(relay_status)
+
+    @app.get("/api/yolo/status")
+    async def yolo_status() -> dict[str, object]:
+        status = active_yolo_detector.get_status()
+        if not status.available:
+            return {
+                "available": False,
+                "loaded": False,
+                "message": status.message,
+                "detections": [],
+                "latencyMs": None,
+                "frameWidth": None,
+                "frameHeight": None,
+            }
+        started_at = monotonic()
+        try:
+            if not status.loaded:
+                await asyncio.to_thread(active_yolo_detector.load)
+            frame_bytes = await asyncio.to_thread(
+                active_snapshot_fetcher,
+                drive_snapshot_url,
+            )
+            detections = await asyncio.to_thread(
+                active_yolo_detector.infer_to_temp,
+                frame_bytes,
+                f"dashboard-{int(started_at * 1000)}",
+            )
+        except Exception as error:
+            return {
+                "available": True,
+                "loaded": active_yolo_detector.get_status().loaded,
+                "message": f"YOLO error: {type(error).__name__}",
+                "detections": [],
+                "latencyMs": (monotonic() - started_at) * 1000,
+                "frameWidth": None,
+                "frameHeight": None,
+            }
+        detection_payload = [
+            detection.model_dump(mode="json") for detection in detections
+        ]
+        frame_width = getattr(active_yolo_detector, "last_frame_width", None)
+        frame_height = getattr(active_yolo_detector, "last_frame_height", None)
+        if detection_payload:
+            await asyncio.to_thread(
+                active_yolo_capture_store.add,
+                frame_bytes,
+                detection_payload,
+                frame_width=frame_width,
+                frame_height=frame_height,
+            )
+        return {
+            "available": True,
+            "loaded": True,
+            "message": "YOLO segmentation ready",
+            "detections": detection_payload,
+            "latencyMs": (monotonic() - started_at) * 1000,
+            "frameWidth": frame_width,
+            "frameHeight": frame_height,
+        }
+
+    @app.get("/api/vision/yolo-frame.jpg")
+    async def yolo_annotated_frame() -> Response:
+        try:
+            rendered = await produce_yolo_frame()
+        except Exception as error:
+            raise HTTPException(
+                status_code=503,
+                detail=f"YOLO annotated frame unavailable: {type(error).__name__}",
+            ) from error
+        return Response(
+            content=rendered,
+            media_type="image/jpeg",
+            headers={"Cache-Control": "no-store, max-age=0"},
+        )
+
+    @app.get("/api/yolo/history")
+    async def yolo_history(limit: int = 20) -> dict[str, object]:
+        return {
+            "items": await asyncio.to_thread(active_yolo_capture_store.history, limit)
+        }
+
+    @app.get("/api/yolo/captures/{capture_id}.jpg")
+    async def yolo_capture(capture_id: str) -> FileResponse:
+        image_path = await asyncio.to_thread(
+            active_yolo_capture_store.image_path,
+            capture_id,
+        )
+        if image_path is None:
+            raise HTTPException(status_code=404, detail="YOLO capture not found")
+        return FileResponse(image_path, media_type="image/jpeg")
 
     @app.get("/api/mission", response_model=MissionSnapshot)
     async def mission() -> MissionSnapshot:
@@ -908,6 +1279,35 @@ def create_app(
         await stop_autonomy_loop()
         if command_bridge is not None:
             command_bridge.stop_and_disarm("MISSION_COMPLETED")
+        await progress_service.invalidate(
+            mission_id=snapshot.mission_id,
+            mission_state=snapshot.state,
+        )
+        publish_new_events(event_index, snapshot)
+        return snapshot
+
+    @app.post("/api/mission/stop", response_model=MissionSnapshot)
+    async def stop_mission() -> MissionSnapshot:
+        """Stop mission immediately and disarm."""
+        event_index = mission_agent.event_cursor
+
+        # Stop autonomy loop
+        await stop_autonomy_loop()
+
+        # Stop motor and disarm
+        if command_bridge is not None:
+            await asyncio.to_thread(command_bridge.hold_stop, "MISSION_STOP_REQUEST")
+            await asyncio.to_thread(command_bridge.stop_and_disarm, "MISSION_STOP_REQUEST")
+
+        # Update mission state (same as complete but with STOPPING state)
+        try:
+            if mission_agent.snapshot.state.value == "RUNNING":
+                snapshot = mission_agent.fail_system("사용자가 검사를 중지했습니다")
+            else:
+                snapshot = mission_agent.snapshot
+        except ValueError:
+            snapshot = mission_agent.snapshot
+
         await progress_service.invalidate(
             mission_id=snapshot.mission_id,
             mission_state=snapshot.state,

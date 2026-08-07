@@ -4,6 +4,7 @@ from fastapi.staticfiles import StaticFiles
 
 from app.core.config import get_settings
 from app.db.mongodb import mongodb_lifespan
+from app.domain.agent_telemetry.router import router as agent_telemetry_router
 from app.domain.defects.router import router as defects_router
 from app.domain.drive_logs.router import router as drive_logs_router
 from app.domain.media.router import router as media_router
@@ -33,6 +34,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+app.include_router(agent_telemetry_router)
 app.include_router(sessions_router)
 app.include_router(defects_router)
 app.include_router(drive_logs_router)

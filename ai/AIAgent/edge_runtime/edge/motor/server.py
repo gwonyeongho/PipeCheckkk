@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import signal
+from math import isfinite
 from threading import Event, Thread
 
 from edge.motor.command_receiver import create_server
@@ -35,6 +36,13 @@ def motor_network_config() -> tuple[str, tuple[str, ...]]:
         if value.strip()
     )
     return host, allowed_clients
+
+
+def ultrasonic_stop_m_config() -> float:
+    value = float(os.environ.get("PIPECHECKKK_ULTRASONIC_STOP_M", "0.05"))
+    if not isfinite(value) or value <= 0.0:
+        raise SystemExit("PIPECHECKKK_ULTRASONIC_STOP_M must be a positive finite number")
+    return value
 
 
 def main() -> None:
@@ -71,7 +79,7 @@ def main() -> None:
         motor,
         max_speed=float(os.environ.get("PIPECHECKKK_MAX_SPEED", "0.90")),
         heartbeat_timeout_ms=int(os.environ.get("PIPECHECKKK_HEARTBEAT_TIMEOUT_MS", "1000")),
-        ultrasonic_stop_m=0.10,
+        ultrasonic_stop_m=ultrasonic_stop_m_config(),
     )
     imu = None
     if env_bool("PIPECHECKKK_IMU_ENABLED"):
@@ -83,7 +91,15 @@ def main() -> None:
             sensor=imu_sensor,
             safety=safety,
         )
-    service = EdgeCommandService(safety, token=token, imu=imu)
+    service = EdgeCommandService(
+        safety,
+        token=token,
+        imu=imu,
+        reference_nonce_store=os.environ.get(
+            "PIPECHECKKK_REFERENCE_NONCE_STORE",
+            "/run/pipecheckkk-reference-nonces.json",
+        ),
+    )
     runtime = EdgeRuntime(safety, sensor)
     server = create_server(
         service,
