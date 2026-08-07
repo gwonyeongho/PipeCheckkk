@@ -194,6 +194,21 @@ test('dashboard exposes a Qwen-only progress announcement channel separate from 
   assert.match(monitor, /AI 판단 로그/)
 })
 
+test('dashboard shows cloud Qwen answers in the progress summary card for every active inspection state', async () => {
+  const app = await source('src/App.tsx')
+  const topCards = app.slice(app.indexOf('function TopCards'), app.indexOf('function CameraFeed'))
+  const telemetryReader = app.slice(app.indexOf('const loadAgentData'), app.indexOf('// 클라우드 데이터를 주기적으로'))
+
+  assert.match(telemetryReader, /telemetry\.qwenSummary \?\? telemetry\.qwen_summary/)
+  assert.match(telemetryReader, /setAiSummary\(\{/)
+  assert.match(topCards, /<DetectionSummary summary=\{summary\} inspectionActive=\{inspectionActive\}/)
+  assert.match(
+    topCards,
+    /\['PREPARING', 'RUNNING', 'PAUSED', 'BLOCKED', 'STOPPING', 'RETURNING', 'DRIVING'\]\.includes\(missionState\)/,
+  )
+})
+
+
 
 test('dashboard exposes a server-backed V1/V2 navigation selector', async () => {
   const monitor = await source('src/components/RealTimeMonitor.tsx')
