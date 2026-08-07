@@ -127,6 +127,39 @@ check(
   '강수 모드: 목록이 강수 반영 순위로 전환',
   (await page.textContent('body')).includes('강수 반영 순위'),
 );
+// 불변식: 강수 모드의 등급 배지 = 표시된 전국(triggered) 순위를 공식 등급과
+// 같은 상대배분(10/20/40/20/10)으로 접은 값. 지도 색과 글자가 같이 움직여야
+// 하고, 특정 구가 몇 등급인지(개수 기대값)는 검사하지 않습니다.
+const rainBadgeCheck = await page.evaluate(async () => {
+  const res = await fetch('/backend-api/priority/districts?limit=300');
+  const data = await res.json();
+  const total = data.districts.filter((d) => d.triggered_score != null).length;
+  const labelOf = { 1: '양호', 2: '관찰', 3: '보통', 4: '우선', 5: '최우선' };
+  const fold = (rank) => {
+    const pct = rank / total;
+    return pct <= 0.1 ? 5 : pct <= 0.3 ? 4 : pct <= 0.7 ? 3 : pct <= 0.9 ? 2 : 1;
+  };
+  const rows = [...document.querySelectorAll('li button')]
+    .map((btn) => {
+      const nat = [...btn.querySelectorAll('span')]
+        .map((s) => s.textContent ?? '')
+        .find((t) => t.trim().startsWith('전국 '));
+      const badge = btn.querySelector('span.rounded-full');
+      if (!nat || !badge) return null;
+      return {
+        rank: parseInt(nat.replace('전국', '').trim(), 10),
+        label: (badge.textContent ?? '').trim(),
+      };
+    })
+    .filter(Boolean);
+  const bad = rows.filter((r) => labelOf[fold(r.rank)] !== r.label);
+  return { total, rows: rows.length, bad: bad.length, sample: bad[0] ?? null };
+});
+check(
+  '강수 모드: 등급 배지가 triggered 순위의 접힌 등급과 일치',
+  rainBadgeCheck.rows > 0 && rainBadgeCheck.bad === 0,
+  JSON.stringify(rainBadgeCheck),
+);
 await page.getByRole('button', { name: '강수 반영', exact: true }).click();
 await page.waitForTimeout(700);
 check(
@@ -340,9 +373,9 @@ check(
   (await page.textContent('body')).includes('이 구역이 위험한 이유'),
 );
 
-// ── 지도 → 점검 설정 연계: "검사 시작" ──
+// ── 지도 → 점검 설정 연계: "점검 시작" (버튼 문구는 8/5 UI 개편으로 개명) ──
 // 동을 고르지 않으면 안내, 고르면 그 동이 점검 위치에 채워진 채 모달이 열립니다.
-await page.getByRole('button', { name: '검사 시작' }).click();
+await page.getByRole('button', { name: '점검 시작' }).click();
 await page.waitForTimeout(700);
 check(
   '동 미선택 시 검사 시작 안내',
@@ -361,7 +394,7 @@ const pickedDong = ((await dongRow.textContent()) ?? '')
   .trim();
 await dongRow.click();
 await page.waitForTimeout(800);
-await page.getByRole('button', { name: '검사 시작' }).click();
+await page.getByRole('button', { name: '점검 시작' }).click();
 await page.waitForSelector('[role="dialog"]', { timeout: 8000 });
 // 점검 위치는 시도까지 붙은 전체 이름으로 넘어갑니다.
 const sectionName = await page.inputValue('.inspection-setup-form input');

@@ -45,7 +45,9 @@ import {
   DONG_LABEL_SIZE,
   EMPTY_FC,
   GRADE_COLORS,
+  GRADE_LABELS,
   INACTIVE_FILL,
+  foldRankToGrade,
   MAX_BOUNDS_MARGIN_LAT,
   MAX_BOUNDS_MARGIN_LON,
   MIN_ZOOM,
@@ -254,8 +256,8 @@ export default function PriorityMap({
     return map;
   }, [list]);
 
-  // 강수까지 반영했을 때의 전국 순위. 상세 패널이 "이번 달만 보면 몇 위"를
-  // 참고로 보여주는 데만 씁니다 — 지도 색·목록 순서는 건드리지 않습니다.
+  // 강수까지 반영했을 때의 전국 순위 — 강수 반영 보기의 목록 정렬·요약 카드·
+  // 등급 접기(foldRankToGrade)가 전부 이 순위를 씁니다. 평시 화면은 안 봅니다.
   const triggeredRankByCode = useMemo(() => {
     const rows = (list?.districts ?? []).filter(
       (row) => row.triggered_score != null,
@@ -1244,21 +1246,45 @@ export default function PriorityMap({
                 <>
                   <p className="font-bold text-[#1a1b20]">{hoveredName}</p>
                   {hoveredScore ? (
-                    <div className="mt-1 space-y-0.5 text-[#52514e]">
-                      <p>
-                        전국 <span className="font-semibold">{hoveredScore.rank}위</span>
-                        {hoveredScore.sido_rank != null && (
-                          <>
-                            {' '}
-                            · 시도 내 {hoveredScore.sido_rank}/{hoveredScore.sido_count}위
-                          </>
-                        )}
-                      </p>
-                      <p>
-                        위험도 {hoveredScore.score.toFixed(3)} ·{' '}
-                        <span className="font-semibold">{hoveredScore.grade_label}</span>
-                      </p>
-                    </div>
+                    // 강수 모드에서는 지도 색과 같은 값(triggered 순위·접힌 등급)을
+                    // 보여줍니다 — 색은 강수 반영인데 글자만 평시면 모순입니다.
+                    rainMode && triggeredRankByCode.has(hoveredScore.sgg_code) ? (
+                      <div className="mt-1 space-y-0.5 text-[#52514e]">
+                        <p>
+                          전국{' '}
+                          <span className="font-semibold">
+                            {triggeredRankByCode.get(hoveredScore.sgg_code)}위
+                          </span>
+                        </p>
+                        <p>
+                          강수 반영 {(hoveredScore.triggered_score ?? hoveredScore.score).toFixed(3)} ·{' '}
+                          <span className="font-semibold">
+                            {GRADE_LABELS[
+                              foldRankToGrade(
+                                triggeredRankByCode.get(hoveredScore.sgg_code)!,
+                                triggeredRankByCode.size,
+                              )
+                            ]}
+                          </span>
+                        </p>
+                      </div>
+                    ) : (
+                      <div className="mt-1 space-y-0.5 text-[#52514e]">
+                        <p>
+                          전국 <span className="font-semibold">{hoveredScore.rank}위</span>
+                          {hoveredScore.sido_rank != null && (
+                            <>
+                              {' '}
+                              · 시도 내 {hoveredScore.sido_rank}/{hoveredScore.sido_count}위
+                            </>
+                          )}
+                        </p>
+                        <p>
+                          위험도 {hoveredScore.score.toFixed(3)} ·{' '}
+                          <span className="font-semibold">{hoveredScore.grade_label}</span>
+                        </p>
+                      </div>
+                    )
                   ) : (
                     <p className="mt-1 text-[#898781]">산정 결과 없음</p>
                   )}

@@ -8,7 +8,13 @@ import type {
   PriorityScoreSummary,
   PrioritySidoSummary,
 } from '../../api/priority';
-import { GRADE_COLORS, MISSING_BAR, sidoColor } from './geo';
+import {
+  foldRankToGrade,
+  GRADE_COLORS,
+  GRADE_LABELS,
+  MISSING_BAR,
+  sidoColor,
+} from './geo';
 
 // 지표 이름은 API(`display_names`)가 주지만, "그게 무슨 뜻인가"는 화면에서 읽는
 // 사람을 위한 문구라 여기 둡니다. 용어를 그대로 쓰지 말고 뜻을 풀어 씁니다 —
@@ -119,6 +125,11 @@ export function DistrictListPanel({
         {rows.map((row, index) => {
           const triggered = triggeredRanks?.get(row.sgg_code);
           const shift = rainMode && triggered != null ? row.rank - triggered : 0;
+          // 강수 모드의 지도 색과 같은 접기 — 배지만 평시 등급이면 화면이 모순됩니다.
+          const rainGrade =
+            rainMode && triggered != null && triggeredRanks && triggeredRanks.size > 0
+              ? foldRankToGrade(triggered, triggeredRanks.size)
+              : null;
           return (
           <li key={row.sgg_code}>
             <button
@@ -162,9 +173,9 @@ export function DistrictListPanel({
               </span>
               <span
                 className="shrink-0 text-[11px] font-semibold px-2 py-0.5 rounded-full text-white"
-                style={{ backgroundColor: GRADE_COLORS[row.grade] }}
+                style={{ backgroundColor: GRADE_COLORS[rainGrade ?? row.grade] }}
               >
-                {row.grade_label}
+                {rainGrade != null ? GRADE_LABELS[rainGrade] : row.grade_label}
               </span>
             </button>
           </li>
@@ -305,6 +316,11 @@ export function DetailPanel({
   );
   const missing = new Set(detail.missing_features);
   const label = (key: string) => detail.display_names[key] ?? key;
+  // 강수 모드의 지도 색과 같은 접기 — 배지만 평시 등급이면 화면이 모순됩니다.
+  const detailRainGrade =
+    rainMode && triggeredStats && triggeredStats.total > 0
+      ? foldRankToGrade(triggeredStats.rank, triggeredStats.total)
+      : null;
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -387,9 +403,13 @@ export function DetailPanel({
           </h4>
           <span
             className="text-[11px] font-semibold px-2 py-0.5 rounded-full text-white"
-            style={{ backgroundColor: GRADE_COLORS[detail.grade] }}
+            style={{
+              backgroundColor: GRADE_COLORS[detailRainGrade ?? detail.grade],
+            }}
           >
-            {detail.grade}등급 {detail.grade_label}
+            {detailRainGrade != null
+              ? `${detailRainGrade}등급 ${GRADE_LABELS[detailRainGrade]}`
+              : `${detail.grade}등급 ${detail.grade_label}`}
           </span>
         </div>
         <p className="text-[11px] text-[#898781] mb-2.5">

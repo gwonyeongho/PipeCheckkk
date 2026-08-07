@@ -17,6 +17,22 @@ export const GRADE_COLORS: Record<number, string> = {
 export const MISSING_BAR = '#898781';
 export const INACTIVE_FILL = '#d8d8d4';
 
+// 엔진 GRADE_LABELS(scoring/grading.py)와 동일해야 합니다.
+export const GRADE_LABELS: Record<number, string> = {
+  1: '양호',
+  2: '관찰',
+  3: '보통',
+  4: '우선',
+  5: '최우선',
+};
+
+// 전국 순위를 공식 등급과 같은 상대배분(10/20/40/20/10)으로 접습니다.
+// 강수 반영 보기에서 지도 색·등급 배지가 같은 값을 쓰도록 한 곳에 둡니다.
+export function foldRankToGrade(rank: number, total: number): number {
+  const pct = rank / total;
+  return pct <= 0.1 ? 5 : pct <= 0.3 ? 4 : pct <= 0.7 ? 3 : pct <= 0.9 ? 2 : 1;
+}
+
 // 배경지도는 두 겹입니다.
 //
 // ① 전 줌: CARTO light_nolabels — 지명이 **없는** 무채색 타일. 시도·시군구
@@ -169,9 +185,7 @@ export function enrich(
   const triggeredColorOf = (code: string): string | null => {
     const rank = triggeredRankByCode.get(code);
     if (rank == null || triggeredTotal === 0) return null;
-    const pct = rank / triggeredTotal;
-    const grade = pct <= 0.1 ? 5 : pct <= 0.3 ? 4 : pct <= 0.7 ? 3 : pct <= 0.9 ? 2 : 1;
-    return GRADE_COLORS[grade];
+    return GRADE_COLORS[foldRankToGrade(rank, triggeredTotal)];
   };
 
   const features: Feature[] = geo.features.map((feature, index) => {
