@@ -57,6 +57,16 @@ class CloudTelemetryPublisher:
     async def upload_telemetry(self, payload: dict[str, object]) -> None:
         await self._send_json("PUT", "/api/agent/telemetry", payload)
 
+    async def upload_live_frame(self, frame: bytes) -> None:
+        await asyncio.to_thread(
+            self._transport,
+            "PUT",
+            f"{self.base_url}/api/agent/live-frame",
+            frame,
+            "image/jpeg",
+            dict(self._headers),
+        )
+
     async def upload_frame(
         self,
         frame: bytes,

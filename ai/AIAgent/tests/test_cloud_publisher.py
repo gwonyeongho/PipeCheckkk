@@ -25,6 +25,7 @@ def test_cloud_publisher_sends_state_frame_and_session_log_without_control_comma
     )
 
     asyncio.run(publisher.upload_telemetry({"agent_id": "laptop-4070", "hermes": {"state": "RUNNING"}}))
+    asyncio.run(publisher.upload_live_frame(b"\xff\xd8live-frame\xff\xd9"))
     asyncio.run(
         publisher.upload_frame(
             b"\xff\xd8frame\xff\xd9",
@@ -45,12 +46,13 @@ def test_cloud_publisher_sends_state_frame_and_session_log_without_control_comma
 
     assert [call[1] for call in calls] == [
         "https://i15c102.p.ssafy.io/api/agent/telemetry",
+        "https://i15c102.p.ssafy.io/api/agent/live-frame",
         "https://i15c102.p.ssafy.io/api/agent/yolo-frame",
         "https://i15c102.p.ssafy.io/api/sessions/17/drive-logs",
     ]
     assert all("command" not in call[1] for call in calls)
     assert json.loads(calls[0][2])["hermes"]["state"] == "RUNNING"
-    assert calls[1][3] == "image/jpeg"
-    assert calls[1][4]["X-Inspection-Session-ID"] == "17"
-    assert calls[1][4]["X-Inspection-Operation-ID"] == "operation-17"
+    assert calls[2][3] == "image/jpeg"
+    assert calls[2][4]["X-Inspection-Session-ID"] == "17"
+    assert calls[2][4]["X-Inspection-Operation-ID"] == "operation-17"
     assert all(call[4]["X-Agent-Publish-Key"] == "test-publish-key" for call in calls)

@@ -76,6 +76,7 @@ test('dashboard camera and status continuously read the deployed EC2 Agent telem
   const cameraFeed = app.slice(app.indexOf('function CameraFeed'), app.indexOf('function DetectionSummary'))
   assert.doesNotMatch(cameraFeed, /inspectionActive/)
   assert.match(cameraFeed, /frameReady && sessionId !== undefined && operationId/)
+  assert.match(cameraFeed, /API_BASE_URL.*agent\/live-frame\.jpg/)
   assert.match(cameraFeed, /session_id=\$\{encodeURIComponent\(String\(sessionId\)\)\}/)
   assert.match(cameraFeed, /operation_id=\$\{encodeURIComponent\(operationId\)\}/)
   assert.match(cameraFeed, /refreshedFrameUrl && <img/)
