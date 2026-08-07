@@ -184,6 +184,12 @@ const textValue = (...values: unknown[]) => {
   return typeof value === 'string' ? value : undefined;
 };
 
+const parseUtcTimestamp = (value?: string) => {
+  if (!value) return Number.NaN;
+  const hasTimezone = /[zZ]$|[+-]\d{2}:\d{2}$/.test(value);
+  return Date.parse(hasTimezone ? value : `${value}Z`);
+};
+
 const asRecord = (value: unknown): Record<string, any> =>
   value && typeof value === 'object' ? value as Record<string, any> : {};
 
@@ -1370,7 +1376,7 @@ export default function App() {
       if (!response.ok) throw new Error(`Cloud Agent telemetry ${response.status}`);
       const telemetry = asRecord(await response.json());
       if (!requestIsCurrent()) return;
-      const telemetryUpdatedAt = Date.parse(textValue(telemetry.updatedAt, telemetry.updated_at) ?? '');
+      const telemetryUpdatedAt = parseUtcTimestamp(textValue(telemetry.updatedAt, telemetry.updated_at));
       if (!Number.isFinite(telemetryUpdatedAt) || Date.now() - telemetryUpdatedAt > 15_000) {
         setAgentConnected(false);
         setAgentLive({});
