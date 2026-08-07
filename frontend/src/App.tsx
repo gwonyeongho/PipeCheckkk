@@ -322,7 +322,11 @@ const resolveServerMediaUrl = (path?: string) => {
 const mapDefectRows = (payload: unknown): Defect[] => {
   const seenDefectKeys = new Set<string>();
   const uniqueRows = asArray(payload).filter((row, index) => {
-    const eventKey = row.operation_id !== undefined && row.event_id !== undefined && row.detection_index !== undefined
+    // `!== undefined` 로만 보면 안 된다. API 는 값이 없는 필드를 **null 로** 내려보내고
+    // `null !== undefined` 는 참이라, 세 필드가 전부 null 인 결함들이 모두 같은 키
+    // ["null","null",0] 을 받아 한 건으로 합쳐진다. 실제로 결함 5건이 1건으로 보였다.
+    // `!= null` 은 null 과 undefined 를 함께 걸러 낸다.
+    const eventKey = row.operation_id != null && row.event_id != null && row.detection_index != null
       ? JSON.stringify([String(row.operation_id), String(row.event_id), Number(row.detection_index)])
       : String(row.id ?? `defect-${index + 1}`);
     if (seenDefectKeys.has(eventKey)) return false;
