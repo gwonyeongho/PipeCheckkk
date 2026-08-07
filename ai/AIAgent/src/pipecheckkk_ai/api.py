@@ -434,11 +434,59 @@ def create_app(
 
     async def run_cloud_publish_loop() -> None:
         assert active_cloud_publisher is not None
+        # 기본 0.1초(10fps). 예전 기본값 0.2초는 「작업 + 0.2초」로 돌던 시절의
+        # 값이라 어차피 지켜지지 않았다(실측 주기 345ms). 이제 아래 마감시각 방식이라
+        # 작업이 오래 걸리면 그만큼만 느려지고, 빠르면 이 값까지 올라간다 — 즉 줄여도
+        # 손해가 없다. 하한 0.05 는 0 을 막는 안전장치다(0 이면 루프가 CPU 를 태운다).
         interval_s = max(
-            0.2,
-            float(os.environ.get("PIPECHECKKK_CLOUD_PUBLISH_INTERVAL_S", "0.2")),
+            0.05,
+            float(os.environ.get("PIPECHECKKK_CLOUD_PUBLISH_INTERVAL_S", "0.1")),
         )
         agent_id = os.environ.get("PIPECHECKKK_AGENT_ID", "laptop-4070")
+
+        # 프레임 루프가 실제로 도는 주기를 정하는 세 가지.
+        #
+        # 화면은 WebSocket(`active_frame_stream_publisher.submit`)이 담당한다. 그런데
+        # 그 아래 HTTP 업로드 두 개가 `await` 로 남아 있어, 프레임마다 TCP+TLS 를 새로
+        # 맺고 그것이 끝날 때까지 다음 프레임 캡처가 멈춰 있었다. `urlopen` 은 연결을
+        # 재사용하지 않는다. 실측 주기 345ms(2.9fps) 의 대부분이 여기였다.
+        #
+        # 두 업로드를 없애지는 않는다. `live-frame` 은 WebSocket 이 끊겼을 때 프론트가
+        # 되돌아가는 폴백이고, `yolo-frame` 은 검사별 근거 보관이다. 다만 매 프레임
+        # 올릴 이유가 없어 주기를 낮추고, 루프를 붙잡지 않도록 뒤로 뺀다.
+        FALLBACK_UPLOAD_PERIOD_S = 1.0     # 폴백 <img> 는 이 정도면 충분히 최신이다
+        SCOPED_UPLOAD_PERIOD_S = 2.0       # 근거 보관은 더 드물어도 된다
+        TELEMETRY_PERIOD_S = 1.0           # 프론트가 2초마다 읽는다
+        last_fallback_upload = 0.0
+        last_scoped_upload = 0.0
+        last_telemetry_publish = 0.0
+        side_upload: asyncio.Task | None = None
+
+        def spawn_side_upload(coroutine) -> None:
+            """업로드를 뒤에서 돌린다. 앞의 것이 안 끝났으면 이번 것은 버린다.
+
+            기다리지 않는 것이 요점이다. 버려도 되는 이유는 둘 다 "최신 한 장"만
+            의미가 있어서다 — 밀린 프레임을 굳이 따라잡을 필요가 없다.
+            """
+            nonlocal side_upload
+            if side_upload is not None and not side_upload.done():
+                coroutine.close()      # 안 기다린 코루틴 경고를 막는다
+                return
+            task = asyncio.create_task(coroutine)
+            # 예외를 아무도 안 읽으면 "task exception was never retrieved" 가 뜬다.
+            task.add_done_callback(
+                lambda done: done.exception() is not None
+                and LOGGER.warning(
+                    "EC2 보조 업로드 실패: %s", type(done.exception()).__name__
+                )
+            )
+            side_upload = task
+
+        # 다음 주기의 마감시각. `sleep(interval)` 을 작업 **뒤에** 두면 실제 주기가
+        # 「작업시간 + interval」이 된다. 마감시각 기준으로 재우면 작업이 빨라진 만큼
+        # 주기가 줄어 설정값(기본 0.2초 = 5fps)에 실제로 가까워진다.
+        next_deadline = monotonic()
+
         last_hermes_signature: tuple[object, ...] | None = None
         last_qwen_revision: object = None
         event_cursor = 0
@@ -468,18 +516,31 @@ def create_app(
                 source_frame, rendered, detections = await produce_yolo_frame()
                 if active_frame_stream_publisher is not None:
                     active_frame_stream_publisher.submit(rendered)
-                await active_cloud_publisher.upload_live_frame(rendered)
+
+                # WebSocket 이 없는 구성에서는 폴백 업로드가 유일한 화면 경로이므로
+                # 그때만 매 프레임 올린다. 있으면 폴백은 낮은 주기로 충분하다.
+                captured_at = monotonic()
+                if active_frame_stream_publisher is None:
+                    await active_cloud_publisher.upload_live_frame(rendered)
+                elif captured_at - last_fallback_upload >= FALLBACK_UPLOAD_PERIOD_S:
+                    last_fallback_upload = captured_at
+                    spawn_side_upload(active_cloud_publisher.upload_live_frame(rendered))
+
                 if (
                     isinstance(session_id, int)
                     and session_id > 0
                     and isinstance(operation_id, str)
                     and operation_id
                 ):
-                    await active_cloud_publisher.upload_frame(
-                        rendered,
-                        session_id=session_id,
-                        operation_id=operation_id,
-                    )
+                    if captured_at - last_scoped_upload >= SCOPED_UPLOAD_PERIOD_S:
+                        last_scoped_upload = captured_at
+                        spawn_side_upload(
+                            active_cloud_publisher.upload_frame(
+                                rendered,
+                                session_id=session_id,
+                                operation_id=operation_id,
+                            )
+                        )
                     if operation_id != active_detection_operation:
                         published_detection_events.clear()
                         active_detection_operation = operation_id
@@ -517,6 +578,18 @@ def create_app(
                         "EC2 YOLO frame publish unavailable: %s", type(error).__name__
                     )
                     frame_error_active = True
+
+            # 텔레메트리·주행로그는 대시보드 상태이지 영상이 아니다. 프레임마다 보내면
+            # 그 HTTP PUT(연결 재사용 없음) 이 루프를 붙잡아 프레임 주기를 정해 버린다.
+            # 프론트는 이 값을 2초마다 읽으므로 1초에 한 번이면 넉넉하다.
+            if monotonic() - last_telemetry_publish < TELEMETRY_PERIOD_S:
+                next_deadline += interval_s
+                now = monotonic()
+                if next_deadline < now:
+                    next_deadline = now
+                await asyncio.sleep(next_deadline - now)
+                continue
+            last_telemetry_publish = monotonic()
 
             try:
                 hermes_payload = asdict(active_hermes_relay.status())
@@ -582,7 +655,12 @@ def create_app(
                 if not telemetry_error_active:
                     LOGGER.warning("EC2 telemetry publish unavailable: %s", type(error).__name__)
                     telemetry_error_active = True
-            await asyncio.sleep(interval_s)
+            # 작업이 마감시각을 이미 넘겼으면 쉬지 않고 바로 다음 프레임으로 간다.
+            next_deadline += interval_s
+            now = monotonic()
+            if next_deadline < now:
+                next_deadline = now      # 크게 밀렸으면 따라잡기를 포기하고 현재로 맞춘다
+            await asyncio.sleep(next_deadline - now)
 
     @app.on_event("startup")
     async def preload_active_models() -> None:
