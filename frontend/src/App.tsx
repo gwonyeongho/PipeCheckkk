@@ -331,6 +331,7 @@ const mapDefectRows = (payload: unknown): Defect[] => {
   });
   return uniqueRows.map((row, index) => {
     const detectedAt = textValue(row.detected_at, row.detection_time, row.created_at);
+    const detectedTimestamp = parseUtcTimestamp(detectedAt);
     const rawConfidence = numericValue(row.confidence, row.detection_confidence, row.score);
     const rawDistance = numericValue(row.approx_position_m, row.distance_m, row.location_m, row.distance);
     const image = textValue(row.snapshot_url, row.image_url, row.media_url, row.snapshot_path) ?? '';
@@ -339,7 +340,7 @@ const mapDefectRows = (payload: unknown): Defect[] => {
       type: textValue(row.defect_type, row.type, row.category) ?? '미분류',
       severity: normalizeSeverity(row.severity ?? row.grade),
       distance: rawDistance === undefined ? '--' : `${rawDistance.toFixed(1)} m`,
-      time: detectedAt ? new Date(detectedAt).toLocaleTimeString('en-GB', { hour12: false }) : '--',
+      time: Number.isFinite(detectedTimestamp) ? new Date(detectedTimestamp).toLocaleTimeString('en-GB', { hour12: false }) : '--',
       confidence: toPercent(rawConfidence),
       status: textValue(row.repair_status, row.status, row.review_status) ?? '--',
       image: resolveServerMediaUrl(image),
@@ -347,13 +348,25 @@ const mapDefectRows = (payload: unknown): Defect[] => {
   });
 };
 
+const sanitizeRobotLogText = (value?: string) => (value ?? '--')
+  .replaceAll('Discord Hermes VL', 'AIagent')
+  .replaceAll('Hermes VL', 'AIagent')
+  .replaceAll('헤르메스VL', 'AIagent')
+  .replaceAll('Discord VL', 'AIagent')
+  .replaceAll('기록1', '')
+  .replaceAll('inspection-record-001.json', '')
+  .replace(/\s+/g, ' ')
+  .trim();
+
+const sanitizeRobotLogSource = (value?: string) => sanitizeRobotLogText(value ?? '주행 제어');
+
 const mapDriveLogRows = (payload: unknown): RobotEvent[] => asArray(payload).map((log, index) => {
   const timestamp = textValue(log.logged_at, log.timestamp);
   return {
     id: String(log.id ?? `drive-log-${index}`),
     time: timestamp ? new Date(timestamp).toLocaleTimeString('en-GB', { hour12: false }) : '--',
-    category: textValue(log.command_source) ?? '주행 제어',
-    message: textValue(log.note, log.command, log.agent_state) ?? '--',
+    category: sanitizeRobotLogSource(textValue(log.command_source)),
+    message: sanitizeRobotLogText(textValue(log.note, log.command, log.agent_state)),
     level: textValue(log.level, log.severity) ?? 'info',
   };
 });
@@ -374,6 +387,8 @@ const defectTypeLabel = (type: string) => {
     corrosion: '부식',
     blockage: '막힘',
     'surface damage': '표면 손상',
+    defect: '결함',
+    other: '기타 결함',
     unknown: '미분류',
   };
   return labels[type.toLowerCase().replaceAll('_', ' ')] ?? type;
@@ -530,18 +545,43 @@ function TopCards({ live, session, inspection, agentConnected, summary, onOpenDa
 function CameraFeed({ sessionId, operationId, frameReady, onOpenMonitoring, onEmergency }: { selectedDefect?: Defect | null; monitoring?: boolean; live: LiveData; sessionId?: string | number; operationId?: string; frameReady: boolean; onOpenMonitoring?: () => void; onEmergency?: () => void }) {
   const [streamFailed, setStreamFailed] = useState(false);
   const [frameRevision, setFrameRevision] = useState(0);
+  const frameTimerRef = useRef<number | null>(null);
+  const frameActiveRef = useRef(false);
   const scopedFrameReady = frameReady && sessionId !== undefined && operationId;
   const frameUrl = scopedFrameReady
     ? `${API_BASE_URL}/agent/yolo-frame.jpg?session_id=${encodeURIComponent(String(sessionId))}&operation_id=${encodeURIComponent(operationId)}`
     : frameReady
       ? `${API_BASE_URL}/agent/live-frame.jpg`
       : '';
-  useEffect(() => {
-    setStreamFailed(!frameUrl);
-    if (!frameUrl) return;
+  const clearFrameTimer = () => {
+    if (frameTimerRef.current !== null) window.clearTimeout(frameTimerRef.current);
+    frameTimerRef.current = null;
+  };
+  const requestNextFrame = () => {
+    frameTimerRef.current = null;
+    if (!frameActiveRef.current || document.visibilityState === 'hidden') return;
     setFrameRevision((current) => current + 1);
-    const interval = window.setInterval(() => setFrameRevision((current) => current + 1), 200);
-    return () => window.clearInterval(interval);
+  };
+  const scheduleNextFrame = (delayMs?: number) => {
+    clearFrameTimer();
+    frameTimerRef.current = delayMs === undefined
+      ? window.setTimeout(requestNextFrame, 120)
+      : window.setTimeout(requestNextFrame, delayMs);
+  };
+  useEffect(() => {
+    frameActiveRef.current = Boolean(frameUrl);
+    setStreamFailed(!frameUrl);
+    clearFrameTimer();
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') clearFrameTimer();
+      else if (frameActiveRef.current) scheduleNextFrame(0);
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      frameActiveRef.current = false;
+      clearFrameTimer();
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
   }, [frameUrl]);
   const separator = frameUrl.includes('?') ? '&' : '?';
   const refreshedFrameUrl = frameUrl ? `${frameUrl}${separator}frame=${frameRevision}` : '';
@@ -557,7 +597,7 @@ function CameraFeed({ sessionId, operationId, frameReady, onOpenMonitoring, onEm
         )}
       </div>
       <div className="camera-viewport">
-        {refreshedFrameUrl && <img src={refreshedFrameUrl} alt="AI 관로 검사 카메라 영상" style={{ opacity: streamFailed ? 0 : 1 }} onLoad={() => setStreamFailed(false)} onError={() => setStreamFailed(true)} />}
+        {refreshedFrameUrl && <img src={refreshedFrameUrl} alt="AI 관로 검사 카메라 영상" style={{ opacity: streamFailed ? 0 : 1 }} onLoad={() => { setStreamFailed(false); scheduleNextFrame(); }} onError={() => { setStreamFailed(true); scheduleNextFrame(800); }} />}
       </div>
     </article>
   );
@@ -1344,16 +1384,7 @@ export default function App() {
         section: current.district_id === undefined ? `세션 ${current.id}` : `검사 구역 ${current.district_id}`,
         detectionConfidence: confidenceValues.length ? confidenceValues.reduce((sum, value) => sum + value, 0) / confidenceValues.length : undefined,
       });
-      setServerEvents(driveLogs.map((log, index) => {
-        const timestamp = textValue(log.logged_at, log.timestamp);
-        return {
-          id: String(log.id ?? `drive-log-${index}`),
-          time: timestamp ? new Date(timestamp).toLocaleTimeString('en-GB', { hour12: false }) : '--',
-          category: textValue(log.command_source) ?? '주행 제어',
-          message: textValue(log.note, log.command, log.agent_state) ?? '--',
-          level: 'info',
-        };
-      }));
+      setServerEvents(mapDriveLogRows(driveLogs));
     } catch (error) {
       if (!requestIsCurrent()) return;
       // 예전에는 조용히 삼켰습니다. 그러면 "데이터가 없는 것"과 "서버가 죽은 것"을
