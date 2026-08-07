@@ -524,9 +524,12 @@ function TopCards({ live, session, inspection, agentConnected, summary, onOpenDa
 function CameraFeed({ sessionId, operationId, frameReady, onOpenMonitoring, onEmergency }: { selectedDefect?: Defect | null; monitoring?: boolean; live: LiveData; sessionId?: string | number; operationId?: string; frameReady: boolean; onOpenMonitoring?: () => void; onEmergency?: () => void }) {
   const [streamFailed, setStreamFailed] = useState(false);
   const [frameRevision, setFrameRevision] = useState(0);
-  const frameUrl = frameReady && sessionId !== undefined && operationId
+  const scopedFrameReady = frameReady && sessionId !== undefined && operationId;
+  const frameUrl = scopedFrameReady
     ? `${API_BASE_URL}/agent/yolo-frame.jpg?session_id=${encodeURIComponent(String(sessionId))}&operation_id=${encodeURIComponent(operationId)}`
-    : '';
+    : frameReady
+      ? `${API_BASE_URL}/agent/live-frame.jpg`
+      : '';
   useEffect(() => {
     setStreamFailed(!frameUrl);
     if (!frameUrl) return;
