@@ -333,13 +333,12 @@ def create_app(
         CloudTelemetryPublisher(
             base_url=cloud_api_url,
             publish_key=cloud_publish_key,
-        ) if cloud_api_url else None
+        ) if cloud_api_url and cloud_publish_key else None
     )
     active_frame_stream_publisher = (
         CloudFrameStreamPublisher(
             base_url=cloud_api_url,
-            publish_key=cloud_publish_key,
-        ) if cloud_api_url and cloud_publish_key else None
+        ) if cloud_api_url else None
     )
 
     async def publish_progress(announcement: ProgressAnnouncement) -> None:

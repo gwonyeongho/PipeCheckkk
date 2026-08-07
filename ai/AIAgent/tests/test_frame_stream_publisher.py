@@ -37,7 +37,6 @@ def test_submit_keeps_only_latest_frame() -> None:
     async def scenario() -> bytes:
         publisher = CloudFrameStreamPublisher(
             base_url="https://i15c102.p.ssafy.io",
-            publish_key="secret",
         )
         publisher.submit(b"old")
         publisher.submit(b"latest")
@@ -46,7 +45,7 @@ def test_submit_keeps_only_latest_frame() -> None:
     assert asyncio.run(scenario()) == b"latest"
 
 
-def test_run_sends_binary_frame_with_publish_header() -> None:
+def test_run_sends_binary_frame_without_publish_header() -> None:
     async def scenario() -> tuple[list[bytes], dict[str, str]]:
         sent: list[bytes] = []
         observed_headers: dict[str, str] = {}
@@ -64,12 +63,11 @@ def test_run_sends_binary_frame_with_publish_header() -> None:
                 sent_event.set()
 
         def connect(_url: str, **kwargs):
-            observed_headers.update(kwargs["additional_headers"])
+            observed_headers.update(kwargs.get("additional_headers", {}))
             return Connection()
 
         publisher = CloudFrameStreamPublisher(
             base_url="https://i15c102.p.ssafy.io",
-            publish_key="secret",
             connect=connect,
         )
         publisher.submit(b"jpeg")
@@ -84,4 +82,4 @@ def test_run_sends_binary_frame_with_publish_header() -> None:
 
     sent, headers = asyncio.run(scenario())
     assert sent == [b"jpeg"]
-    assert headers == {"X-Agent-Publish-Key": "secret"}
+    assert headers == {}

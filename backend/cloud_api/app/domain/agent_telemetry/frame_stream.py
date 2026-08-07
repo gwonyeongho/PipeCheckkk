@@ -4,8 +4,6 @@ import asyncio
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect, status
 
-from app.core.agent_auth import agent_publish_key_is_valid
-
 MAX_STREAM_FRAME_BYTES = 8 * 1024 * 1024
 MAX_STREAM_VIEWERS = 16
 ALLOWED_VIEWER_ORIGINS = {"https://i15c102.p.ssafy.io"}
@@ -66,10 +64,6 @@ frame_hub = LatestFrameHub()
 
 @router.websocket("/frame-stream/publish")
 async def publish_frame_stream(websocket: WebSocket) -> None:
-    publish_key = websocket.headers.get("x-agent-publish-key", "")
-    if not agent_publish_key_is_valid(publish_key):
-        await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
-        return
     await websocket.accept()
     try:
         while True:
