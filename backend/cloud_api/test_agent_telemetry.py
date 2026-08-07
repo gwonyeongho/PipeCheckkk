@@ -93,6 +93,21 @@ def test_latest_yolo_frame_is_written_to_cloud_media(monkeypatch, tmp_path: Path
     assert "session_id=17&operation_id=operation-17" in str(result["path"])
 
 
+def test_live_frame_is_available_without_inspection_identity(monkeypatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(
+        telemetry_router,
+        "get_settings",
+        lambda: SimpleNamespace(media_root=str(tmp_path)),
+    )
+    request = FakeJpegRequest(b"\xff\xd8idle-live-frame\xff\xd9")
+
+    result = asyncio.run(telemetry_router.upload_live_frame(request))  # type: ignore[arg-type]
+    response = asyncio.run(telemetry_router.get_live_frame())
+
+    assert Path(response.path).read_bytes() == b"\xff\xd8idle-live-frame\xff\xd9"
+    assert result == {"ok": True, "path": "/api/agent/live-frame.jpg"}
+
+
 def test_yolo_frame_is_isolated_by_inspection_identity(monkeypatch, tmp_path: Path) -> None:
     monkeypatch.setattr(
         telemetry_router,

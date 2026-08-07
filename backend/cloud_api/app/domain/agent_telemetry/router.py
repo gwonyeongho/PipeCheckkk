@@ -47,6 +47,85 @@ def _latest_pointer_path(scope: Path) -> Path:
     return scope / "latest.json"
 
 
+def _live_frame_scope_dir() -> Path:
+    return Path(get_settings().media_root) / "agent" / "live"
+
+
+async def _read_jpeg_frame(request: Request) -> bytes:
+    content_type = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+    max_frame_bytes = 8 * 1024 * 1024
+    chunks: list[bytes] = []
+    received_bytes = 0
+    async for chunk in request.stream():
+        received_bytes += len(chunk)
+        if received_bytes > max_frame_bytes:
+            raise HTTPException(status_code=413, detail="YOLO frame이 너무 큽니다.")
+        chunks.append(chunk)
+    frame = b"".join(chunks)
+    if (
+        content_type != "image/jpeg"
+        or not frame.startswith(b"\xff\xd8")
+        or not frame.endswith(b"\xff\xd9")
+    ):
+        raise HTTPException(status_code=415, detail="JPEG frame만 업로드할 수 있습니다.")
+    return frame
+
+
+def _store_latest_frame(scope: Path, frame: bytes) -> None:
+    scope.mkdir(parents=True, exist_ok=True)
+    version = f"{uuid4().hex}.jpg"
+    destination = scope / version
+    temporary = scope / f".{version}.tmp"
+    pointer = _latest_pointer_path(scope)
+    pointer_temporary = scope / f".{pointer.name}.{uuid4().hex}.tmp"
+    try:
+        temporary.write_bytes(frame)
+        temporary.replace(destination)
+        pointer_temporary.write_text(
+            json.dumps({
+                "filename": version,
+                "uploaded_at": datetime.now(timezone.utc).isoformat(),
+            }),
+            encoding="utf-8",
+        )
+        pointer_temporary.replace(pointer)
+    finally:
+        temporary.unlink(missing_ok=True)
+        pointer_temporary.unlink(missing_ok=True)
+
+    old_frames = sorted(
+        (candidate for candidate in scope.glob("*.jpg") if candidate.name != version),
+        key=lambda candidate: candidate.stat().st_mtime_ns,
+        reverse=True,
+    )
+    for stale in old_frames[1:]:
+        stale.unlink(missing_ok=True)
+
+
+def _latest_frame_response(scope: Path, missing_detail: str) -> FileResponse:
+    try:
+        pointer = json.loads(_latest_pointer_path(scope).read_text(encoding="utf-8"))
+        filename = str(pointer["filename"])
+        uploaded_at = datetime.fromisoformat(str(pointer["uploaded_at"]))
+    except (OSError, ValueError, KeyError, TypeError):
+        raise HTTPException(status_code=404, detail=missing_detail)
+    if uploaded_at.tzinfo is None:
+        uploaded_at = uploaded_at.replace(tzinfo=timezone.utc)
+    age_seconds = (datetime.now(timezone.utc) - uploaded_at.astimezone(timezone.utc)).total_seconds()
+    if age_seconds < 0.0 or age_seconds > MAX_FRAME_AGE_SECONDS:
+        raise HTTPException(status_code=404, detail=f"{missing_detail} (만료)")
+    if not re.fullmatch(r"[0-9a-f]{32}\.jpg", filename):
+        raise HTTPException(status_code=404, detail=missing_detail)
+    frame = scope / filename
+    if not frame.is_file():
+        raise HTTPException(status_code=404, detail=missing_detail)
+    return FileResponse(
+        frame,
+        media_type="image/jpeg",
+        headers={"Cache-Control": "no-store, max-age=0"},
+    )
+
+
 @router.put(
     "/telemetry",
     response_model=AgentTelemetryResponse,
@@ -88,58 +167,12 @@ async def get_agent_telemetry(
     dependencies=[Depends(require_agent_publish_key)],
 )
 async def upload_yolo_frame(request: Request) -> dict[str, object]:
-    content_type = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
     session_id, operation_id = _validated_identity(
         request.headers.get("x-inspection-session-id"),
         request.headers.get("x-inspection-operation-id"),
     )
-
-    max_frame_bytes = 8 * 1024 * 1024
-    chunks: list[bytes] = []
-    received_bytes = 0
-    async for chunk in request.stream():
-        received_bytes += len(chunk)
-        if received_bytes > max_frame_bytes:
-            raise HTTPException(status_code=413, detail="YOLO frame이 너무 큽니다.")
-        chunks.append(chunk)
-    frame = b"".join(chunks)
-    if (
-        content_type != "image/jpeg"
-        or not frame.startswith(b"\xff\xd8")
-        or not frame.endswith(b"\xff\xd9")
-    ):
-        raise HTTPException(status_code=415, detail="JPEG frame만 업로드할 수 있습니다.")
-
-    scope = _frame_scope_dir(session_id, operation_id)
-    scope.mkdir(parents=True, exist_ok=True)
-    version = f"{uuid4().hex}.jpg"
-    destination = scope / version
-    temporary = scope / f".{version}.tmp"
-    pointer = _latest_pointer_path(scope)
-    pointer_temporary = scope / f".{pointer.name}.{uuid4().hex}.tmp"
-    try:
-        temporary.write_bytes(frame)
-        temporary.replace(destination)
-        pointer_temporary.write_text(
-            json.dumps({
-                "filename": version,
-                "uploaded_at": datetime.now(timezone.utc).isoformat(),
-            }),
-            encoding="utf-8",
-        )
-        pointer_temporary.replace(pointer)
-    finally:
-        temporary.unlink(missing_ok=True)
-        pointer_temporary.unlink(missing_ok=True)
-
-    # The selected file is immutable. Keep one prior version for any FileResponse already in flight.
-    old_frames = sorted(
-        (candidate for candidate in scope.glob("*.jpg") if candidate.name != version),
-        key=lambda candidate: candidate.stat().st_mtime_ns,
-        reverse=True,
-    )
-    for stale in old_frames[1:]:
-        stale.unlink(missing_ok=True)
+    frame = await _read_jpeg_frame(request)
+    _store_latest_frame(_frame_scope_dir(session_id, operation_id), frame)
 
     return {
         "ok": True,
@@ -150,31 +183,32 @@ async def upload_yolo_frame(request: Request) -> dict[str, object]:
     }
 
 
+@router.put(
+    "/live-frame",
+    status_code=status.HTTP_200_OK,
+    dependencies=[Depends(require_agent_publish_key)],
+)
+async def upload_live_frame(request: Request) -> dict[str, object]:
+    frame = await _read_jpeg_frame(request)
+    _store_latest_frame(_live_frame_scope_dir(), frame)
+    return {"ok": True, "path": "/api/agent/live-frame.jpg"}
+
+
+@router.get("/live-frame.jpg", response_class=FileResponse)
+async def get_live_frame() -> FileResponse:
+    return _latest_frame_response(
+        _live_frame_scope_dir(),
+        "실시간 YOLO frame이 아직 없습니다.",
+    )
+
+
 @router.get("/yolo-frame.jpg", response_class=FileResponse)
 async def get_yolo_frame(
     session_id: str,
     operation_id: str,
 ) -> FileResponse:
     numeric_session_id, validated_operation_id = _validated_identity(session_id, operation_id)
-    scope = _frame_scope_dir(numeric_session_id, validated_operation_id)
-    try:
-        pointer = json.loads(_latest_pointer_path(scope).read_text(encoding="utf-8"))
-        filename = str(pointer["filename"])
-        uploaded_at = datetime.fromisoformat(str(pointer["uploaded_at"]))
-    except (OSError, ValueError, KeyError, TypeError):
-        raise HTTPException(status_code=404, detail="해당 검사의 YOLO frame이 아직 없습니다.")
-    if uploaded_at.tzinfo is None:
-        uploaded_at = uploaded_at.replace(tzinfo=timezone.utc)
-    age_seconds = (datetime.now(timezone.utc) - uploaded_at.astimezone(timezone.utc)).total_seconds()
-    if age_seconds < 0.0 or age_seconds > MAX_FRAME_AGE_SECONDS:
-        raise HTTPException(status_code=404, detail="해당 검사의 YOLO frame이 만료되었습니다.")
-    if not re.fullmatch(r"[0-9a-f]{32}\.jpg", filename):
-        raise HTTPException(status_code=404, detail="해당 검사의 YOLO frame이 아직 없습니다.")
-    frame = scope / filename
-    if not frame.is_file():
-        raise HTTPException(status_code=404, detail="해당 검사의 YOLO frame이 아직 없습니다.")
-    return FileResponse(
-        frame,
-        media_type="image/jpeg",
-        headers={"Cache-Control": "no-store, max-age=0"},
+    return _latest_frame_response(
+        _frame_scope_dir(numeric_session_id, validated_operation_id),
+        "해당 검사의 YOLO frame이 아직 없습니다.",
     )

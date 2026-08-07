@@ -391,28 +391,29 @@ def create_app(
             context = dict(app.state.inspection_context)
             session_id = context.get("session_id")
             operation_id = context.get("operation_id")
-            if (
-                isinstance(session_id, int)
-                and session_id > 0
-                and isinstance(operation_id, str)
-                and operation_id
-            ):
-                try:
-                    rendered = await produce_yolo_frame()
+            try:
+                rendered = await produce_yolo_frame()
+                await active_cloud_publisher.upload_live_frame(rendered)
+                if (
+                    isinstance(session_id, int)
+                    and session_id > 0
+                    and isinstance(operation_id, str)
+                    and operation_id
+                ):
                     await active_cloud_publisher.upload_frame(
                         rendered,
                         session_id=session_id,
                         operation_id=operation_id,
                     )
-                    frame_error_active = False
-                except asyncio.CancelledError:
-                    raise
-                except Exception as error:
-                    if not frame_error_active:
-                        LOGGER.warning(
-                            "EC2 YOLO frame publish unavailable: %s", type(error).__name__
-                        )
-                        frame_error_active = True
+                frame_error_active = False
+            except asyncio.CancelledError:
+                raise
+            except Exception as error:
+                if not frame_error_active:
+                    LOGGER.warning(
+                        "EC2 YOLO frame publish unavailable: %s", type(error).__name__
+                    )
+                    frame_error_active = True
 
             try:
                 hermes_payload = asdict(active_hermes_relay.status())
