@@ -57,6 +57,13 @@ interface AiSummaryData {
   tone: 'idle' | 'pending' | 'ready' | 'error';
 }
 
+const idleAiSummary = (): AiSummaryData => ({
+  message: 'AI 요약을 기다리고 있습니다.',
+  time: '--:--:--',
+  model: 'Qwen2.5-VL',
+  tone: 'idle',
+});
+
 interface CloudSession {
   id: string | number;
   area?: string;
@@ -121,12 +128,14 @@ interface InspectionSetupValues {
   operatorId: string;
   direction: string;
   configuredAt: string;
+  districtId?: number;
+  sessionId?: string | number;
+  operationId?: string;
 }
 
 const API_BASE_URL = String(import.meta.env.VITE_API_BASE_URL ?? '/api').replace(/\/$/, '');
 const API_ORIGIN = String(import.meta.env.VITE_API_ORIGIN ?? window.location.origin).replace(/\/$/, '');
 const AGENT_API_URL = String(import.meta.env.VITE_AGENT_API_URL ?? 'http://127.0.0.1:8000').replace(/\/$/, '');
-const AGENT_WS_URL = String(import.meta.env.VITE_AGENT_WS_URL ?? AGENT_API_URL.replace(/^http/, 'ws') + '/ws/events');
 
 const createInspectionSetupValues = (): InspectionSetupValues => ({
   sectionName: '',
@@ -304,22 +313,33 @@ const resolveServerMediaUrl = (path?: string) => {
   return `${API_ORIGIN}/${path.replace(/^\//, '')}`;
 };
 
-const mapDefectRows = (payload: unknown): Defect[] => asArray(payload).map((row, index) => {
-  const detectedAt = textValue(row.detected_at, row.detection_time, row.created_at);
-  const rawConfidence = numericValue(row.confidence, row.detection_confidence, row.score);
-  const rawDistance = numericValue(row.approx_position_m, row.distance_m, row.location_m, row.distance);
-  const image = textValue(row.snapshot_url, row.image_url, row.media_url, row.snapshot_path) ?? '';
-  return {
-    id: String(row.id ?? `defect-${index + 1}`),
-    type: textValue(row.defect_type, row.type, row.category) ?? '미분류',
-    severity: normalizeSeverity(row.severity ?? row.grade),
-    distance: rawDistance === undefined ? '--' : `${rawDistance.toFixed(1)} m`,
-    time: detectedAt ? new Date(detectedAt).toLocaleTimeString('en-GB', { hour12: false }) : '--',
-    confidence: toPercent(rawConfidence),
-    status: textValue(row.repair_status, row.status, row.review_status) ?? '--',
-    image: resolveServerMediaUrl(image),
-  };
-});
+const mapDefectRows = (payload: unknown): Defect[] => {
+  const seenDefectKeys = new Set<string>();
+  const uniqueRows = asArray(payload).filter((row, index) => {
+    const eventKey = row.operation_id !== undefined && row.event_id !== undefined && row.detection_index !== undefined
+      ? JSON.stringify([String(row.operation_id), String(row.event_id), Number(row.detection_index)])
+      : String(row.id ?? `defect-${index + 1}`);
+    if (seenDefectKeys.has(eventKey)) return false;
+    seenDefectKeys.add(eventKey);
+    return true;
+  });
+  return uniqueRows.map((row, index) => {
+    const detectedAt = textValue(row.detected_at, row.detection_time, row.created_at);
+    const rawConfidence = numericValue(row.confidence, row.detection_confidence, row.score);
+    const rawDistance = numericValue(row.approx_position_m, row.distance_m, row.location_m, row.distance);
+    const image = textValue(row.snapshot_url, row.image_url, row.media_url, row.snapshot_path) ?? '';
+    return {
+      id: String(row.id ?? `defect-${index + 1}`),
+      type: textValue(row.defect_type, row.type, row.category) ?? '미분류',
+      severity: normalizeSeverity(row.severity ?? row.grade),
+      distance: rawDistance === undefined ? '--' : `${rawDistance.toFixed(1)} m`,
+      time: detectedAt ? new Date(detectedAt).toLocaleTimeString('en-GB', { hour12: false }) : '--',
+      confidence: toPercent(rawConfidence),
+      status: textValue(row.repair_status, row.status, row.review_status) ?? '--',
+      image: resolveServerMediaUrl(image),
+    };
+  });
+};
 
 const mapDriveLogRows = (payload: unknown): RobotEvent[] => asArray(payload).map((log, index) => {
   const timestamp = textValue(log.logged_at, log.timestamp);
@@ -462,8 +482,14 @@ function Header({ page, onMenu, operator }: { page: Page; onMenu: () => void; op
 }
 
 function TopCards({ live, session, inspection, agentConnected, summary, onOpenDashboard, onForceStop }: { live: LiveData; session: CloudSession | null; inspection: InspectionSetupValues | null; agentConnected: boolean; summary?: AiSummaryData; onOpenDashboard?: () => void; onForceStop?: () => void }) {
+  const [, setElapsedTick] = useState(0);
   const missionState = textValue(live.missionState, session?.status)?.toUpperCase();
   const inspectionActive = Boolean(missionState && ['RUNNING', 'PAUSED', 'RETURNING', 'DRIVING'].includes(missionState));
+  useEffect(() => {
+    if (!inspectionActive) return;
+    const timer = window.setInterval(() => setElapsedTick((current) => current + 1), 1000);
+    return () => window.clearInterval(timer);
+  }, [inspectionActive]);
   const startedAt = inspectionActive ? textValue(inspection?.configuredAt, session?.started_at) : undefined;
   const allDetails = [
     ['점검 구간', inspectionActive ? textValue(inspection?.section, inspection?.sectionName, live.section, session?.area, session?.region, session?.district_id === undefined ? undefined : `검사 구역 ${session.district_id}`) : undefined],
@@ -495,12 +521,21 @@ function TopCards({ live, session, inspection, agentConnected, summary, onOpenDa
   );
 }
 
-function CameraFeed({ live, onOpenMonitoring, onEmergency }: { selectedDefect?: Defect | null; monitoring?: boolean; live: LiveData; onOpenMonitoring?: () => void; onEmergency?: () => void }) {
+function CameraFeed({ sessionId, operationId, frameReady, onOpenMonitoring, onEmergency }: { selectedDefect?: Defect | null; monitoring?: boolean; live: LiveData; sessionId?: string | number; operationId?: string; frameReady: boolean; onOpenMonitoring?: () => void; onEmergency?: () => void }) {
   const [streamFailed, setStreamFailed] = useState(false);
-  const missionState = live.missionState?.toUpperCase();
-  const inspectionActive = missionState !== undefined && ['RUNNING', 'PAUSED', 'RETURNING', 'DRIVING'].includes(missionState);
-  // YOLO 스트림은 에이전트 V2 재편으로 제거됨 — 원영상 스트림 엔드포인트를 본다.
-  const streamUrl = import.meta.env.VITE_CAMERA_STREAM_URL || `${AGENT_API_URL}/api/camera/stream.mjpg`;
+  const [frameRevision, setFrameRevision] = useState(0);
+  const frameUrl = frameReady && sessionId !== undefined && operationId
+    ? `${API_BASE_URL}/agent/yolo-frame.jpg?session_id=${encodeURIComponent(String(sessionId))}&operation_id=${encodeURIComponent(operationId)}`
+    : '';
+  useEffect(() => {
+    setStreamFailed(!frameUrl);
+    if (!frameUrl) return;
+    setFrameRevision((current) => current + 1);
+    const interval = window.setInterval(() => setFrameRevision((current) => current + 1), 700);
+    return () => window.clearInterval(interval);
+  }, [frameUrl]);
+  const separator = frameUrl.includes('?') ? '&' : '?';
+  const refreshedFrameUrl = frameUrl ? `${frameUrl}${separator}frame=${frameRevision}` : '';
   return (
     <article className="card camera-card">
       <div className="section-header">
@@ -513,7 +548,7 @@ function CameraFeed({ live, onOpenMonitoring, onEmergency }: { selectedDefect?: 
         )}
       </div>
       <div className="camera-viewport">
-        {inspectionActive && !streamFailed && <img src={streamUrl} alt="AI 관로 검사 카메라 영상" onError={() => setStreamFailed(true)} />}
+        {refreshedFrameUrl && <img src={refreshedFrameUrl} alt="AI 관로 검사 카메라 영상" style={{ opacity: streamFailed ? 0 : 1 }} onLoad={() => setStreamFailed(false)} onError={() => setStreamFailed(true)} />}
       </div>
     </article>
   );
@@ -562,6 +597,7 @@ function InspectionSetupModal({
     && values.robotId
     && values.operatorId
     && values.direction
+    && values.districtId !== undefined
   );
 
   return (
@@ -635,33 +671,23 @@ function InspectionSetupModal({
 
 function ControlPanel({ state, onAction, onEndInspection, ending }: { state: RobotState; onAction: (state: RobotState) => void; onEndInspection: () => void; ending: boolean }) {
   const running = state === 'running';
-  const paused = state === 'paused';
-  const inspectionActive = running || paused;
-  const handleInspectionToggle = () => {
-    if (running) {
-      onAction('paused');
-      return;
-    }
-    if (paused) {
-      onAction('running');
-    }
-  };
+  const inspectionActive = running || state === 'paused';
   return (
     <article className="card control-panel">
       <div className="section-header exploration-round"><strong>로봇 제어</strong></div>
       <div className="control-grid">
-        <button className={`control-btn start ${running ? 'pause' : paused ? 'resume' : ''}`} disabled={!inspectionActive} onClick={handleInspectionToggle}><i className={paused ? 'control-play-shape' : 'control-stop-shape'} /><span>{paused ? '점검 재개' : '점검 중지'}</span></button>
-        <button className="control-btn return" disabled={!inspectionActive} onClick={() => onAction('returning')}><RotateCcw size={20} /><span>로봇 복귀</span></button>
+        <button className={`control-btn start ${running ? 'pause' : ''}`} disabled={!running} onClick={() => onAction('paused')}><i className="control-stop-shape" /><span>점검 중지</span></button>
+        <button className="control-btn return" disabled><RotateCcw size={20} /><span>로봇 복귀</span></button>
         {/* 점검 종료는 한 줄을 통째로 쓴다 — 중지·복귀와 달리 되돌릴 수 없는 조작이라
             같은 크기로 나란히 두면 잘못 누르기 쉽다. */}
         <button className="control-btn finish" disabled={!inspectionActive || ending} onClick={onEndInspection}><CircleStop size={20} /><span>{ending ? '종료 처리 중…' : '점검 종료'}</span></button>
       </div>
       <div className="direction-control" aria-label="로봇 방향 제어">
         <div className="direction-pad">
-          <button type="button" className="direction-up" aria-label="전진"><i className="direction-shape arrow-up" /></button>
-          <button type="button" className="direction-left" aria-label="왼쪽 이동"><i className="direction-shape arrow-left" /></button>
-          <button type="button" className="direction-right" aria-label="오른쪽 이동"><i className="direction-shape arrow-right" /></button>
-          <button type="button" className="direction-down" aria-label="후진"><i className="direction-shape arrow-down" /></button>
+          <button type="button" className="direction-up" aria-label="전진" disabled><i className="direction-shape arrow-up" /></button>
+          <button type="button" className="direction-left" aria-label="왼쪽 이동" disabled><i className="direction-shape arrow-left" /></button>
+          <button type="button" className="direction-right" aria-label="오른쪽 이동" disabled><i className="direction-shape arrow-right" /></button>
+          <button type="button" className="direction-down" aria-label="후진" disabled><i className="direction-shape arrow-down" /></button>
         </div>
       </div>
     </article>
@@ -705,7 +731,7 @@ function DefectStatistics({ defects }: { defects: Defect[] }) {
 }
 
 function DashboardPage({ defects, robotState, onRobotAction, setPage, live, agentConnected, aiSummary, session, inspection, onEndInspection, ending }: { defects: Defect[]; robotState: RobotState; onRobotAction: (state: RobotState) => void; setPage: (page: Page) => void; live: LiveData; agentConnected: boolean; aiSummary: AiSummaryData; session: CloudSession | null; inspection: InspectionSetupValues | null; onEndInspection: () => void; ending: boolean }) {
-  return <><TopCards live={live} session={session} inspection={inspection} agentConnected={agentConnected} summary={aiSummary} /><section className="dashboard-grid"><CameraFeed live={live} onOpenMonitoring={() => setPage('monitoring')} /><ControlPanel state={robotState} onAction={onRobotAction} onEndInspection={onEndInspection} ending={ending} /><DefectStatistics defects={defects} /></section></>;
+  return <><TopCards live={live} session={session} inspection={inspection} agentConnected={agentConnected} summary={aiSummary} /><section className="dashboard-grid"><CameraFeed live={live} sessionId={inspection?.sessionId} operationId={inspection?.operationId} frameReady={agentConnected} onOpenMonitoring={() => setPage('monitoring')} /><ControlPanel state={robotState} onAction={onRobotAction} onEndInspection={onEndInspection} ending={ending} /><DefectStatistics defects={defects} /></section></>;
 }
 
 function RobotLog({ events, active }: { events: RobotEvent[]; active: boolean }) {
@@ -1193,32 +1219,53 @@ export default function App() {
   const [agentLive, setAgentLive] = useState<LiveData>({});
   const [agentConnected, setAgentConnected] = useState(false);
   const [serverEvents, setServerEvents] = useState<RobotEvent[]>([]);
-  const [agentEvents, setAgentEvents] = useState<RobotEvent[]>([]);
-  const [aiSummary, setAiSummary] = useState<AiSummaryData>({
-    message: 'AI 요약을 기다리고 있습니다.',
-    time: '--:--:--',
-    model: 'Qwen2.5-VL',
-    tone: 'idle',
-  });
+  const [aiSummary, setAiSummary] = useState<AiSummaryData>(idleAiSummary);
   const [notice, setNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (
+      configuredInspection
+      && (configuredInspection.sessionId === undefined || configuredInspection.operationId === undefined)
+    ) {
+      setConfiguredInspection(null);
+    }
+  }, [configuredInspection, setConfiguredInspection]);
   // 백엔드(cloud_api)에 닿지 못하는 상태. 배너로 표시합니다.
   const [backendDown, setBackendDown] = useState(false);
   // Agent 연속 실패 횟수. 폴링 간격을 늘리는 데 씁니다.
   const agentFailuresRef = useRef(0);
   const emergencyAlertShownRef = useRef(false);
+  const inspectionGenerationRef = useRef(0);
+  const inspectionIdentityRef = useRef('none');
+  const cloudRequestRef = useRef(0);
+  const agentRequestRef = useRef(0);
+  const inspectionIdentity = configuredInspection
+    ? `${String(configuredInspection.sessionId ?? 'pending')}\u0000${String(configuredInspection.operationId ?? '')}`
+    : 'none';
+  if (inspectionIdentityRef.current !== inspectionIdentity) {
+    inspectionIdentityRef.current = inspectionIdentity;
+    inspectionGenerationRef.current += 1;
+  }
 
   const live = useMemo(() => {
-    const merged: LiveData = { ...serverLive };
+    // 활성 검사에서는 과거 Cloud session/drive-log 값을 live 센서값으로 재사용하지 않는다.
+    // Agent telemetry가 끊기면 빈 상태를 보여 stale 자세·거리를 현재값처럼 노출하지 않는다.
+    const merged: LiveData = configuredInspection ? {} : { ...serverLive };
     for (const [key, value] of Object.entries(agentLive)) {
       if (value !== undefined && value !== null && value !== '') {
         (merged as Record<string, unknown>)[key] = value;
       }
     }
     return merged;
-  }, [serverLive, agentLive]);
-  const events = agentEvents.length > 0 ? agentEvents : serverEvents;
+  }, [configuredInspection, serverLive, agentLive]);
+  const events = serverEvents;
 
   const loadCloudData = useCallback(async () => {
+    const generation = inspectionGenerationRef.current;
+    const requestId = ++cloudRequestRef.current;
+    const requestIsCurrent = () => (
+      generation === inspectionGenerationRef.current && requestId === cloudRequestRef.current
+    );
     try {
       const [sessionResponse, robotResponse, operatorResponse, reportResponse] = await Promise.all([
         fetch(`${API_BASE_URL}/sessions`, { cache: 'no-store' }),
@@ -1226,6 +1273,7 @@ export default function App() {
         fetch(`${API_BASE_URL}/operators`, { cache: 'no-store' }),
         fetch(`${API_BASE_URL}/reports`, { cache: 'no-store' }),
       ]);
+      if (!requestIsCurrent()) return;
       if (!sessionResponse.ok) {
         // 비 2xx(대개 500)도 백엔드 문제입니다. 조용히 돌아가면 배너 표시·해제
         // 경로를 통째로 건너뛰어, 가장 흔한 장애에서 배너가 안 뜹니다.
@@ -1240,7 +1288,9 @@ export default function App() {
       setAvailableRobots(robots);
       setAvailableOperators(operators);
       setReports(availableReports);
-      const current = sessions[0] as CloudSession | undefined;
+      const current = (configuredInspection?.sessionId !== undefined
+        ? sessions.find((candidate) => String(candidate.id) === String(configuredInspection.sessionId))
+        : sessions[0]) as CloudSession | undefined;
       setSession(current ?? null);
       if (!current) {
         setDefects([]);
@@ -1256,6 +1306,7 @@ export default function App() {
         fetch(`${API_BASE_URL}/sessions/${String(current.id)}/defects`, { cache: 'no-store' }).then((response) => response.ok ? response.json() : Promise.reject()),
         fetch(`${API_BASE_URL}/sessions/${String(current.id)}/drive-logs`, { cache: 'no-store' }).then((response) => response.ok ? response.json() : Promise.reject()),
       ]);
+      if (!requestIsCurrent()) return;
 
       const rows = asArray(defectResult.status === 'fulfilled' ? defectResult.value : []);
       const mappedDefects = mapDefectRows(rows);
@@ -1294,6 +1345,7 @@ export default function App() {
         };
       }));
     } catch (error) {
+      if (!requestIsCurrent()) return;
       // 예전에는 조용히 삼켰습니다. 그러면 "데이터가 없는 것"과 "서버가 죽은 것"을
       // 구분할 수 없어, 빈 목록만 보고 원인을 짐작해야 했습니다.
       console.error('[backend] 세션·보고서 조회 실패:', error);
@@ -1301,45 +1353,89 @@ export default function App() {
       return;
     }
     setBackendDown(false);
-  }, []);
+  }, [configuredInspection]);
 
   const loadAgentData = useCallback(async () => {
+    const generation = inspectionGenerationRef.current;
+    const requestId = ++agentRequestRef.current;
+    const requestIsCurrent = () => (
+      generation === inspectionGenerationRef.current && requestId === agentRequestRef.current
+    );
     try {
-      const [missionResult, driveResult, logsResult, summaryResult] = await Promise.allSettled([
-        fetch(`${AGENT_API_URL}/api/mission`, { cache: 'no-store' }).then((response) => response.ok ? response.json() : Promise.reject()),
-        fetch(`${AGENT_API_URL}/api/drive`, { cache: 'no-store' }).then((response) => response.ok ? response.json() : Promise.reject()),
-        fetch(`${AGENT_API_URL}/api/logs`, { cache: 'no-store' }).then((response) => response.ok ? response.json() : Promise.reject()),
-        fetch(`${AGENT_API_URL}/api/progress-summary`, { cache: 'no-store' }).then((response) => response.ok ? response.json() : Promise.reject()),
-      ]);
-      const mission = asRecord(missionResult.status === 'fulfilled' ? missionResult.value : {});
-      setAgentConnected(missionResult.status === 'fulfilled');
-      const drive = asRecord(driveResult.status === 'fulfilled' ? driveResult.value : {});
+      const response = await fetch(`${API_BASE_URL}/agent/telemetry`, { cache: 'no-store' });
+      if (!response.ok) throw new Error(`Cloud Agent telemetry ${response.status}`);
+      const telemetry = asRecord(await response.json());
+      if (!requestIsCurrent()) return;
+      const telemetryUpdatedAt = Date.parse(textValue(telemetry.updatedAt, telemetry.updated_at) ?? '');
+      if (!Number.isFinite(telemetryUpdatedAt) || Date.now() - telemetryUpdatedAt > 15_000) {
+        setAgentConnected(false);
+        setAgentLive({});
+        setAiSummary(idleAiSummary());
+        return;
+      }
+      const telemetrySessionId = telemetry.sessionId ?? telemetry.session_id;
+      const telemetryOperationId = telemetry.operationId ?? telemetry.operation_id;
+      const expectedSessionId = configuredInspection?.sessionId;
+      const expectedOperationId = configuredInspection?.operationId;
+      const telemetryMatchesInspection = !configuredInspection || (
+        expectedSessionId !== undefined
+        && telemetrySessionId !== undefined
+        && String(telemetrySessionId) === String(expectedSessionId)
+        && expectedOperationId !== undefined
+        && telemetryOperationId !== undefined
+        && String(telemetryOperationId) === String(expectedOperationId)
+      );
+      if (!telemetryMatchesInspection) {
+        setAgentConnected(false);
+        setAgentLive({});
+        setAiSummary(idleAiSummary());
+        return;
+      }
+      const mission = asRecord(telemetry.mission);
+      const hermes = asRecord(telemetry.hermes);
+      const drive = asRecord(telemetry.drive);
+      const summary = asRecord(telemetry.qwenSummary ?? telemetry.qwen_summary);
+      setAgentConnected(true);
+
       const observation = asRecord(drive.latestObservation ?? drive.latest_observation);
       const command = asRecord(drive.latestCommand ?? drive.latest_command);
       const imu = asRecord(observation.imuReading ?? observation.imu_reading ?? drive.imu);
-      if (summaryResult.status === 'fulfilled') {
-        const summary = asRecord(summaryResult.value);
-        const status = textValue(summary.status)?.toLowerCase();
-        const generatedAt = textValue(summary.generatedAt, summary.generated_at, summary.updatedAt, summary.updated_at);
-        const message = textValue(summary.message, summary.summary);
-        const tone: AiSummaryData['tone'] = status === 'ready'
-          ? 'ready'
-          : status === 'pending'
-            ? 'pending'
-            : status === 'error' || status === 'unavailable'
-              ? 'error'
-              : message
-                ? 'ready'
-                : 'idle';
-        setAiSummary({
-          message: message ?? (tone === 'pending' ? 'AI 요약을 생성하고 있습니다.' : tone === 'error' ? 'AI 요약을 불러오지 못했습니다.' : 'AI 요약을 기다리고 있습니다.'),
-          time: generatedAt ? new Date(generatedAt).toLocaleTimeString('en-GB', { hour12: false }) : '--:--:--',
-          model: textValue(summary.sourceModel, summary.source_model, summary.model, summary.modelName, summary.model_name) ?? 'Qwen2.5-VL',
-          tone,
-        });
-      } else {
-        setAiSummary((current) => ({ ...current, message: 'Qwen 안내 멘트 상태를 불러오지 못했습니다.', tone: 'error' }));
-      }
+      const result = asRecord(drive.latestPerception ?? drive.latest_perception);
+      const summaryStatus = textValue(summary.status)?.toLowerCase();
+      const generatedAt = textValue(summary.generatedAt, summary.generated_at, summary.updatedAt, summary.updated_at);
+      const summaryMessage = textValue(summary.message, summary.summary);
+      const tone: AiSummaryData['tone'] = summaryStatus === 'ready'
+        ? 'ready'
+        : summaryStatus === 'pending'
+          ? 'pending'
+          : summaryStatus === 'error' || summaryStatus === 'unavailable'
+            ? 'error'
+            : summaryMessage
+              ? 'ready'
+              : 'idle';
+      setAiSummary({
+        message: summaryMessage ?? (tone === 'pending' ? 'AI 요약을 생성하고 있습니다.' : tone === 'error' ? 'AI 요약을 불러오지 못했습니다.' : 'AI 요약을 기다리고 있습니다.'),
+        time: generatedAt ? new Date(generatedAt).toLocaleTimeString('en-GB', { hour12: false }) : '--:--:--',
+        model: textValue(summary.model, summary.modelName, summary.model_name) ?? 'Qwen2.5-VL',
+        tone,
+      });
+
+      const hermesState = textValue(hermes.state)?.toUpperCase();
+      const missionState = textValue(mission.state)?.toUpperCase();
+      const cloudSessionState = textValue(session?.status)?.toUpperCase();
+      const reportedState = hermesState === 'COMPLETED' || missionState === 'COMPLETED'
+        ? 'COMPLETED'
+        : hermesState === 'STOPPED' || missionState === 'STOPPED'
+          ? 'PAUSED'
+          : ['ERROR', 'FAILED', 'BLOCKED', 'ABORTED'].includes(hermesState ?? '')
+              || ['ERROR', 'FAILED', 'BLOCKED', 'ABORTED'].includes(missionState ?? '')
+            ? 'ERROR'
+            : hermesState ?? missionState;
+      const currentInspectionState = cloudSessionState === 'COMPLETED' || cloudSessionState === 'ABORTED'
+        ? cloudSessionState
+        : configuredInspection
+          ? reportedState ?? 'RUNNING'
+          : reportedState;
       const nextAgentLive: LiveData = {
         speed: numericValue(drive.speedMps, drive.speed_mps, command.speed, mission.speedMps),
         tilt: numericValue(observation.inclineDegrees, observation.pitchDegrees, imu.pitch),
@@ -1351,38 +1447,26 @@ export default function App() {
         latency: numericValue(drive.latencyMs, drive.latency_ms),
         voltage: numericValue(drive.voltage, mission.voltage),
         operatingMinutes: numericValue(mission.remainingOperatingMinutes, mission.remaining_minutes),
-        missionState: textValue(mission.state),
+        missionState: currentInspectionState,
         section: textValue(mission.area, session?.area, session?.region, session?.district_id === undefined ? undefined : `검사 구역 ${session.district_id}`),
+        detectionConfidence: toPercent(numericValue(result.confidence)),
         inspectionProgress: toPercent(numericValue(mission.progress, mission.progressPercent, mission.progress_percent)),
       };
-      setAgentLive((current) => Object.fromEntries([
-        ...Object.entries(current),
-        ...Object.entries(nextAgentLive).filter(([, value]) => value !== undefined && value !== null),
-      ]) as LiveData);
-      if (logsResult.status === 'fulfilled') {
-        setAgentEvents(asArray(logsResult.value).map((event, index) => {
-          const timestamp = textValue(event.timestamp, event.created_at);
-          return {
-            id: String(event.id ?? `${timestamp ?? 'event'}-${index}`),
-            time: timestamp ? new Date(timestamp).toLocaleTimeString('en-GB', { hour12: false }) : '--',
-            category: textValue(event.category, event.type) ?? '시스템',
-            message: textValue(event.message, event.text) ?? '--',
-            level: textValue(event.level, event.severity) ?? 'info',
-          };
-        }).reverse());
-      }
+      setAgentLive(Object.fromEntries(
+        Object.entries(nextAgentLive).filter(([, value]) => value !== undefined && value !== null),
+      ) as LiveData);
       agentFailuresRef.current = 0;
     } catch (error) {
+      if (!requestIsCurrent()) return;
       setAgentConnected(false);
-      // 연결이 끊기면 필드가 비는 것으로 표현되지만, 실패를 세어 폴링 간격을
-      // 늘립니다. 2초 고정이면 Agent 가 없을 때 콘솔이 거부 로그로 가득 차고
-      // 진짜 에러가 묻힙니다.
+      setAgentLive({});
+      setAiSummary(idleAiSummary());
       agentFailuresRef.current += 1;
       if (agentFailuresRef.current === 1) {
-        console.warn('[agent] 연결 실패 — 폴링 간격을 늘립니다.', error);
+        console.warn('[cloud-agent] EC2 telemetry 연결 실패 — 폴링 간격을 늘립니다.', error);
       }
     }
-  }, [session?.area, session?.region, session?.district_id]);
+  }, [configuredInspection, session?.area, session?.region, session?.district_id, session?.status]);
 
   useEffect(() => {
     void loadCloudData();
@@ -1420,16 +1504,8 @@ export default function App() {
       const failures = agentFailuresRef.current;
       skip = failures === 0 ? 0 : Math.min(2 ** failures, 16) - 1;
     }, 2000);
-    let socket: WebSocket | undefined;
-    try {
-      socket = new WebSocket(AGENT_WS_URL);
-      socket.addEventListener('message', () => void loadAgentData());
-    } catch {
-      socket = undefined;
-    }
     return () => {
       window.clearInterval(interval);
-      socket?.close();
     };
   }, [loadAgentData]);
 
@@ -1453,16 +1529,20 @@ export default function App() {
     if (!emergencyActive) emergencyAlertShownRef.current = false;
   }, [live.missionState]);
 
-  const handleRobotAction = useCallback(async (requestedState: RobotState, inspectionArea?: string) => {
+  const handleRobotAction = useCallback(async (requestedState: RobotState, inspectionArea?: string, sessionId?: string | number, operationId?: string) => {
     if (requestedState !== 'running') {
       setNotice('현재 AI Agent API에서 지원하지 않는 명령입니다.');
       return false;
     }
     try {
-      const response = await fetch(`${AGENT_API_URL}/api/mission/start`, {
+      const response = await fetch(`${AGENT_API_URL}/api/hermes/start`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ area: textValue(inspectionArea, session?.area, session?.region) ?? null }),
+        body: JSON.stringify({
+          area: textValue(inspectionArea, session?.area, session?.region) ?? null,
+          session_id: sessionId ?? null,
+          operation_id: operationId ?? null,
+        }),
       });
       if (!response.ok) throw new Error();
       setNotice('검사 시작 요청이 접수되었습니다.');
@@ -1474,26 +1554,23 @@ export default function App() {
     }
   }, [loadAgentData, session?.area, session?.region]);
 
-  const handleInspectionControl = useCallback(async (requestedState: RobotState) => {
-    const command = requestedState === 'paused'
-      ? { endpoint: 'pause', success: '점검이 중지되었습니다.', failure: '점검 중지 요청에 실패했습니다.' }
-      : requestedState === 'running'
-        ? { endpoint: 'resume', success: '점검이 재개되었습니다.', failure: '점검 재개 요청에 실패했습니다.' }
-        : requestedState === 'returning'
-          ? { endpoint: 'return', success: '로봇 복귀를 시작했습니다.', failure: '로봇 복귀 요청에 실패했습니다.' }
-          : null;
-    if (!command) return false;
+  const stopHermesInspection = useCallback(async () => {
     try {
-      const response = await fetch(`${AGENT_API_URL}/api/mission/${command.endpoint}`, { method: 'POST' });
+      const response = await fetch(`${AGENT_API_URL}/api/hermes/stop`, { method: 'POST' });
       if (!response.ok) throw new Error();
-      setNotice(command.success);
+      setNotice('점검이 중지되었습니다.');
       void loadAgentData();
       return true;
     } catch {
-      setNotice(command.failure);
+      setNotice('점검 중지 요청에 실패했습니다.');
       return false;
     }
   }, [loadAgentData]);
+
+  const handleInspectionControl = useCallback(async (requestedState: RobotState) => {
+    if (requestedState !== 'paused') return false;
+    return stopHermesInspection();
+  }, [stopHermesInspection]);
 
   // Agent 미션 명령 하나를 보낸다. 실패하면 던져서 호출부가 화면 이동을 멈추게 한다 —
   // 초기화가 안 된 채 우선순위 화면으로 넘어가면 다음 점검이 옛 미션 위에서 시작된다.
@@ -1513,7 +1590,16 @@ export default function App() {
   const handleEndInspection = useCallback(async () => {
     setEndingInspection(true);
     try {
-      await postMission('complete');
+      const stopped = await stopHermesInspection();
+      if (!stopped) throw new Error('STOP 확인 실패');
+      if (session?.id === undefined) throw new Error('현재 점검 session 없음');
+      const response = await fetch(`${API_BASE_URL}/sessions/${String(session.id)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: 'COMPLETED' }),
+      });
+      if (!response.ok) throw new Error('Cloud session 종료 기록 실패');
+      setSession(asRecord(await response.json()) as CloudSession);
       void loadAgentData();
       setInspectionResultOpen(true);
     } catch (error) {
@@ -1521,7 +1607,7 @@ export default function App() {
     } finally {
       setEndingInspection(false);
     }
-  }, [loadAgentData, postMission]);
+  }, [loadAgentData, session?.id, stopHermesInspection]);
 
   // 로봇이 스스로 점검을 끝낸 경우에도 팝업을 띄운다.
   //
@@ -1532,17 +1618,48 @@ export default function App() {
   // 상태값이 아니라 **전이**를 봐야 한다. 완료 상태로 계속 머무르는 동안 매번 띄우면
   // 팝업을 닫을 수 없다. 그래서 직전 상태를 기억한다.
   const previousMissionStateRef = useRef<string | undefined>(undefined);
+  const autonomousCompletionInFlightRef = useRef(false);
   useEffect(() => {
     const current = live.missionState?.toUpperCase();
-    const previous = previousMissionStateRef.current;
     previousMissionStateRef.current = current;
-    if (previous === undefined || current === undefined) return;
-    // 점검을 지시한 기록이 없으면 띄우지 않는다 — 화면을 새로 열었을 때 옛 완료
-    // 상태를 보고 팝업이 뜨는 것을 막는다.
-    if (!configuredInspection) return;
-    const wasActive = ['RUNNING', 'PAUSED', 'RETURNING', 'DRIVING'].includes(previous);
-    if (wasActive && current === 'COMPLETED') setInspectionResultOpen(true);
-  }, [live.missionState, configuredInspection]);
+    // identity가 일치하는 현재 검사라면 새로고침 후 첫 telemetry가 이미 COMPLETED여도
+    // Cloud session을 완료 상태로 복구해야 한다.
+    if (!configuredInspection || current !== 'COMPLETED') return;
+    if (session?.status?.toUpperCase() === 'COMPLETED') {
+      setInspectionResultOpen(true);
+      return;
+    }
+    if (session?.id === undefined || autonomousCompletionInFlightRef.current) return;
+
+    autonomousCompletionInFlightRef.current = true;
+    const sessionId = session.id;
+    void (async () => {
+      try {
+        let lastError: Error | null = null;
+        for (let attempt = 0; attempt < 3; attempt += 1) {
+          try {
+            const response = await fetch(`${API_BASE_URL}/sessions/${String(sessionId)}`, {
+              method: 'PATCH',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ status: 'COMPLETED' }),
+            });
+            if (!response.ok) throw new Error(`Cloud session 완료 기록 실패 (${response.status})`);
+            setSession(asRecord(await response.json()) as CloudSession);
+            setInspectionResultOpen(true);
+            return;
+          } catch (error) {
+            lastError = error instanceof Error ? error : new Error('Cloud session 완료 기록 실패');
+            if (attempt < 2) await new Promise((resolve) => window.setTimeout(resolve, 500 * (attempt + 1)));
+          }
+        }
+        throw lastError ?? new Error('Cloud session 완료 기록 실패');
+      } catch (error) {
+        setNotice(`자동 점검 완료 기록 실패: ${error instanceof Error ? error.message : '응답 없음'}`);
+      } finally {
+        autonomousCompletionInFlightRef.current = false;
+      }
+    })();
+  }, [live.missionState, configuredInspection, session?.id, session?.status]);
 
   // 미션 초기화. 성공하면 이번 점검 상태를 비워 다음 점검이 깨끗하게 시작되게 한다.
   const handleResetMission = useCallback(async () => {
@@ -1605,15 +1722,15 @@ export default function App() {
     }
   }, [handleResetMission, session?.id]);
 
-  const openInspectionSetup = useCallback((sectionName: string | null) => {
-    if (!sectionName) {
+  const openInspectionSetup = useCallback((sectionName: string | null, districtId?: number) => {
+    if (!sectionName || districtId === undefined) {
       setNotice('검사를 시작할 동을 선택해 주세요.');
       return;
     }
     // 구간은 첫 번째를 미리 골라 둔다. 동을 정한 순간 구간 목록이 확정되므로
     // 빈 값으로 두면 사용자가 한 번 더 눌러야 하고, 안 누르면 시작이 막힌다.
     const [firstSection = ''] = sectionOptionsFor(sectionName);
-    setInspectionSetup({ ...createInspectionSetupValues(), sectionName, section: firstSection });
+    setInspectionSetup({ ...createInspectionSetupValues(), sectionName, section: firstSection, districtId });
     setInspectionSetupOpen(true);
   }, []);
 
@@ -1621,17 +1738,97 @@ export default function App() {
     setInspectionSetup((current) => ({ ...current, [field]: value }));
   }, []);
 
-  const submitInspectionSetup = useCallback(() => {
+  const submitInspectionSetup = useCallback(async () => {
     const submittedInspection = inspectionSetup;
-    setInspectionSetupOpen(false);
-    setConfiguredInspection(null);
-    void handleRobotAction('running', submittedInspection.sectionName).then((started) => {
-      if (started) {
-        setConfiguredInspection({ ...submittedInspection, configuredAt: new Date().toISOString() });
-        setPage('dashboard');
+    const operationId = crypto.randomUUID();
+    const configuredAt = new Date().toISOString();
+    const provisionalInspection = { ...submittedInspection, operationId, configuredAt };
+    setConfiguredInspection(provisionalInspection);
+    setDefects([]);
+    setSession(null);
+    setServerLive({});
+    setAgentLive({});
+    setAgentConnected(false);
+    setAiSummary(idleAiSummary());
+    setServerEvents([]);
+    previousMissionStateRef.current = undefined;
+
+    let createdSessionId: string | number | undefined;
+    let createdSessionRecord: CloudSession | null = null;
+    let agentStartAttempted = false;
+    try {
+      const response = await fetch(`${API_BASE_URL}/sessions`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          district_id: submittedInspection.districtId,
+          robot_id: Number(submittedInspection.robotId),
+          approved_by: Number(submittedInspection.operatorId),
+          mode: 'AUTO',
+          survey: {
+            survey_location: submittedInspection.sectionName,
+            inspection_section: submittedInspection.section,
+          },
+        }),
+      });
+      if (!response.ok) throw new Error('Cloud session 생성 실패');
+      const createdSession = asRecord(await response.json());
+      createdSessionId = createdSession.id;
+      if (createdSessionId === undefined) throw new Error('Cloud session ID 누락');
+      createdSessionRecord = createdSession as CloudSession;
+
+      agentStartAttempted = true;
+      const started = await handleRobotAction(
+        'running',
+        submittedInspection.sectionName,
+        createdSessionId,
+        operationId,
+      );
+      if (!started) throw new Error('Hermes 점검 시작 실패');
+
+      setConfiguredInspection({ ...provisionalInspection, sessionId: createdSessionId });
+      setSession(createdSession as CloudSession);
+      setInspectionSetupOpen(false);
+      setPage('dashboard');
+      void loadCloudData();
+    } catch (error) {
+      if (agentStartAttempted && createdSessionId !== undefined) {
+        try {
+          const stopResponse = await fetch(`${AGENT_API_URL}/api/hermes/stop`, { method: 'POST' });
+          if (!stopResponse.ok) throw new Error(`Agent STOP 실패 (${stopResponse.status})`);
+        } catch (stopError) {
+          setConfiguredInspection({
+            ...provisionalInspection,
+            sessionId: createdSessionId,
+          });
+          if (createdSessionRecord) setSession(createdSessionRecord);
+          setInspectionSetupOpen(false);
+          setPage('dashboard');
+          setNotice(
+            `점검 시작 응답이 불명확하고 안전 중지에도 실패했습니다: ${stopError instanceof Error ? stopError.message : '응답 없음'}`,
+          );
+          return;
+        }
       }
-    });
-  }, [handleRobotAction, inspectionSetup]);
+      if (createdSessionId !== undefined) {
+        const abortResponse = await fetch(`${API_BASE_URL}/sessions/${String(createdSessionId)}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ status: 'ABORTED' }),
+        });
+        if (!abortResponse.ok) {
+          setConfiguredInspection({ ...provisionalInspection, sessionId: createdSessionId });
+          if (createdSessionRecord) setSession(createdSessionRecord);
+          setInspectionSetupOpen(false);
+          setPage('dashboard');
+          setNotice(`Agent는 안전 중지됐지만 Cloud session 정리에 실패했습니다 (${abortResponse.status}).`);
+          return;
+        }
+      }
+      setConfiguredInspection(null);
+      setNotice(`점검 시작 실패: ${error instanceof Error ? error.message : '응답 없음'}`);
+    }
+  }, [handleRobotAction, inspectionSetup, loadCloudData, setPage]);
 
   // 고른 점검 위치·구간을 세션에 심는다. 보고서가 세션의 survey 에서 이 값을 읽어
   // 「점검 위치」·「점검 구간」 칸을 채우므로, 심지 않으면 보고서에 기본값이 나온다.

@@ -84,6 +84,12 @@ def create_server(
                 status, response = service.imu_start_pitch_guard(token)
             elif self.path == "/imu/recover":
                 status, response = service.imu_start_recovery(token)
+            elif self.path == "/recover-path":
+                status, response = service.recover_path(token, payload)
+            elif self.path == "/yaw-scan-360":
+                status, response = service.yaw_scan_360(token, payload)
+            elif self.path == "/imu/reference/restore":
+                status, response = service.imu_restore_reference(token, payload)
             elif self.path == "/imu/reset":
                 status, response = service.imu_reset(token)
             else:

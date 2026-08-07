@@ -42,3 +42,39 @@ def test_calibration_fails_after_five_consecutive_i2c_sample_failures():
 
     assert sensor.calibrated is False
     assert bus.read_calls == 5
+
+
+def test_runtime_read_recovers_from_a_transient_i2c_failure():
+    bus = FakeBus()
+    sensor = Mpu6050Sensor(bus=bus, sleep=lambda _seconds: None)
+    sensor.calibrate(samples=2)
+    bus.failures = 1
+
+    observation = sensor.read()
+
+    assert observation.valid is True
+    assert bus.read_calls == 7
+
+
+def test_runtime_read_recovers_after_nineteen_consecutive_i2c_failures():
+    bus = FakeBus()
+    sensor = Mpu6050Sensor(bus=bus, sleep=lambda _seconds: None)
+    sensor.calibrate(samples=2)
+    bus.failures = 19
+
+    observation = sensor.read()
+
+    assert observation.valid is True
+    assert bus.read_calls == 25
+
+
+def test_runtime_read_fails_closed_after_twenty_consecutive_i2c_failures():
+    bus = FakeBus()
+    sensor = Mpu6050Sensor(bus=bus, sleep=lambda _seconds: None)
+    sensor.calibrate(samples=2)
+    bus.failures = 20
+
+    observation = sensor.read()
+
+    assert observation.valid is False
+    assert bus.read_calls == 24

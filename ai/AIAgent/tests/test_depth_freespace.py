@@ -47,7 +47,7 @@ def test_v2_turns_right_after_stopped_depth_frames_show_left_obstacle() -> None:
     plans = [
         planner.plan(
             perception,
-            ultrasonic_distance_m=0.10 if index == 0 else 0.05,
+            ultrasonic_distance_m=0.05,
             imu_status={"phase": "READY", "yawDeg": 0.0},
         )
         for index in range(3)

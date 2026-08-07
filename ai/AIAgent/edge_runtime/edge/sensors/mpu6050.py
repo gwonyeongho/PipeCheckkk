@@ -120,19 +120,27 @@ class Mpu6050Sensor:
         if not self.calibrated:
             return ImuObservation(0.0, 0.0, 0.0, age_s=float("inf"), valid=False)
         started_at = self.clock()
-        try:
-            accel = self._read_accel()
-            current_up = _unit(accel)
-            gyro = self._read_gyro()
-        except (OSError, ValueError, RuntimeError):
-            age_s = max(0.0, self.clock() - started_at)
-            return ImuObservation(
-                self.yaw_deg,
-                self.roll_deg,
-                self.pitch_deg,
-                age_s=age_s,
-                valid=False,
-            )
+        accel = current_up = gyro = (0.0, 0.0, 0.0)
+        # Twenty attempts with 2 ms gaps absorb brief motor-noise/bus glitches
+        # while remaining well inside the 250 ms motor-command TTL.
+        runtime_read_attempts = 20
+        for attempt in range(runtime_read_attempts):
+            try:
+                accel = self._read_accel()
+                current_up = _unit(accel)
+                gyro = self._read_gyro()
+                break
+            except (OSError, ValueError, RuntimeError):
+                if attempt == runtime_read_attempts - 1:
+                    age_s = max(0.0, self.clock() - started_at)
+                    return ImuObservation(
+                        self.yaw_deg,
+                        self.roll_deg,
+                        self.pitch_deg,
+                        age_s=age_s,
+                        valid=False,
+                    )
+                self.sleep(0.002)
         completed_at = self.clock()
         age_s = max(0.0, completed_at - started_at)
         dt = 0.0 if self._last_time is None else max(0.0, min(completed_at - self._last_time, 0.25))

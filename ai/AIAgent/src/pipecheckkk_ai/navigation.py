@@ -49,7 +49,7 @@ class V2ImuNavigationPlanner:
         base: Planner,
         *,
         risk_threshold: float = 0.50,
-        obstacle_trigger_m: float = 0.10,
+        obstacle_trigger_m: float = 0.05,
         cruise_throttle: float = 0.40,
         pivot_throttle: float = 0.65,
         advance_throttle: float = 0.50,
@@ -57,7 +57,7 @@ class V2ImuNavigationPlanner:
         direction_confirmation_frames: int = 3,
         yaw_step_deg: float = 10.0,
         minimum_yaw_before_clear_deg: float = 35.0,
-        yaw_limit_deg: float = 35.0,
+        yaw_limit_deg: None = None,
         yaw_drift_recovery_deg: float = 15.0,
     ) -> None:
         if not 0 < risk_threshold <= 1:
@@ -79,12 +79,10 @@ class V2ImuNavigationPlanner:
         if (
             yaw_step_deg <= 0
             or minimum_yaw_before_clear_deg < yaw_step_deg
-            or minimum_yaw_before_clear_deg > yaw_limit_deg
-            or yaw_step_deg > yaw_limit_deg
-            or (yaw_step_deg, minimum_yaw_before_clear_deg, yaw_limit_deg)
-            != (10.0, 35.0, 35.0)
+            or (yaw_step_deg, minimum_yaw_before_clear_deg) != (10.0, 35.0)
+            or yaw_limit_deg is not None
         ):
-            raise ValueError("V2 fixed yaw contract requires step=10 and limit=35")
+            raise ValueError("V2 yaw contract requires 10-degree steps without a maximum limit")
         self._base = base
         self._risk_threshold = risk_threshold
         self._obstacle_trigger_m = obstacle_trigger_m
@@ -95,7 +93,7 @@ class V2ImuNavigationPlanner:
         self._direction_confirmation_frames = direction_confirmation_frames
         self._yaw_step_deg = yaw_step_deg
         self._minimum_yaw_before_clear_deg = minimum_yaw_before_clear_deg
-        self._yaw_limit_deg = yaw_limit_deg
+
         self._yaw_drift_recovery_deg = yaw_drift_recovery_deg
         self._phase = V2Phase.SEARCH
         self._direction = 0
@@ -261,9 +259,6 @@ class V2ImuNavigationPlanner:
                 return self._latch_stop(base, f"V2 yaw step 상태가 올바르지 않습니다: {imu_phase}.")
             target = imu.get("yawTargetDeg")
             target_deg = float(target) if isinstance(target, (int, float)) else 0.0
-            if abs(target_deg) >= self._yaw_limit_deg:
-                self._phase = V2Phase.PITCH_ADVANCE
-                return self._advance_plan(base, forced_by_yaw_limit=True)
             if abs(target_deg) < self._minimum_yaw_before_clear_deg:
                 self._clear_frames = 0
                 return self._yaw_step_request(base, target_deg)
@@ -279,11 +274,11 @@ class V2ImuNavigationPlanner:
                     f"{self._clear_frames}/{self._clear_confirmation_frames} 프레임.",
                 })
             self._phase = V2Phase.PITCH_ADVANCE
-            return self._advance_plan(base, forced_by_yaw_limit=False)
+            return self._advance_plan(base)
         if self._phase is V2Phase.PITCH_ADVANCE:
             if imu_phase not in {"YAW_STEP_REACHED", "PITCH_GUARD"}:
                 return self._latch_stop(base, f"V2 pitch guard 상태가 올바르지 않습니다: {imu_phase}.")
-            return self._advance_plan(base, forced_by_yaw_limit=False)
+            return self._advance_plan(base)
         return self._latch_stop(base, "V2 알 수 없는 상태로 안전 정지합니다.")
 
     def _yaw_configuration_matches_contract(self, imu: dict[str, object]) -> bool:
@@ -294,21 +289,15 @@ class V2ImuNavigationPlanner:
         if (
             not isinstance(reported_step, (int, float))
             or isinstance(reported_step, bool)
-            or not isinstance(reported_limit, (int, float))
-            or isinstance(reported_limit, bool)
         ):
             return False
         step = float(reported_step)
-        limit = float(reported_limit)
-        return isfinite(step) and isfinite(limit) and (step, limit) == (10.0, 35.0)
+        return isfinite(step) and step == 10.0 and reported_limit is None
 
     def _yaw_step_request(self, base: LocalPlan, current_target_deg: float) -> LocalPlan:
         direction = "LEFT" if self._direction < 0 else "RIGHT"
         signed_step = self._yaw_step_deg if self._direction < 0 else -self._yaw_step_deg
-        next_target = max(
-            -self._yaw_limit_deg,
-            min(self._yaw_limit_deg, current_target_deg + signed_step),
-        )
+        next_target = current_target_deg + signed_step
         actual_step = abs(next_target - current_target_deg)
         return base.model_copy(deep=True, update={
             "action": f"V2_YAW_STEP_{direction}", "steering": 0.0, "throttle": 0.0,
@@ -317,12 +306,8 @@ class V2ImuNavigationPlanner:
             f"{actual_step:g}° 제자리회전을 요청합니다.",
         })
 
-    def _advance_plan(self, base: LocalPlan, *, forced_by_yaw_limit: bool) -> LocalPlan:
-        prefix = (
-            f"yaw ±{self._yaw_limit_deg:g}° 한계에 도달해 장애물 표시와 관계없이"
-            if forced_by_yaw_limit
-            else "정지 상태 카메라 재판단에서 회전 회피가 확인되어"
-        )
+    def _advance_plan(self, base: LocalPlan) -> LocalPlan:
+        prefix = "정지 상태 카메라 재판단에서 회전 회피가 확인되어"
         return base.model_copy(deep=True, update={
             "action": "V2_PITCH_ADVANCE", "steering": 0.0,
             "throttle": self._advance_throttle, "selected_sector": 4,

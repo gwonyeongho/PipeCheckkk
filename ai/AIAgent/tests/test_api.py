@@ -23,19 +23,23 @@ from pipecheckkk_ai.models import (
 )
 
 
-def test_cors_allows_c102_frontend_dev_origin() -> None:
+@pytest.mark.parametrize(
+    "origin",
+    ["http://localhost:3000", "https://i15c102.p.ssafy.io"],
+)
+def test_cors_allows_c102_frontend_origins(origin: str) -> None:
     client = TestClient(create_app())
 
     response = client.options(
         "/health",
         headers={
-            "Origin": "http://localhost:3000",
+            "Origin": origin,
             "Access-Control-Request-Method": "GET",
         },
     )
 
     assert response.status_code == 200
-    assert response.headers["access-control-allow-origin"] == "http://localhost:3000"
+    assert response.headers["access-control-allow-origin"] == origin
 
 
 @pytest.mark.parametrize("invalid_distance", [float("nan"), float("inf"), -0.01, True, "0.1"])
@@ -49,8 +53,8 @@ def test_edge_front_distance_parser_preserves_missing_and_finite_values() -> Non
     assert _parse_front_distance(0.10) == pytest.approx(0.10)
 
 
-def test_api_rejects_non_contract_pi_imu_status_before_phase_handling() -> None:
-    with pytest.raises(RuntimeError, match="fixed V2 IMU contract"):
+def test_api_rejects_a_finite_pi_yaw_limit() -> None:
+    with pytest.raises(RuntimeError, match="unlimited-yaw V2 IMU contract"):
         _validate_v2_imu_status(
             {
                 "yawStepDeg": 10.0,
@@ -62,11 +66,11 @@ def test_api_rejects_non_contract_pi_imu_status_before_phase_handling() -> None:
         )
 
 
-def test_api_accepts_exact_pi_imu_motion_contract() -> None:
+def test_api_accepts_exact_unlimited_yaw_pi_imu_motion_contract() -> None:
     _validate_v2_imu_status(
         {
             "yawStepDeg": 10.0,
-            "yawLimitDeg": 35.0,
+            "yawLimitDeg": None,
             "pitchStopDeg": 35.0,
             "warningPitchDeg": 34.0,
             "rollStopDeg": 45.0,
@@ -251,6 +255,7 @@ class ApiFakeEdgeClient:
         self.commands: list[dict[str, object]] = []
         self.stop_sequences: list[int] = []
         self.front_distance_m: float | None = 0.5
+        self.ultrasonic_stop_m = 0.0
         self.heartbeat_count = 0
         self.imu_phase = "UNCALIBRATED"
         self.imu_calls: list[str] = []
@@ -262,6 +267,7 @@ class ApiFakeEdgeClient:
             "armed": self.armed,
             "emergencyStop": False,
             "frontDistanceM": self.front_distance_m,
+            "ultrasonicStopM": self.ultrasonic_stop_m,
             "imu": {
                 "available": True,
                 "calibrated": self.imu_phase != "UNCALIBRATED",
@@ -273,7 +279,7 @@ class ApiFakeEdgeClient:
                 "yawDeg": self.yaw_target_deg,
                 "yawTargetDeg": self.yaw_target_deg,
                 "yawStepDeg": 10.0,
-                "yawLimitDeg": 35.0,
+                "yawLimitDeg": None,
             },
         }
 
@@ -566,9 +572,9 @@ def test_autonomy_loop_dispatches_commands_after_start_and_stops_after_completio
         assert edge.armed is False
 
 
-def test_v2_stops_at_ten_centimeters_before_snapshot_and_depth() -> None:
+def test_v2_stops_at_five_centimeters_before_snapshot_and_depth() -> None:
     edge = ApiFakeEdgeClient()
-    edge.front_distance_m = 0.10
+    edge.front_distance_m = 0.05
     order: list[str] = []
     original_stop = edge.stop
 
@@ -595,7 +601,7 @@ def test_v2_stops_at_ten_centimeters_before_snapshot_and_depth() -> None:
 
     with TestClient(app) as client:
         assert client.post(
-            "/api/mission/start", json={"area": "10cm 선행 정지 시험"}
+            "/api/mission/start", json={"area": "5cm 선행 정지 시험"}
         ).status_code == 200
         deadline = time.monotonic() + 1.0
         while len(order) < 2 and time.monotonic() < deadline:
@@ -605,9 +611,9 @@ def test_v2_stops_at_ten_centimeters_before_snapshot_and_depth() -> None:
     assert order[:2] == ["stop", "snapshot"]
 
 
-def test_v2_does_not_prestop_at_eleven_centimeters() -> None:
+def test_v2_does_not_prestop_just_above_five_centimeters() -> None:
     edge = ApiFakeEdgeClient()
-    edge.front_distance_m = 0.11
+    edge.front_distance_m = 0.051
     order: list[str] = []
     original_stop = edge.stop
 
@@ -829,6 +835,7 @@ def test_start_and_blocked_flow_is_exposed_as_truthful_api_state() -> None:
     assert started.status_code == 200
     assert started.json()["state"] == "RUNNING"
     assert started.json()["distanceM"] is None
+    assert started.json()["batteryPercent"] is None
     assert started.json()["controlMode"] == "simulation-no-motor"
 
     failed = client.post(
@@ -947,6 +954,7 @@ def test_complete_and_reset_endpoints_drive_completion_modal_state() -> None:
     assert completed.status_code == 200
     assert completed.json()["state"] == "COMPLETED"
     assert completed.json()["distanceM"] is None
+    assert completed.json()["batteryPercent"] is None
     assert completed.json()["reportAvailable"] is False
     assert client.post("/api/mission/start", json={"area": "다른 관로"}).status_code == 409
 
@@ -1005,7 +1013,7 @@ def test_reset_clears_previous_drive_and_edge_mission_state() -> None:
 
 def test_v2_autonomy_recovers_then_resumes_normal_search_for_next_obstacle() -> None:
     edge = V2CompletingEdgeClient()
-    edge.front_distance_m = 0.10
+    edge.front_distance_m = 0.05
     navigation = NavigationRouter(base=LocalFreeSpacePlanner())
     app = create_app(
         command_bridge=CommandBridge(edge),
@@ -1063,7 +1071,7 @@ def test_v2_autonomy_recovers_then_resumes_normal_search_for_next_obstacle() -> 
 
 def test_v2_starts_imu_recovery_without_a_dedicated_limit_stop() -> None:
     edge = V2CompletingEdgeClient()
-    edge.front_distance_m = 0.10
+    edge.front_distance_m = 0.05
     app = create_app(
         command_bridge=CommandBridge(edge),
         perception_provider=AvoidThenClearPerceptionProvider(),

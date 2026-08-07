@@ -208,5 +208,14 @@ class MissionSnapshot(ApiModel):
     started_at: datetime | None = None
     ended_at: datetime | None = None
     distance_m: float | None = None
+    battery_percent: float | None = None
     report_available: bool = False
     control_mode: str = "simulation-no-motor"
+
+
+class YoloDetection(ApiModel):
+    """YOLO defect detection result."""
+
+    label: str
+    confidence: float = Field(ge=0.0, le=1.0)
+    bbox: list[float]

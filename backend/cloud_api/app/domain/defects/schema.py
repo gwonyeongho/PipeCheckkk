@@ -32,6 +32,9 @@ class ReviewStatus(str, Enum):
 
 
 class DefectCaptureRequest(BaseModel):
+    operation_id: str | None = Field(default=None, min_length=1, max_length=128)
+    event_id: str | None = Field(default=None, min_length=1, max_length=128)
+    detection_index: int | None = Field(default=None, ge=0)
     defect_type: DefectType
     severity: Severity
     confidence: float = Field(default=0.0, ge=0.0, le=1.0)
@@ -90,6 +93,9 @@ class DetectionCaptureRequest(BaseModel):
     결함점수의 **최대값**으로 정해지므로 누락이 곧 등급 왜곡이 된다.
     """
 
+    # 같은 operation의 같은 frame/event를 재전송해도 한 번만 저장하기 위한 안정 키.
+    operation_id: str = Field(min_length=1, max_length=128)
+    event_id: str = Field(min_length=1, max_length=128)
     # `POST /api/media/captures`로 먼저 올린 원본 프레임 경로.
     snapshot_path: str
     approx_position_m: float | None = None
@@ -123,6 +129,9 @@ class DefectReviewUpdateRequest(BaseModel):
 class DefectResponse(BaseModel):
     id: int
     session_id: int
+    operation_id: str | None = None
+    event_id: str | None = None
+    detection_index: int | None = None
     defect_type: DefectType
     severity: Severity
     confidence: float

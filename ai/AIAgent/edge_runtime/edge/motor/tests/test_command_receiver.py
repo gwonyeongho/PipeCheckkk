@@ -1,3 +1,5 @@
+import hashlib
+import hmac
 import json
 from datetime import datetime, timedelta, timezone
 from threading import Thread
@@ -9,7 +11,7 @@ import pytest
 from edge.motor.command_receiver import create_server
 from edge.motor.command_service import EdgeCommandService
 from edge.motor.local_safety import LocalSafetySupervisor
-from edge.motor.server import motor_network_config
+from edge.motor.server import motor_network_config, ultrasonic_stop_m_config
 
 
 class RecordingMotor:
@@ -24,6 +26,52 @@ class RecordingMotor:
 
     def close(self) -> None:
         pass
+
+
+class RecoverPathImu:
+    def __init__(self):
+        self.phase = "READY"
+
+    def status(self):
+        return {"available": True, "calibrated": self.phase != "UNCALIBRATED", "phase": self.phase}
+
+    def start_local_recovery(self, *, now, deadline_s):
+        return {
+            "available": True,
+            "calibrated": True,
+            "phase": "PRIMARY_YAW",
+            "localOperation": "RECOVER_PATH",
+            "operationDeadlineS": deadline_s,
+        }
+
+    def start_yaw_scan_360(self, *, now, deadline_s):
+        self.phase = "YAW_SCAN_360"
+        return {
+            "available": True,
+            "calibrated": True,
+            "phase": self.phase,
+            "localOperation": "YAW_SCAN_360",
+            "operationDeadlineS": deadline_s,
+        }
+
+    def restore_reference_state(self, state, *, now, max_age_s):
+        self.phase = "COMPLETED"
+        return {**self.status(), "referenceRestored": True, "nonce": state["nonce"]}
+
+
+def signed_reference_state() -> dict[str, object]:
+    state: dict[str, object] = {
+        "version": 1,
+        "nonce": "checkpoint-12",
+        "capturedAt": datetime.now(timezone.utc).isoformat(),
+        "phase": "COMPLETED",
+        "relativeYawDeg": 2.9,
+        "relativeRollDeg": -4.9,
+        "relativePitchDeg": 15.0,
+    }
+    canonical = json.dumps(state, sort_keys=True, separators=(",", ":")).encode()
+    state["authTag"] = hmac.new(b"secret", canonical, hashlib.sha256).hexdigest()
+    return state
 
 
 def post(base: str, path: str, body: dict[str, object] | None = None, token: str = "secret"):
@@ -158,3 +206,68 @@ def test_server_preserves_explicit_pi_lan_bind_and_laptop_cidr(monkeypatch) -> N
         "192.168.100.246",
         ("192.168.100.50/32",),
     )
+
+
+def test_server_reads_five_centimeter_ultrasonic_stop_from_environment(monkeypatch) -> None:
+    monkeypatch.setenv("PIPECHECKKK_ULTRASONIC_STOP_M", "0.05")
+
+    assert ultrasonic_stop_m_config() == 0.05
+
+
+def test_http_receiver_exposes_dedicated_recover_path_atomic_start() -> None:
+    service = EdgeCommandService(
+        LocalSafetySupervisor(RecordingMotor()),
+        token="secret",
+        imu=RecoverPathImu(),
+    )
+    server = create_server(service, host="127.0.0.1", port=0)
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base = f"http://127.0.0.1:{server.server_address[1]}"
+    try:
+        status, response = post(
+            base, "/recover-path", {"deadlineSeconds": 55.0}
+        )
+
+        assert status == 202
+        assert response["phase"] == "PRIMARY_YAW"
+        assert response["localOperation"] == "RECOVER_PATH"
+        assert post(base, "/recover-path", token="wrong")[0] == 401
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+
+
+def test_http_receiver_exposes_reference_restore_and_yaw_scan_routes(tmp_path) -> None:
+    imu = RecoverPathImu()
+    imu.phase = "UNCALIBRATED"
+    service = EdgeCommandService(
+        LocalSafetySupervisor(RecordingMotor()),
+        token="secret",
+        imu=imu,
+        reference_nonce_store=tmp_path / "reference-nonces.json",
+    )
+    server = create_server(service, host="127.0.0.1", port=0)
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base = f"http://127.0.0.1:{server.server_address[1]}"
+    try:
+        restored_status, restored = post(
+            base,
+            "/imu/reference/restore",
+            signed_reference_state(),
+        )
+        scan_status, scan = post(
+            base, "/yaw-scan-360", {"deadlineSeconds": 45.0}
+        )
+
+        assert restored_status == 200
+        assert restored["referenceRestored"] is True
+        assert scan_status == 202
+        assert scan["phase"] == "YAW_SCAN_360"
+        assert post(base, "/yaw-scan-360", token="wrong")[0] == 401
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)

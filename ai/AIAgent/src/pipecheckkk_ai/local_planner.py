@@ -23,6 +23,7 @@ class LocalFreeSpacePlanner:
         minimum_moving_throttle: float = 0.12,
         escape_risk_threshold: float = 0.50,
         escape_throttle: float = 0.50,
+        ultrasonic_stop_m: float = 0.05,
     ) -> None:
         if not 0 < ema_alpha <= 1:
             raise ValueError("ema_alpha must be in (0, 1]")
@@ -37,6 +38,7 @@ class LocalFreeSpacePlanner:
         self.minimum_moving_throttle = minimum_moving_throttle
         self.escape_risk_threshold = escape_risk_threshold
         self.escape_throttle = escape_throttle
+        self.ultrasonic_stop_m = ultrasonic_stop_m
         self._smoothed_profile: list[float] | None = None
         self._previous_steering = 0.0
 
@@ -56,7 +58,7 @@ class LocalFreeSpacePlanner:
         if ultrasonic_distance_m is not None and (
             not isfinite(ultrasonic_distance_m)
             or ultrasonic_distance_m < 0.0
-            or ultrasonic_distance_m <= 0.10
+            or ultrasonic_distance_m <= self.ultrasonic_stop_m
         ):
             return LocalPlan(
                 action="STOP",
@@ -67,7 +69,10 @@ class LocalFreeSpacePlanner:
                 selected_sector=candidate_count // 2,
                 candidate_scores=[0.0] * candidate_count,
                 smoothed_free_space=smoothed,
-                reason="초음파 값이 invalid이거나 0.10m hard-stop 범위여서 안전 정지합니다.",
+                reason=(
+                    "초음파 값이 invalid이거나 "
+                    f"{self.ultrasonic_stop_m:.2f}m hard-stop 범위여서 안전 정지합니다."
+                ),
             )
         positions = [
             -1.0 + (2.0 * index / (candidate_count - 1))

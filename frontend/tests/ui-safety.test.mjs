@@ -26,6 +26,98 @@ test('unimplemented features are visibly identified without a sample report labe
   assert.doesNotMatch(monitor, /보고서 생성 미연동/)
 })
 
+test('priority inspection start triggers the existing Hermes VL relay without changing the UI', async () => {
+  const [app, priorityMap] = await Promise.all([
+    source('src/App.tsx'),
+    source('src/components/PriorityMap.tsx'),
+  ])
+
+  assert.match(app, /fetch\(`\$\{AGENT_API_URL\}\/api\/hermes\/start`/)
+  assert.doesNotMatch(app, /fetch\(`\$\{AGENT_API_URL\}\/api\/mission\/start`/)
+  assert.match(priorityMap, /onStartInspection:[\s\S]{0,100}districtId\?: number/)
+  assert.match(priorityMap, /scoreByCode\.get\(selectedDongData\.sgg_code\)\?\.district_id/)
+  assert.match(app, /if \(!sectionName \|\| districtId === undefined\)/)
+})
+
+test('dashboard connects only stop and finish while return and manual controls stay inert', async () => {
+  const app = await source('src/App.tsx')
+  const controls = app.slice(app.indexOf('function ControlPanel'), app.indexOf('function DonutChart'))
+
+  assert.match(app, /fetch\(`\$\{AGENT_API_URL\}\/api\/hermes\/stop`/)
+  assert.doesNotMatch(controls, /onAction\('running'\)/)
+  assert.doesNotMatch(controls, /onAction\('returning'\)/)
+  assert.match(controls, /className="control-btn return" disabled/)
+  assert.match(controls, /className="direction-up"[^>]*disabled/)
+  assert.match(controls, /className="direction-left"[^>]*disabled/)
+  assert.match(controls, /className="direction-right"[^>]*disabled/)
+  assert.match(controls, /className="direction-down"[^>]*disabled/)
+})
+
+test('dashboard defects are isolated to the newly created session and deduplicated', async () => {
+  const app = await source('src/App.tsx')
+
+  assert.match(app, /sessionId\?: string \| number/)
+  assert.match(app, /configuredInspection\?\.sessionId !== undefined[\s\S]{0,160}sessions\.find\(\(candidate\) => String\(candidate\.id\) === String\(configuredInspection\.sessionId\)\)[\s\S]{0,40}: sessions\[0\]/)
+  assert.match(app, /configuredInspection\.sessionId === undefined \|\| configuredInspection\.operationId === undefined/)
+  const submit = app.slice(app.indexOf('const submitInspectionSetup'), app.indexOf('// 고른 점검 위치'))
+  assert.ok(submit.indexOf('setDefects([])') >= 0)
+  assert.ok(submit.indexOf('setDefects([])') < submit.indexOf('handleRobotAction('))
+  assert.match(app, /const seenDefectKeys = new Set<string>\(\)/)
+  assert.match(app, /operation_id[\s\S]{0,120}event_id[\s\S]{0,120}detection_index/)
+  assert.match(app, /JSON\.stringify\(\[String\(row\.operation_id\), String\(row\.event_id\), Number\(row\.detection_index\)\]\)/)
+})
+
+test('dashboard camera and status continuously read the deployed EC2 Agent telemetry', async () => {
+  const app = await source('src/App.tsx')
+
+  assert.match(app, /agent\/yolo-frame\.jpg/)
+  assert.match(app, /window\.setInterval\(\(\) => setFrameRevision/)
+  const cameraFeed = app.slice(app.indexOf('function CameraFeed'), app.indexOf('function DetectionSummary'))
+  assert.doesNotMatch(cameraFeed, /inspectionActive/)
+  assert.match(cameraFeed, /frameReady && sessionId !== undefined && operationId/)
+  assert.match(cameraFeed, /session_id=\$\{encodeURIComponent\(String\(sessionId\)\)\}/)
+  assert.match(cameraFeed, /operation_id=\$\{encodeURIComponent\(operationId\)\}/)
+  assert.match(cameraFeed, /refreshedFrameUrl && <img/)
+  const loadAgentData = app.slice(app.indexOf('const loadAgentData'), app.indexOf('useEffect(() => {\n    void loadCloudData'))
+  assert.match(loadAgentData, /API_BASE_URL.*agent\/telemetry/)
+  assert.doesNotMatch(loadAgentData, /AGENT_API_URL/)
+  assert.match(loadAgentData, /hermesState === 'COMPLETED' \|\| missionState === 'COMPLETED'/)
+  assert.match(loadAgentData, /hermesState === 'STOPPED' \|\| missionState === 'STOPPED'/)
+  assert.match(loadAgentData, /\['ERROR', 'FAILED', 'BLOCKED', 'ABORTED'\]/)
+  assert.match(loadAgentData, /telemetryMatchesInspection/)
+  assert.match(loadAgentData, /String\(telemetrySessionId\) === String\(expectedSessionId\)/)
+  assert.match(loadAgentData, /String\(telemetryOperationId\) === String\(expectedOperationId\)/)
+  assert.match(loadAgentData, /if \(!telemetryMatchesInspection\)[\s\S]{0,120}setAgentLive\(\{\}\)/)
+  assert.match(loadAgentData, /Date\.now\(\) - telemetryUpdatedAt > 15_000/)
+  assert.match(loadAgentData, /requestId === agentRequestRef\.current/)
+  assert.match(loadAgentData, /if \(!requestIsCurrent\(\)\) return/)
+  assert.match(app, /const merged: LiveData = configuredInspection \? \{\} : \{ \.\.\.serverLive \}/)
+  assert.match(loadAgentData, /catch \(error\)[\s\S]{0,100}setAgentLive\(\{\}\)[\s\S]{0,100}setAiSummary\(idleAiSummary\(\)\)/)
+  assert.doesNotMatch(loadAgentData, /setAgentLive\(\(current\)/)
+  const submit = app.slice(app.indexOf('const submitInspectionSetup'), app.indexOf('// 고른 점검 위치'))
+  assert.match(submit, /setAgentLive\(\{\}\)/)
+  assert.match(submit, /setAiSummary\(idleAiSummary\(\)\)/)
+  assert.match(submit, /previousMissionStateRef\.current = undefined/)
+
+  const completion = app.slice(app.indexOf('const autonomousCompletionInFlightRef'), app.indexOf('// 미션 초기화'))
+  const cloudComplete = completion.indexOf("body: JSON.stringify({ status: 'COMPLETED' })")
+  const openResult = completion.indexOf('setInspectionResultOpen(true)', cloudComplete)
+  assert.ok(cloudComplete >= 0)
+  assert.ok(openResult > cloudComplete)
+  assert.match(completion, /for \(let attempt = 0; attempt < 3; attempt \+= 1\)/)
+  assert.doesNotMatch(completion, /previous === undefined/)
+  assert.doesNotMatch(completion, /wasActive/)
+
+  const cloudPolling = app.slice(app.indexOf('const loadCloudData'), app.indexOf('const loadAgentData'))
+  assert.match(cloudPolling, /requestId === cloudRequestRef\.current/)
+  assert.match(cloudPolling, /if \(!requestIsCurrent\(\)\) return/)
+
+  const agentStop = submit.indexOf("fetch(`${AGENT_API_URL}/api/hermes/stop`")
+  const cloudAbort = submit.indexOf("body: JSON.stringify({ status: 'ABORTED' })")
+  assert.ok(agentStop >= 0)
+  assert.ok(cloudAbort > agentStop)
+})
+
 test('realtime dashboard is driven by the integrated agent canonical state', async () => {
   const monitor = await source('src/components/RealTimeMonitor.tsx')
 

@@ -1,10 +1,12 @@
+import json
 from datetime import datetime, timezone
 from pathlib import Path
 
-from fastapi import APIRouter, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pymongo import DESCENDING, ReturnDocument
 
 from app.core.config import get_settings
+from app.core.agent_auth import require_agent_publish_key
 from app.db.sequence import get_next_sequence
 from app.domain.defects.cropping import (
     Box,
@@ -61,6 +63,31 @@ async def update_session_defect_summary(database, session_id: int, severity: Sev
     )
 
 
+async def account_detection_summary_once(
+    database,
+    session_id: int,
+    event_filter: dict[str, object],
+    severity: Severity,
+) -> None:
+    """Atomically count a stable detection identity exactly once in its session."""
+    identity = json.dumps(
+        [event_filter[key] for key in ("operation_id", "event_id", "detection_index")],
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+    severity_field = {
+        Severity.CRITICAL: "defect_summary.critical",
+        Severity.WARNING: "defect_summary.warning",
+    }.get(severity, "defect_summary.normal")
+    await database.sessions.update_one(
+        {"id": session_id, "counted_detection_keys": {"$ne": identity}},
+        {
+            "$addToSet": {"counted_detection_keys": identity},
+            "$inc": {"defect_summary.total": 1, severity_field: 1},
+        },
+    )
+
+
 @router.get("/sessions/{session_id}/defects", response_model=list[DefectResponse])
 async def get_session_defects(session_id: int, request: Request) -> list[DefectResponse]:
     database = request.app.state.database
@@ -77,6 +104,7 @@ async def get_session_defects(session_id: int, request: Request) -> list[DefectR
     "/sessions/{session_id}/captures",
     response_model=DefectResponse,
     status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(require_agent_publish_key)],
 )
 async def create_capture_defect(
     session_id: int,
@@ -89,10 +117,31 @@ async def create_capture_defect(
     if session_document is None:
         raise HTTPException(status_code=404, detail="세션을 찾을 수 없습니다.")
 
-    defect_id = await get_next_sequence(database=database, sequence_name="defects")
+    operation_id = payload.operation_id or "legacy-capture"
+    event_id = payload.event_id or json.dumps(
+        [payload.snapshot_path, payload.defect_type.value],
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+    detection_index = payload.detection_index if payload.detection_index is not None else 0
+    event_filter = {
+        "session_id": session_id,
+        "operation_id": operation_id,
+        "event_id": event_id,
+        "detection_index": detection_index,
+    }
+    existing = await database.defects.find_one(event_filter)
+    defect_id = (
+        existing["id"]
+        if existing is not None
+        else await get_next_sequence(database=database, sequence_name="defects")
+    )
     document = {
         "id": defect_id,
         "session_id": session_id,
+        "operation_id": operation_id,
+        "event_id": event_id,
+        "detection_index": detection_index,
         "defect_type": payload.defect_type.value,
         "severity": payload.severity.value,
         "confidence": payload.confidence,
@@ -104,9 +153,18 @@ async def create_capture_defect(
         "detected_at": payload.detected_at or datetime.now(timezone.utc),
     }
 
-    await database.defects.insert_one(document)
-    await update_session_defect_summary(database, session_id, payload.severity)
-    return convert_defect(document)
+    await database.defects.update_one(
+        event_filter,
+        {"$setOnInsert": document},
+        upsert=True,
+    )
+    persisted = await database.defects.find_one(event_filter)
+    if persisted is None:
+        raise HTTPException(status_code=500, detail="결함 저장 확인에 실패했습니다.")
+    await account_detection_summary_once(
+        database, session_id, event_filter, Severity(persisted["severity"])
+    )
+    return convert_defect(persisted)
 
 
 def resolve_detections(payload: DetectionCaptureRequest) -> list[DetectionItem]:
@@ -176,6 +234,9 @@ def build_detection_documents(
             {
                 "id": defect_id,
                 "session_id": session_id,
+                "operation_id": payload.operation_id,
+                "event_id": payload.event_id,
+                "detection_index": index,
                 "defect_type": item.defect_type.value,
                 "severity": severity.value,
                 "confidence": item.confidence,
@@ -196,6 +257,7 @@ def build_detection_documents(
     "/sessions/{session_id}/detections",
     response_model=list[DefectResponse],
     status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(require_agent_publish_key)],
 )
 async def create_detection_defects(
     session_id: int,
@@ -218,6 +280,29 @@ async def create_detection_defects(
     except ValueError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
 
+    event_filters = [
+        {
+            "session_id": session_id,
+            "operation_id": payload.operation_id,
+            "event_id": payload.event_id,
+            "detection_index": index,
+        }
+        for index in range(len(items))
+    ]
+    existing_documents = [
+        await database.defects.find_one(event_filter) for event_filter in event_filters
+    ]
+    if all(document is not None for document in existing_documents):
+        for event_filter, document in zip(event_filters, existing_documents):
+            assert document is not None
+            await account_detection_summary_once(
+                database,
+                session_id,
+                event_filter,
+                Severity(document["severity"]),
+            )
+        return [convert_defect(document) for document in existing_documents if document is not None]
+
     # media_root 밖을 가리키는 경로를 막는다.
     resolved = resolve_media_file(payload.snapshot_path)
     if resolved is None:
@@ -239,14 +324,25 @@ async def create_detection_defects(
     except Exception as error:
         raise HTTPException(status_code=500, detail=f"크롭 생성 실패: {error}") from error
 
-    await database.defects.insert_many(documents)
-    # 세션 집계는 **저장된 문서의 심각도**로 센다. 탐지 항목에서 다시 계산하면
-    # 계산 규칙이 두 곳에 생겨 집계와 문서가 어긋날 수 있다.
-    for document in documents:
-        await update_session_defect_summary(
-            database, session_id, Severity(document["severity"])
+    persisted_documents: list[dict] = []
+    for event_filter, document in zip(event_filters, documents):
+        await database.defects.update_one(
+            event_filter,
+            {"$setOnInsert": document},
+            upsert=True,
         )
-    return [convert_defect(document) for document in documents]
+        persisted = await database.defects.find_one(event_filter)
+        if persisted is None:
+            raise HTTPException(status_code=500, detail="결함 저장 확인에 실패했습니다.")
+        persisted_documents.append(persisted)
+        # 결함 저장 뒤 summary 갱신이 실패해도 재시도 시 atomic identity 조건으로 복구된다.
+        await account_detection_summary_once(
+            database,
+            session_id,
+            event_filter,
+            Severity(persisted["severity"]),
+        )
+    return [convert_defect(document) for document in persisted_documents]
 
 
 @router.patch("/defects/{defect_id}", response_model=DefectResponse)

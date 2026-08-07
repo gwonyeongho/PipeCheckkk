@@ -1,4 +1,7 @@
 from datetime import datetime, timedelta, timezone
+import hashlib
+import hmac
+import json
 from threading import Event, Thread
 
 import pytest
@@ -60,10 +63,48 @@ class FakeImuController:
         self.phase = "PRIMARY_YAW"
         return self.status()
 
+    def start_local_recovery(self, *, now, deadline_s):
+        self.calls.append(("recover_path", deadline_s))
+        self.phase = "PRIMARY_YAW"
+        return {
+            **self.status(),
+            "localOperation": "RECOVER_PATH",
+            "operationDeadlineS": deadline_s,
+        }
+
+    def start_yaw_scan_360(self, *, now, deadline_s):
+        self.calls.append(("yaw_scan_360", deadline_s))
+        self.phase = "YAW_SCAN_360"
+        return {
+            **self.status(),
+            "localOperation": "YAW_SCAN_360",
+            "operationDeadlineS": deadline_s,
+        }
+
+    def restore_reference_state(self, state, *, now, max_age_s):
+        self.calls.append(("restore_reference", state["nonce"]))
+        self.phase = "COMPLETED"
+        return {**self.status(), "referenceRestored": True}
+
     def reset(self):
         self.calls.append(("reset", None))
         self.phase = "UNCALIBRATED"
         return self.status()
+
+
+def signed_reference_state(token: str = "secret") -> dict[str, object]:
+    state: dict[str, object] = {
+        "version": 1,
+        "nonce": "checkpoint-12",
+        "capturedAt": "2026-07-23T00:00:00+00:00",
+        "phase": "COMPLETED",
+        "relativeYawDeg": 2.9,
+        "relativeRollDeg": -4.9,
+        "relativePitchDeg": 15.0,
+    }
+    canonical = json.dumps(state, sort_keys=True, separators=(",", ":")).encode()
+    state["authTag"] = hmac.new(token.encode(), canonical, hashlib.sha256).hexdigest()
+    return state
 
 
 class LimitSensor:
@@ -206,6 +247,40 @@ def test_imu_control_endpoints_are_authenticated_and_visible_in_health() -> None
     assert service.imu_reset("secret")[1]["phase"] == "UNCALIBRATED"
 
 
+def test_recover_path_is_one_authenticated_atomic_start_without_prior_arm() -> None:
+    motor = RecordingMotor()
+    imu = FakeImuController()
+    imu.phase = "READY"
+    safety = LocalSafetySupervisor(motor)
+    service = EdgeCommandService(safety, token="secret", imu=imu)
+
+    assert service.recover_path("wrong", {"deadlineSeconds": 45.0})[0] == 401
+    status, response = service.recover_path("secret", {"deadlineSeconds": 45.0})
+
+    assert status == 202
+    assert response["phase"] == "PRIMARY_YAW"
+    assert response["localOperation"] == "RECOVER_PATH"
+    assert imu.calls == [("recover_path", 45.0)]
+
+
+@pytest.mark.parametrize("deadline", [0, -1, 60.001, float("nan"), "60"])
+def test_recover_path_rejects_invalid_deadline_fail_closed(deadline) -> None:
+    motor = RecordingMotor()
+    imu = FakeImuController()
+    imu.phase = "READY"
+    safety = LocalSafetySupervisor(motor)
+    service = EdgeCommandService(safety, token="secret", imu=imu)
+
+    status, response = service.recover_path(
+        "secret", {"deadlineSeconds": deadline}
+    )
+
+    assert status == 400
+    assert response["reason"] == "INVALID_RECOVER_PATH_DEADLINE"
+    assert safety.armed is False
+    assert imu.calls == []
+
+
 def test_late_v2_advance_after_pitch_limit_is_absorbed_as_stop() -> None:
     now = datetime(2026, 8, 4, tzinfo=timezone.utc)
     motor = RecordingMotor()
@@ -283,3 +358,156 @@ def test_imu_limit_transition_cannot_race_with_stale_http_motion_apply(
     assert result[0][1]["appliedLeftSpeed"] == 0.0
     assert result[0][1]["appliedRightSpeed"] == 0.0
     assert motor.applied == []
+
+
+def test_yaw_scan_360_is_authenticated_bounded_and_admitted_from_completed() -> None:
+    motor = RecordingMotor()
+    imu = FakeImuController()
+    imu.phase = "COMPLETED"
+    safety = LocalSafetySupervisor(motor)
+    service = EdgeCommandService(safety, token="secret", imu=imu)
+
+    assert service.yaw_scan_360("wrong", {"deadlineSeconds": 60.0})[0] == 401
+    status, response = service.yaw_scan_360("secret", {"deadlineSeconds": 60.0})
+
+    assert status == 202
+    assert response["phase"] == "YAW_SCAN_360"
+    assert response["localOperation"] == "YAW_SCAN_360"
+    assert imu.calls == [("yaw_scan_360", 60.0)]
+
+
+@pytest.mark.parametrize("deadline", [0, -1, 60.001, float("nan"), "60"])
+def test_yaw_scan_360_rejects_invalid_deadline_fail_closed(deadline) -> None:
+    motor = RecordingMotor()
+    imu = FakeImuController()
+    imu.phase = "COMPLETED"
+    safety = LocalSafetySupervisor(motor)
+    service = EdgeCommandService(safety, token="secret", imu=imu)
+
+    status, response = service.yaw_scan_360("secret", {"deadlineSeconds": deadline})
+
+    assert status == 400
+    assert response["reason"] == "INVALID_YAW_SCAN_360_DEADLINE"
+    assert safety.armed is False
+    assert imu.calls == []
+
+
+def test_reference_restore_is_authenticated_and_only_allowed_disarmed_uncalibrated(tmp_path) -> None:
+    motor = RecordingMotor()
+    imu = FakeImuController()
+    safety = LocalSafetySupervisor(motor)
+    service = EdgeCommandService(
+        safety,
+        token="secret",
+        imu=imu,
+        reference_nonce_store=tmp_path / "reference-nonces.json",
+    )
+    state = signed_reference_state()
+
+    assert service.imu_restore_reference("wrong", state)[0] == 401
+    status, response = service.imu_restore_reference("secret", state)
+
+    assert status == 200
+    assert response["phase"] == "COMPLETED"
+    assert response["referenceRestored"] is True
+    assert imu.calls == [("restore_reference", "checkpoint-12")]
+
+    safety.arm()
+    assert service.imu_restore_reference("secret", state)[0] == 409
+
+
+@pytest.mark.parametrize(
+    ("field", "tampered"),
+    [
+        ("version", 2),
+        ("nonce", "checkpoint-13"),
+        ("capturedAt", "2026-07-23T00:00:01+00:00"),
+        ("phase", "READY"),
+        ("relativeYawDeg", 3.0),
+        ("relativeRollDeg", -5.0),
+        ("relativePitchDeg", 15.1),
+        ("authTag", "0" * 64),
+    ],
+)
+def test_reference_restore_rejects_each_tampered_transfer_field(
+    tmp_path, field, tampered
+) -> None:
+    imu = FakeImuController()
+    service = EdgeCommandService(
+        LocalSafetySupervisor(RecordingMotor()),
+        token="secret",
+        imu=imu,
+        reference_nonce_store=tmp_path / "reference-nonces.json",
+    )
+    state = signed_reference_state()
+    state[field] = tampered
+
+    status, response = service.imu_restore_reference("secret", state)
+
+    assert status == 400
+    assert response["reason"] == "INVALID_REFERENCE_AUTH"
+    assert imu.calls == []
+
+
+def test_reference_restore_rejects_missing_auth_tag(tmp_path) -> None:
+    imu = FakeImuController()
+    service = EdgeCommandService(
+        LocalSafetySupervisor(RecordingMotor()),
+        token="secret",
+        imu=imu,
+        reference_nonce_store=tmp_path / "reference-nonces.json",
+    )
+    state = signed_reference_state()
+    del state["authTag"]
+
+    status, response = service.imu_restore_reference("secret", state)
+
+    assert status == 400
+    assert response["reason"] == "INVALID_REFERENCE_AUTH"
+    assert imu.calls == []
+
+
+def test_reference_nonce_is_consumed_across_service_restarts(tmp_path) -> None:
+    store = tmp_path / "reference-nonces.json"
+    first_imu = FakeImuController()
+    first = EdgeCommandService(
+        LocalSafetySupervisor(RecordingMotor()),
+        token="secret",
+        imu=first_imu,
+        reference_nonce_store=store,
+    )
+    state = signed_reference_state()
+
+    assert first.imu_restore_reference("secret", state)[0] == 200
+    assert store.stat().st_mode & 0o777 == 0o600
+
+    second_imu = FakeImuController()
+    second = EdgeCommandService(
+        LocalSafetySupervisor(RecordingMotor()),
+        token="secret",
+        imu=second_imu,
+        reference_nonce_store=store,
+    )
+    status, response = second.imu_restore_reference("secret", state)
+
+    assert status == 409
+    assert response["reason"] == "REFERENCE_NONCE_REPLAYED"
+    assert second_imu.calls == []
+
+
+def test_reference_restore_fails_closed_when_nonce_cannot_be_persisted(tmp_path) -> None:
+    store = tmp_path / "store-is-a-directory"
+    store.mkdir()
+    imu = FakeImuController()
+    service = EdgeCommandService(
+        LocalSafetySupervisor(RecordingMotor()),
+        token="secret",
+        imu=imu,
+        reference_nonce_store=store,
+    )
+
+    status, response = service.imu_restore_reference("secret", signed_reference_state())
+
+    assert status == 409
+    assert response["reason"] == "REFERENCE_NONCE_PERSISTENCE_FAILED"
+    assert imu.calls == []
