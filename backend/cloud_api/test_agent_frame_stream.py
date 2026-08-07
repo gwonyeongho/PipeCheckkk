@@ -64,9 +64,9 @@ def test_stream_accepts_only_bounded_jpeg(frame: bytes, valid: bool) -> None:
     assert valid_jpeg_frame(frame) is valid
 
 
-def test_websocket_relay_forwards_publisher_binary_to_viewer(monkeypatch) -> None:
+def test_websocket_relay_accepts_keyless_publisher_and_forwards_binary() -> None:
     class PublisherSocket:
-        headers = {"x-agent-publish-key": "secret"}
+        headers: dict[str, str] = {}
 
         def __init__(self) -> None:
             self.accepted = False
@@ -85,7 +85,6 @@ def test_websocket_relay_forwards_publisher_binary_to_viewer(monkeypatch) -> Non
             return {"type": "websocket.receive", "bytes": b"\xff\xd8live\xff\xd9"}
 
     async def scenario() -> tuple[bool, bytes]:
-        monkeypatch.setattr(frame_stream, "agent_publish_key_is_valid", lambda key: key == "secret")
         viewer_queue = await frame_stream.frame_hub.subscribe()
         publisher = PublisherSocket()
         try:
@@ -97,33 +96,7 @@ def test_websocket_relay_forwards_publisher_binary_to_viewer(monkeypatch) -> Non
     assert asyncio.run(scenario()) == (True, b"\xff\xd8live\xff\xd9")
 
 
-def test_websocket_relay_rejects_invalid_publisher_key(monkeypatch) -> None:
-    class RejectedSocket:
-        headers = {"x-agent-publish-key": "wrong"}
-
-        def __init__(self) -> None:
-            self.closed_code: int | None = None
-
-        async def close(self, *, code: int) -> None:
-            self.closed_code = code
-
-    async def scenario() -> int | None:
-        monkeypatch.setattr(frame_stream, "agent_publish_key_is_valid", lambda _key: False)
-        websocket = RejectedSocket()
-        await frame_stream.publish_frame_stream(cast(Any, websocket))
-        return websocket.closed_code
-
-    assert asyncio.run(scenario()) == 1008
-
-
-def test_websocket_publish_auth_matches_http_when_server_key_is_missing(monkeypatch) -> None:
-    """서버 키가 없을 때 WebSocket 도 HTTP 와 **같은** 판정을 해야 한다.
-
-    한쪽만 열어 두면 텔레메트리는 올라오는데 영상만 안 나오는, 원인을 찾기 어려운
-    상태가 된다. 임시 완화의 배경은
-    `test_agent_telemetry.test_agent_publish_without_server_key_allows_configured_agent`
-    주석 참고.
-    """
+def test_http_agent_auth_allows_configured_agent_when_server_key_is_missing(monkeypatch) -> None:
     monkeypatch.setattr(
         agent_auth,
         "get_settings",
@@ -133,9 +106,9 @@ def test_websocket_publish_auth_matches_http_when_server_key_is_missing(monkeypa
     assert agent_auth.agent_publish_key_is_valid("") is False
 
 
-def test_publisher_text_message_closes_with_unsupported_data(monkeypatch) -> None:
+def test_publisher_text_message_closes_with_unsupported_data() -> None:
     class TextPublisherSocket:
-        headers = {"x-agent-publish-key": "secret"}
+        headers: dict[str, str] = {}
 
         def __init__(self) -> None:
             self.closed_code: int | None = None
@@ -150,7 +123,6 @@ def test_publisher_text_message_closes_with_unsupported_data(monkeypatch) -> Non
             self.closed_code = code
 
     async def scenario() -> int | None:
-        monkeypatch.setattr(frame_stream, "agent_publish_key_is_valid", lambda _key: True)
         websocket = TextPublisherSocket()
         await frame_stream.publish_frame_stream(cast(Any, websocket))
         return websocket.closed_code

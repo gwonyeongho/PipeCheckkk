@@ -33,13 +33,9 @@ class CloudFrameStreamPublisher:
         self,
         *,
         base_url: str,
-        publish_key: str,
         connect: Callable[..., Any] = websockets.connect,
     ) -> None:
-        if not publish_key:
-            raise ValueError("cloud Agent publish key is required")
         self.url = cloud_websocket_url(base_url)
-        self.publish_key = publish_key
         self.connect = connect
         self.pending_frame: asyncio.Queue[bytes] = asyncio.Queue(maxsize=1)
 
@@ -60,7 +56,6 @@ class CloudFrameStreamPublisher:
             try:
                 async with self.connect(
                     self.url,
-                    additional_headers={"X-Agent-Publish-Key": self.publish_key},
                     compression=None,
                     max_size=8 * 1024 * 1024,
                     open_timeout=5,

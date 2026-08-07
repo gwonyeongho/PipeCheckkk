@@ -65,9 +65,8 @@ services:
       # 자격증명이 MONGODB_URL 안에 또 박히지 않게 여기서 조립한다. .env 에는
       # MONGO_USER/MONGO_PASSWORD 만 있으면 된다.
       MONGODB_URL: mongodb://${MONGO_USER}:${MONGO_PASSWORD}@mongodb:27017/sewer_inspection?authSource=admin
-      # Agent telemetry와 WebSocket frame upload는 이 키가 없으면 모두 fail-closed다.
-      # 빈 키로 컨테이너가 떠서 Dashboard 영상만 조용히 끊기는 배포를 막는다.
-      AGENT_PUBLISH_KEY: ${AGENT_PUBLISH_KEY:?infra/docker/.env 에 AGENT_PUBLISH_KEY 를 설정하세요}
+      # 선택값: telemetry 쓰기 인증에만 사용한다. 영상 WebSocket upload는 keyless다.
+      AGENT_PUBLISH_KEY: "${AGENT_PUBLISH_KEY:-}"
     ports:
       - "127.0.0.1:8001:8000"
     volumes:
