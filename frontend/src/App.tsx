@@ -1061,7 +1061,7 @@ function ReportPage({ session, report: initialReport, reports }: { session: Clou
   const [selectedReportId, setSelectedReportId] = useSessionState('pipecheck.report.selected-report', initialReport ? String(initialReport.id) : '');
   // 'summary' = 요약 생성 중(LLM), 'pdf' = PDF 렌더링 중. 단계를 나눠 보여 주는 이유는
   // 둘의 소요 시간이 각각 20~35초 / 23~58초라 어디쯤인지 모르면 멈춘 것처럼 보인다.
-  const [pdfStage, setPdfStage] = useState<'idle' | 'summary' | 'pdf'>('idle');
+  const [pdfStage, setPdfStage] = useState<'idle' | 'pdf'>('idle');
   // 「요약 재생성」은 PDF 흐름과 별개다. 같은 상태를 쓰면 버튼 문구가 서로 바뀐다.
   const [regenerating, setRegenerating] = useState(false);
   const [pdfError, setPdfError] = useState<string | null>(null);
@@ -1101,31 +1101,24 @@ function ReportPage({ session, report: initialReport, reports }: { session: Clou
   const calendarDays = Array.from({ length: leadingDays + daysInMonth }, (_, index) => index < leadingDays ? null : index - leadingDays + 1);
   const calendarDateKey = (day: number) => `${calendarYear}-${String(calendarMonthIndex + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
   const monthReportDays = [...reportDates].filter((date) => date.startsWith(`${calendarYear}-${String(calendarMonthIndex + 1).padStart(2, '0')}`)).length;
-  // 보고서 생성 — 요약을 새로 만들고, HTML 을 먼저 띄운 뒤 PDF 를 받는다.
+  // 「보고서 열기」 — 저장된 요약으로 HTML 을 띄우고, 이어서 PDF 를 받는다.
   //
-  // 세 단계를 **순서대로** 밟는 이유가 있다. PDF 렌더는 사진 3장 기준 23~58초가 걸리고
-  // LLM 요약은 20~35초가 더 붙는다. 한 요청으로 묶으면 1분 넘게 빈 화면만 보게 된다.
-  // HTML 은 저장된 요약을 쓰면 0.07초라, 요약을 먼저 새로 만들어 두면 즉시 띄울 수 있다.
+  // 최초 생성은 점검 종료 팝업이 이미 해 두었으므로 여기서 LLM 을 다시 돌리지 않는다.
+  // 저장된 요약을 쓰면 HTML 이 0.07초에 뜨고, 시간이 걸리는 PDF(사진 5장 기준 약 1분)는
+  // 그 뒤에서 돈다 — 읽을 것은 이미 화면에 있으니 기다림이 체감되지 않는다.
   //
-  // `refresh=true` 는 **1단계에만** 붙인다. 서버의 요약 잠금은 `refresh` 가 켜져 있으면
-  // 재확인을 건너뛰므로, 두 요청에 다 붙이면 LLM 이 두 번 돌고 HTML 과 PDF 의 요약이
-  // 달라진다. 동시에 보내도 같은 문제가 생겨 순차로 처리한다.
-  const generateReport = async () => {
+  // `viewer` 는 호출자가 미리 열어 둔 빈 탭이다. 「요약 재생성」이 끝난 뒤 이 함수를
+  // 부를 때 필요하다. 새 창은 **클릭 처리 중에** 열어야 하는데, await 를 건너온 뒤에
+  // 열면 사용자 동작과의 연결이 끊겨 팝업 차단에 막히기 때문이다.
+  const openReport = async (viewer?: Window | null) => {
     if (!report || pdfStage !== 'idle') return;
     const documentUrl = `${API_BASE_URL}/reports/${report.id}/document`;
-    // 새 창은 **클릭 처리 중에** 열어야 한다. await 뒤에 열면 사용자 동작과의 연결이
-    // 끊겨 팝업 차단에 막힌다. 그래서 빈 창을 먼저 잡아 두고 나중에 주소를 넣는다.
-    const viewer = window.open('', '_blank');
+    const target = viewer ?? window.open('', '_blank');
+    if (target) target.location.href = documentUrl;
+
     setPdfError(null);
-    setPdfStage('summary');
+    setPdfStage('pdf');
     try {
-      const refreshed = await fetch(`${documentUrl}?refresh=true`);
-      if (!refreshed.ok) throw new Error('보고서 요약 생성에 실패했습니다.');
-
-      // 요약이 저장됐으므로 이 요청은 즉시 끝난다.
-      if (viewer) viewer.location.href = documentUrl;
-
-      setPdfStage('pdf');
       const response = await fetch(`${documentUrl}.pdf`);
       if (!response.ok) throw new Error('PDF 렌더링에 실패했습니다.');
       const blobUrl = URL.createObjectURL(await response.blob());
@@ -1137,34 +1130,33 @@ function ReportPage({ session, report: initialReport, reports }: { session: Clou
       link.remove();
       URL.revokeObjectURL(blobUrl);
     } catch (error) {
-      // 창을 열어 둔 채 실패하면 빈 탭이 남는다. 닫아 준다.
-      if (viewer && viewer.location.href === 'about:blank') viewer.close();
-      setPdfError(error instanceof Error ? error.message : '보고서 생성에 실패했습니다.');
+      // HTML 은 이미 떠 있다. PDF 만 실패했다는 것을 알린다.
+      setPdfError(error instanceof Error ? error.message : 'PDF 렌더링에 실패했습니다.');
     } finally {
       setPdfStage('idle');
     }
   };
-  // 「보고서 열기」 — 저장된 요약을 그대로 쓴다. LLM 을 돌리지 않아 즉시 뜬다.
-  // 이미 만들어 둔 보고서를 다시 보려고 PDF 흐름을 통째로 태울 이유가 없다.
-  const openReport = () => {
-    if (!report) return;
-    window.open(`${API_BASE_URL}/reports/${report.id}/document`, '_blank');
-  };
 
-  // 「요약 재생성」 — LLM 만 다시 돌려 저장해 둔다. 새 탭도 PDF 도 만들지 않는다.
-  // 판독이 마음에 안 들 때 문장만 다시 뽑는 용도다.
+  // 「요약 재생성」 — LLM 을 다시 돌려 문장을 새로 뽑고, 끝나면 보고서를 열어 준다.
+  // 판독이 실패했거나 문장이 마음에 안 들 때 쓴다. 다시 뽑아 놓고 결과를 안 보여 주면
+  // 사용자가 버튼을 한 번 더 눌러야 하므로, 여기서 이어서 연다.
   const regenerateSummary = async () => {
     if (!report || regenerating || pdfStage !== 'idle') return;
+    // 재생성이 끝난 **뒤에** 열어야 새 문장이 담긴다. 창은 지금 잡아 둔다(팝업 차단).
+    const viewer = window.open('', '_blank');
     setPdfError(null);
     setRegenerating(true);
     try {
       const response = await fetch(`${API_BASE_URL}/reports/${report.id}/document?refresh=true`);
       if (!response.ok) throw new Error('요약 재생성에 실패했습니다.');
     } catch (error) {
+      if (viewer) viewer.close();   // 빈 탭을 남기지 않는다
       setPdfError(error instanceof Error ? error.message : '요약 재생성에 실패했습니다.');
-    } finally {
       setRegenerating(false);
+      return;
     }
+    setRegenerating(false);
+    await openReport(viewer);
   };
 
   const defectTypeCountMap = reportDefects.reduce<Record<string, number>>((counts, defect) => {
@@ -1229,11 +1221,9 @@ function ReportPage({ session, report: initialReport, reports }: { session: Clou
           )}
         </div>
 
-        <button className="primary-button three-d-generate" disabled={!report || pdfStage !== 'idle'} onClick={() => void generateReport()}>{pdfStage === 'summary' ? '요약 생성 중…' : pdfStage === 'pdf' ? 'PDF 렌더링 중…' : '보고서 생성'}</button>
-        <div className="three-d-generate-more">
-          <button type="button" className="outline-button" disabled={!report} onClick={openReport}>보고서 열기</button>
-          <button type="button" className="outline-button" disabled={!report || regenerating || pdfStage !== 'idle'} onClick={() => void regenerateSummary()}>{regenerating ? '재생성 중…' : '요약 재생성'}</button>
-        </div>
+        {/* 최초 생성은 점검 종료 팝업이 이미 했다. 여기서는 열어 보거나 다시 뽑는다. */}
+        <button className="primary-button three-d-generate" disabled={!report || regenerating || pdfStage !== 'idle'} onClick={() => void openReport()}>{pdfStage === 'pdf' ? 'PDF 렌더링 중…' : '보고서 열기'}</button>
+        <button type="button" className="outline-button three-d-generate" disabled={!report || regenerating || pdfStage !== 'idle'} onClick={() => void regenerateSummary()}>{regenerating ? '재생성 중…' : '요약 재생성'}</button>
         {pdfError && <p className="report-picker-error" role="alert">{pdfError}</p>}
       </aside>
 
