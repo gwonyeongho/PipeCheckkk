@@ -11,6 +11,15 @@ import websockets
 LOGGER = logging.getLogger(__name__)
 
 
+def connection_error_summary(error: Exception) -> str:
+    """Return safe connection diagnostics without response bodies or credentials."""
+    response = getattr(error, "response", None)
+    status_code = getattr(response, "status_code", None)
+    if isinstance(status_code, int):
+        return f"{type(error).__name__}(status={status_code})"
+    return type(error).__name__
+
+
 def cloud_websocket_url(base_url: str) -> str:
     parsed = urlsplit(base_url.rstrip("/"))
     if parsed.scheme not in {"http", "https"}:
@@ -64,6 +73,6 @@ class CloudFrameStreamPublisher:
             except asyncio.CancelledError:
                 raise
             except Exception as error:
-                LOGGER.warning("EC2 frame WebSocket unavailable: %s", type(error).__name__)
+                LOGGER.warning("EC2 frame WebSocket unavailable: %s", connection_error_summary(error))
                 await asyncio.sleep(retry_delay)
                 retry_delay = min(retry_delay * 2, 10.0)
