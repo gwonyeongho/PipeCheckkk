@@ -1,6 +1,6 @@
 import asyncio
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response, status
 from fastapi.responses import HTMLResponse
@@ -21,6 +21,9 @@ from app.domain.reports.summary import generate_report_summary, to_update_payloa
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api", tags=["reports"])
+
+# 저장은 UTC로 하되, 사람이 읽는 날짜(점검일자)만 한국 시각으로 환산한다.
+KST = timezone(timedelta(hours=9))
 
 
 def convert_report(document: dict) -> ReportResponse:
@@ -57,6 +60,24 @@ def format_duration(started_at: object, ended_at: object) -> str:
     hours, remainder = divmod(elapsed, 3600)
     minutes, seconds = divmod(remainder, 60)
     return f"{hours:02d}:{minutes:02d}:{seconds:02d}"
+
+
+def inspection_date_of(session_document: dict, *, fallback: datetime) -> str:
+    """점검일자 — **조사를 한 날**. 보고서를 만든 날이 아니다.
+
+    예전에는 보고서 생성 시각을 적었다. 그러면 8월 3일에 돈 세션을 8월 7일에 뽑았을 때
+    「점검일자 2026-08-07」이 되어 사실과 어긋난다. 보고서 탭 달력도 이 값으로 날짜를
+    묶으므로 보고서가 엉뚱한 날에 걸린다.
+
+    한국 날짜로 적는다. DB는 UTC로 저장하는데, 오전에 점검하면(예: 08시 KST =
+    전날 23시 UTC) UTC 날짜가 하루 밀린다. 사람이 「점검일자」에서 기대하는 것은
+    현장에 나간 날이므로 KST로 환산한 뒤 날짜만 떼어낸다.
+    """
+    started_at = session_document.get("started_at") or fallback
+    if started_at.tzinfo is None:
+        # pymongo는 UTC 시각을 tz 없는 datetime으로 돌려준다.
+        started_at = started_at.replace(tzinfo=timezone.utc)
+    return started_at.astimezone(KST).strftime("%Y-%m-%d")
 
 
 async def issue_report_no(database, *, issued_at: datetime) -> str:
@@ -278,7 +299,7 @@ async def create_report(session_id: int, request: Request) -> ReportResponse:
         "operator_role": (
             operator_document.get("role", "OPERATOR") if operator_document else "OPERATOR"
         ),
-        "inspection_date": generated_at.strftime("%Y-%m-%d"),
+        "inspection_date": inspection_date_of(session_document, fallback=generated_at),
         "duration": format_duration(
             session_document.get("started_at"), session_document.get("ended_at")
         ),
