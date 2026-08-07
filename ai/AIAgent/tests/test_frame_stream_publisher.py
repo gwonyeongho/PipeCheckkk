@@ -2,7 +2,11 @@ from __future__ import annotations
 
 import asyncio
 
-from pipecheckkk_ai.frame_stream_publisher import CloudFrameStreamPublisher, cloud_websocket_url
+from pipecheckkk_ai.frame_stream_publisher import (
+    CloudFrameStreamPublisher,
+    cloud_websocket_url,
+    connection_error_summary,
+)
 
 
 def test_cloud_websocket_url_uses_secure_scheme_for_https() -> None:
@@ -12,6 +16,21 @@ def test_cloud_websocket_url_uses_secure_scheme_for_https() -> None:
     assert cloud_websocket_url("http://127.0.0.1:8001") == (
         "ws://127.0.0.1:8001/ws/agent/frame-stream/publish"
     )
+
+
+def test_connection_error_summary_reports_only_safe_http_status() -> None:
+    class Response:
+        status_code = 403
+        body = "must-not-leak"
+
+    class InvalidStatus(Exception):
+        response = Response()
+
+    summary = connection_error_summary(InvalidStatus("secret-bearing detail"))
+
+    assert summary == "InvalidStatus(status=403)"
+    assert "secret" not in summary
+    assert "must-not-leak" not in summary
 
 
 def test_submit_keeps_only_latest_frame() -> None:
