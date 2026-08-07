@@ -434,12 +434,13 @@ def create_app(
 
     async def run_cloud_publish_loop() -> None:
         assert active_cloud_publisher is not None
-        # 기본값은 그대로 0.2초(5fps)다. 하한만 0.05초로 낮춘다 — 예전에는 하한이
-        # 0.2 라서 환경변수를 아무리 줄여도 5fps 를 못 넘었다. 0 을 막는 안전장치는
-        # 유지한다(0 이면 루프가 CPU 를 태운다).
+        # 기본 0.1초(10fps). 예전 기본값 0.2초는 「작업 + 0.2초」로 돌던 시절의
+        # 값이라 어차피 지켜지지 않았다(실측 주기 345ms). 이제 아래 마감시각 방식이라
+        # 작업이 오래 걸리면 그만큼만 느려지고, 빠르면 이 값까지 올라간다 — 즉 줄여도
+        # 손해가 없다. 하한 0.05 는 0 을 막는 안전장치다(0 이면 루프가 CPU 를 태운다).
         interval_s = max(
             0.05,
-            float(os.environ.get("PIPECHECKKK_CLOUD_PUBLISH_INTERVAL_S", "0.2")),
+            float(os.environ.get("PIPECHECKKK_CLOUD_PUBLISH_INTERVAL_S", "0.1")),
         )
         agent_id = os.environ.get("PIPECHECKKK_AGENT_ID", "laptop-4070")
 
@@ -455,8 +456,10 @@ def create_app(
         # 올릴 이유가 없어 주기를 낮추고, 루프를 붙잡지 않도록 뒤로 뺀다.
         FALLBACK_UPLOAD_PERIOD_S = 1.0     # 폴백 <img> 는 이 정도면 충분히 최신이다
         SCOPED_UPLOAD_PERIOD_S = 2.0       # 근거 보관은 더 드물어도 된다
+        TELEMETRY_PERIOD_S = 1.0           # 프론트가 2초마다 읽는다
         last_fallback_upload = 0.0
         last_scoped_upload = 0.0
+        last_telemetry_publish = 0.0
         side_upload: asyncio.Task | None = None
 
         def spawn_side_upload(coroutine) -> None:
@@ -575,6 +578,18 @@ def create_app(
                         "EC2 YOLO frame publish unavailable: %s", type(error).__name__
                     )
                     frame_error_active = True
+
+            # 텔레메트리·주행로그는 대시보드 상태이지 영상이 아니다. 프레임마다 보내면
+            # 그 HTTP PUT(연결 재사용 없음) 이 루프를 붙잡아 프레임 주기를 정해 버린다.
+            # 프론트는 이 값을 2초마다 읽으므로 1초에 한 번이면 넉넉하다.
+            if monotonic() - last_telemetry_publish < TELEMETRY_PERIOD_S:
+                next_deadline += interval_s
+                now = monotonic()
+                if next_deadline < now:
+                    next_deadline = now
+                await asyncio.sleep(next_deadline - now)
+                continue
+            last_telemetry_publish = monotonic()
 
             try:
                 hermes_payload = asdict(active_hermes_relay.status())
