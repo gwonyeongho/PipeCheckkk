@@ -187,6 +187,12 @@ class OpenAICompatibleProvider:
 
             try:
                 return self._extract_text(self._post("/chat/completions", body))
+            except TransientLLMError:
+                # 파라미터 협상과 무관한 일시적 실패다. TransientLLMError 가
+                # RuntimeError 를 물려받으므로 아래 문자열 검사에 걸리지 않게
+                # 여기서 먼저 걷어낸다 — 잘린 응답 본문에 "temperature" 같은
+                # 낱말이 섞이면 엉뚱하게 협상 분기를 타 버린다.
+                raise
             except RuntimeError as error:
                 message = str(error)
                 if (
@@ -246,7 +252,8 @@ class OpenAICompatibleProvider:
 
         payload = self._loads(body)
         if not isinstance(payload, dict):
-            raise RuntimeError("LLM 응답이 JSON 객체가 아님")
+            # 응답이 망가진 것이므로 다시 걸면 멀쩡히 올 수 있다. 요청은 정상이었다.
+            raise TransientLLMError("LLM 응답이 JSON 객체가 아님")
         return payload
 
     @staticmethod
@@ -255,6 +262,11 @@ class OpenAICompatibleProvider:
 
         머리 복구가 안 되면 `{"__salvaged__": ...}`로 감싼 본문만 돌려준다.
         봉투를 못 살려도 우리가 필요한 건 message.content 하나뿐이다.
+
+        **비전 응답은 100% 잘려서 온다.** 실측 10회 모두 「머리를 잘라 보냄」 경고가
+        찍혔고 복구로 넘어갔다. 잘린 양이 평소와 다르면 복구가 빗나가는데, 그때
+        판독이 실패한다. 그래서 여기서 나는 실패는 **다시 걸 값어치가 있다** —
+        요청은 멀쩡했고 응답만 망가진 것이다.
         """
         try:
             return json.loads(body)
@@ -271,7 +283,7 @@ class OpenAICompatibleProvider:
 
         salvaged = OpenAICompatibleProvider._salvage_content(body)
         if salvaged is None:
-            raise RuntimeError(f"LLM 응답을 해석하지 못함 (앞 80B: {body[:80]!r})")
+            raise TransientLLMError(f"LLM 응답을 해석하지 못함 (앞 80B: {body[:80]!r})")
         logger.warning("게이트웨이가 응답을 크게 잘라 보냄 — 본문만 건져서 진행함")
         return {"__salvaged__": salvaged}
 

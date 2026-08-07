@@ -987,6 +987,8 @@ function ReportPage({ session, report: initialReport, reports }: { session: Clou
   // 'summary' = 요약 생성 중(LLM), 'pdf' = PDF 렌더링 중. 단계를 나눠 보여 주는 이유는
   // 둘의 소요 시간이 각각 20~35초 / 23~58초라 어디쯤인지 모르면 멈춘 것처럼 보인다.
   const [pdfStage, setPdfStage] = useState<'idle' | 'summary' | 'pdf'>('idle');
+  // 「요약 재생성」은 PDF 흐름과 별개다. 같은 상태를 쓰면 버튼 문구가 서로 바뀐다.
+  const [regenerating, setRegenerating] = useState(false);
   const [pdfError, setPdfError] = useState<string | null>(null);
   const [calendarMonth, setCalendarMonth] = useState(() => {
     const date = defaultDate ? new Date(`${defaultDate}T00:00:00`) : new Date();
@@ -1067,6 +1069,29 @@ function ReportPage({ session, report: initialReport, reports }: { session: Clou
       setPdfStage('idle');
     }
   };
+  // 「보고서 열기」 — 저장된 요약을 그대로 쓴다. LLM 을 돌리지 않아 즉시 뜬다.
+  // 이미 만들어 둔 보고서를 다시 보려고 PDF 흐름을 통째로 태울 이유가 없다.
+  const openReport = () => {
+    if (!report) return;
+    window.open(`${API_BASE_URL}/reports/${report.id}/document`, '_blank');
+  };
+
+  // 「요약 재생성」 — LLM 만 다시 돌려 저장해 둔다. 새 탭도 PDF 도 만들지 않는다.
+  // 판독이 마음에 안 들 때 문장만 다시 뽑는 용도다.
+  const regenerateSummary = async () => {
+    if (!report || regenerating || pdfStage !== 'idle') return;
+    setPdfError(null);
+    setRegenerating(true);
+    try {
+      const response = await fetch(`${API_BASE_URL}/reports/${report.id}/document?refresh=true`);
+      if (!response.ok) throw new Error('요약 재생성에 실패했습니다.');
+    } catch (error) {
+      setPdfError(error instanceof Error ? error.message : '요약 재생성에 실패했습니다.');
+    } finally {
+      setRegenerating(false);
+    }
+  };
+
   const defectTypeCountMap = reportDefects.reduce<Record<string, number>>((counts, defect) => {
     const label = defectTypeLabel(defect.type);
     counts[label] = (counts[label] ?? 0) + 1;
@@ -1130,6 +1155,10 @@ function ReportPage({ session, report: initialReport, reports }: { session: Clou
         </div>
 
         <button className="primary-button three-d-generate" disabled={!report || pdfStage !== 'idle'} onClick={() => void generateReport()}>{pdfStage === 'summary' ? '요약 생성 중…' : pdfStage === 'pdf' ? 'PDF 렌더링 중…' : '보고서 생성'}</button>
+        <div className="three-d-generate-more">
+          <button type="button" className="outline-button" disabled={!report} onClick={openReport}>보고서 열기</button>
+          <button type="button" className="outline-button" disabled={!report || regenerating || pdfStage !== 'idle'} onClick={() => void regenerateSummary()}>{regenerating ? '재생성 중…' : '요약 재생성'}</button>
+        </div>
         {pdfError && <p className="report-picker-error" role="alert">{pdfError}</p>}
       </aside>
 

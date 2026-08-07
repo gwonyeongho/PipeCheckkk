@@ -47,6 +47,11 @@ logger = logging.getLogger(__name__)
 # 몇 건까지 읽을지 묶고, 나머지는 세어서 보고한다.
 DEFAULT_MAX_VISION_DEFECTS = 8
 
+# 사진 1장을 몇 번까지 읽어 볼지. 게이트웨이의 응답 잘림 때문에 나는 실패는
+# 다시 걸면 대개 통과한다. 2회면 관측된 실패율(5회 중 2회)을 4% 아래로 낮춘다.
+# 더 늘려 봐야 보고서만 느려진다.
+PHOTO_READ_ATTEMPTS = 2
+
 # 게이트웨이가 받아 주는 요청 본문 상한에서 역산한 사진 1장의 예산.
 # SSAFY GMS는 본문 약 100KB에서 400을 내고, base64가 약 1.37배로 부풀린다.
 DEFAULT_IMAGE_BUDGET_BYTES = 60 * 1024
@@ -295,25 +300,57 @@ class ReportSummaryService:
                 degrade(ObservationFailure.IMAGE_FETCH_FAILED, str(error))
                 continue
 
+            # 사진 한 장을 최대 PHOTO_READ_ATTEMPTS번까지 읽어 본다.
+            #
+            # 게이트웨이가 비전 응답을 매번 잘라 보내기 때문에(실측 10/10) 복구가
+            # 빗나가는 날이 있다. 그러면 호출이 예외로 끝나거나(INFERENCE_FAILED),
+            # 살아남더라도 문장이 중간에 끊겨 검증기가 되돌린다(VALIDATION_REJECTED).
+            # 둘 다 사진이나 프롬프트 탓이 아니라 그 한 번의 응답 탓이므로 다시
+            # 걸면 대개 통과한다. 보고서 전체를 다시 만들 필요 없이 실패한 사진만
+            # 다시 읽는다 — 결과는 같고 비용은 결함 1건치다.
             started = time.perf_counter()
-            try:
-                response = self.provider.complete(
-                    system_prompt=PHOTO_SYSTEM_PROMPT,
-                    user_payload=build_photo_payload(defect),
-                    image=image,
-                    # 추론 모델(gpt-5.x)은 이 한도에 추론 토큰까지 포함시킨다.
-                    # 512로 두면 추론에 다 쓰고 본문이 비어 오는 경우가 생긴다.
-                    max_tokens=1500,
-                )
-            except Exception as error:
-                degrade(ObservationFailure.INFERENCE_FAILED, f"{type(error).__name__}: {error}")
-                continue
+            photo_description = None
+            failure: tuple[ObservationFailure, str] | None = None
 
-            try:
-                photo_description = parse_photo_description_text(response, defect=defect)
-            except ValueError as error:
-                degrade(ObservationFailure.VALIDATION_REJECTED, str(error))
+            for read_attempt in range(1, PHOTO_READ_ATTEMPTS + 1):
+                try:
+                    response = self.provider.complete(
+                        system_prompt=PHOTO_SYSTEM_PROMPT,
+                        user_payload=build_photo_payload(defect),
+                        image=image,
+                        # 추론 모델(gpt-5.x)은 이 한도에 추론 토큰까지 포함시킨다.
+                        # 512로 두면 추론에 다 쓰고 본문이 비어 오는 경우가 생긴다.
+                        max_tokens=1500,
+                    )
+                except Exception as error:
+                    failure = (
+                        ObservationFailure.INFERENCE_FAILED,
+                        f"{type(error).__name__}: {error}",
+                    )
+                else:
+                    try:
+                        photo_description = parse_photo_description_text(
+                            response, defect=defect
+                        )
+                    except ValueError as error:
+                        failure = (ObservationFailure.VALIDATION_REJECTED, str(error))
+                    else:
+                        failure = None
+                        break
+
+                if read_attempt < PHOTO_READ_ATTEMPTS:
+                    logger.warning(
+                        "report %s: %sm 지점 사진 판독 %d회차 실패 [%s] — 다시 읽음",
+                        facts.report_id,
+                        defect.position_m,
+                        read_attempt,
+                        failure[0].value,
+                    )
+
+            if failure is not None:
+                degrade(*failure)
                 continue
+            assert photo_description is not None
 
             vision_budget -= 1
             total_latency += (time.perf_counter() - started) * 1000.0
