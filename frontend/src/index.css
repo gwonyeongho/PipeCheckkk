@@ -295,7 +295,12 @@ button:focus-visible, select:focus-visible { outline: 3px solid rgba(79, 124, 24
 .chart-title { display: flex; justify-content: flex-start; align-items: center; gap: 8px; margin-bottom: 12px; color: #4e596d; font-size: 18px; font-weight: 800; line-height: 1; }.chart-title small { display: inline-flex; align-items: center; min-height: 18px; color: #111722; font-size: 12px; font-weight: 800; line-height: 1; }
 .bar-row { min-height: var(--stat-row-height); display: grid; grid-template-columns: var(--stat-label-width) minmax(0, 1fr) var(--stat-value-width); column-gap: var(--stat-column-gap); align-items: center; margin-top: 0; color: #758095; font-size: 10px; line-height: 1; }
 .bar-row > span { width: 100%; justify-self: stretch; display: grid; grid-template-columns: 8px 1fr; column-gap: 8px; align-items: center; text-align: right; }
-.bar-row > span::before { content: ""; width: 8px; height: 8px; }
+/* 라벨 왼쪽 8px 자리에는 원래 빈 칸만 있었습니다(결함 통계 쪽과 줄을 맞추려는
+   자리표시자). 색 점을 채워 「균열·막힘·표면 손상」 범례와 읽는 방식을 맞춥니다. */
+.bar-row > span::before { content: ""; width: 8px; height: 8px; border-radius: 3px; }
+.bar-row.critical > span::before { background: var(--red); }
+.bar-row.warning > span::before { background: var(--orange); }
+.bar-row.normal > span::before { background: var(--green); }
 .bar-row > div { height: var(--stat-bar-height); overflow: hidden; border-radius: var(--stat-bar-height); background: #f0f2f6; }.bar-row i { display: block; height: 100%; border-radius: inherit; animation: growBar 1s ease both; }
 .critical-bar { background: var(--red); }.warning-bar { background: var(--orange); }.normal-bar { background: var(--green); }.bar-row b { color: #2f3a4f; font-size: 10px; text-align: left; }
 .floating-monitor { margin: 18px auto 0; padding: 9px 13px; display: flex; align-items: center; gap: 7px; border: 1px solid #dfe5ef; border-radius: 10px; color: #4f6ba5; background: white; box-shadow: 0 5px 15px rgba(31,45,72,.05); font-size: 9px; font-weight: 750; cursor: pointer; }
@@ -508,7 +513,6 @@ button:focus-visible, select:focus-visible { outline: 3px solid rgba(79, 124, 24
 .report-timeline-ends b:last-of-type { justify-items: end; }
 .report-timeline-ends b small { color: #9aa3b2; font-size: 11px; font-weight: 700; }
 .report-timeline-ends em { padding: 3px 10px; border-radius: 999px; color: var(--blue); background: #eef3fe; font-size: 13px; font-weight: 800; font-style: normal; font-variant-numeric: tabular-nums; }
-.report-timeline-note { margin: 0; color: #a7afbc; font-size: 11px; font-weight: 700; }
 
 .report-kpis strong { margin-top: 14px; font-size: 14px; letter-spacing: 0; }.report-kpis strong small { display: inline; color: #9aa3b2; font-size: 14px; }.report-kpis > article > small { margin-top: 8px; color: #a7afbc; font-size: 14px; }
 .report-content-grid { display: grid; grid-template-columns: 1fr; gap: var(--card-gap); }.report-summary-card { overflow: hidden; }
