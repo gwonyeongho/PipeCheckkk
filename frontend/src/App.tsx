@@ -737,6 +737,12 @@ function InspectionSetupModal({
   onClose: () => void;
   onSubmit: () => void;
 }) {
+  // 「점검 시작 시간」칸을 1초마다 갱신한다. 모달이 열려 있는 동안만 돈다.
+  const [now, setNow] = useState(new Date());
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(new Date()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
   const sectionOptions = sectionOptionsFor(values.sectionName);
   const isComplete = Boolean(
     values.sectionName
@@ -802,13 +808,17 @@ function InspectionSetupModal({
           </label>
 
           <label className="inspection-field">
-            <span>설정 시간 (자동)</span>
-            <input value={inspectionDateTimeLabel(values.configuredAt) ?? values.configuredAt} readOnly aria-readonly="true" />
+            <span>점검 시작 시간</span>
+            {/* 지금 시각을 초까지 흘려 보여 준다. 예전에는 `values.configuredAt`
+                (모달을 연 시각)이 굳어 있어, 설정하는 동안 시간이 멈춘 것처럼 보였다.
+                실제로 기록되는 값은 「점검 시작」을 누른 순간 다시 찍으므로
+                (`submitInspectionSetup`), 화면의 이 시계와 같은 값이 들어간다. */}
+            <input value={inspectionDateTimeLabel(now.toISOString()) ?? ''} readOnly aria-readonly="true" />
           </label>
 
           <footer className="inspection-setup-actions">
             <button type="button" className="inspection-cancel" onClick={onClose}>취소</button>
-            <button type="submit" className="inspection-submit" disabled={!isComplete}>설정 완료 및 Agent 점검 시작</button>
+            <button type="submit" className="inspection-submit" disabled={!isComplete}>점검 시작</button>
           </footer>
         </form>
       </section>
@@ -919,7 +929,9 @@ function DefectTable({ defects, selected, setSelected }: { defects: Defect[]; se
 }
 
 function ReportDefectList({ defects, report, onDefectUpdate }: { defects: Defect[]; report: CloudReport | null; onDefectUpdate: (defect: Defect) => void }) {
-  const severityGrade: Record<Severity, string> = { Critical: '1등급 (심각)', Warning: '2등급 (주의)', Normal: '3등급 (경미)' };
+  // 「1등급 (심각)」처럼 등급 번호를 붙이지 않는다. 여기 숫자는 지침의 상태등급
+  // (보고서 본문의 구조적·운영적 등급)과 다른 값이라, 나란히 놓이면 같은 것으로
+  // 읽힌다. 화면 다른 곳과 같은 `severityLabel` 을 쓴다.
   const [updatingDefectId, setUpdatingDefectId] = useState<string | null>(null);
   const [openRepairMenuId, setOpenRepairMenuId] = useState<string | null>(null);
   const repairStatusOptions = [
@@ -963,7 +975,7 @@ function ReportDefectList({ defects, report, onDefectUpdate }: { defects: Defect
                 {defect.image ? <img src={defect.image} alt={`${defectTypeLabel(defect.type)} 결함`} onError={(event) => { event.currentTarget.style.display = 'none'; }} /> : <div className="report-defect-image-empty">결함 이미지 없음</div>}
               </div>
               <div className="report-defect-info">
-                <div className="report-defect-title"><h3>{defectTypeLabel(defect.type)}</h3><span className={severityStyle[defect.severity]}>{severityGrade[defect.severity]}</span></div>
+                <div className="report-defect-title"><h3>{defectTypeLabel(defect.type)}</h3><span className={severityStyle[defect.severity]}>{severityLabel[defect.severity]}</span></div>
                 <div className="report-defect-meta"><div><span>날짜</span><strong>{report?.inspection_date ?? '정보 없음'}</strong></div><div><span>시간</span><strong>{defect.time}</strong></div><div><span>결함 내역</span><strong>{defectTypeLabel(defect.type)}</strong></div></div>
                 <div className="report-defect-actions">
                   <button type="button" className="repair-status-toggle" disabled={updatingDefectId === defect.id} aria-expanded={openRepairMenuId === defect.id} onClick={() => setOpenRepairMenuId((current) => current === defect.id ? null : defect.id)}><span>{updatingDefectId === defect.id ? '처리 중' : repairStatusLabel(defect.status)}</span><i aria-hidden="true">▼</i></button>
@@ -1992,6 +2004,10 @@ export default function App() {
           robot_id: Number(submittedInspection.robotId),
           approved_by: Number(submittedInspection.operatorId),
           mode: 'AUTO',
+          // 「점검 시작」을 누른 그 시각. 서버가 자기 시계로 찍으면 요청이 도착한
+          // 순간이 되는데, 화면에 보여 준 시각과 다른 값이 기록될 수 있다.
+          // 서버는 이 값이 자기 시계와 크게 어긋나면 무시하고 스스로 찍는다.
+          started_at: configuredAt,
           survey: {
             survey_location: submittedInspection.sectionName,
             inspection_section: submittedInspection.section,
