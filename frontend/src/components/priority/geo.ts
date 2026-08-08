@@ -72,8 +72,16 @@ export const BASEMAP_SATURATION = -0.85;
 
 // 한반도 밖으로 나갈 이유가 없습니다. 이동·줌을 데이터 bbox 주변으로 제한하되,
 // 여백을 너무 조이면 전국 화면 자체가 잘려서 fitBounds 가 클램프됩니다.
-export const MAX_BOUNDS_MARGIN_LON = 1.2;
-export const MAX_BOUNDS_MARGIN_LAT = 0.8;
+//
+// 경도 여백이 왜 이렇게 큰가 — 데이터 bbox 는 lon 7.26° × lat 5.51° 로, 머케이터에서
+// 거의 정사각(세로/가로 0.94)입니다. 그런데 지도 틀은 가로로 넓어서(대개 2:1 안팎)
+// 위도를 다 담으려면 **경도를 15° 넘게** 보여 줘야 합니다. maxBounds 가 경도로
+// 9.66°(7.26 + 1.2×2)만 허용하면 MapLibre 가 그 안에 맞추려고 줌을 당기고, 그 결과
+// 남쪽 끝인 **제주도가 화면 밖으로 잘려 나갑니다.**
+//
+// 세로로 넓은 화면은 반대로 위도가 남으므로 위도 여백은 조금만 있으면 됩니다.
+export const MAX_BOUNDS_MARGIN_LON = 7.0;
+export const MAX_BOUNDS_MARGIN_LAT = 1.5;
 export const MIN_ZOOM = 4.8;
 
 // 읍면동(점수 미산정) 채움색 — 등급 램프와 확실히 다른 중립 청회색.
