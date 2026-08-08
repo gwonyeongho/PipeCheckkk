@@ -47,13 +47,16 @@ from pipecheckkk_ai.models import (
     MissionSnapshot,
     ModelRuntimeStatus,
     ProgressAnnouncement,
+    ProgressEventType,
     TelemetryObservation,
 )
 from pipecheckkk_ai.perception.base import PerceptionProvider
 from pipecheckkk_ai.perception.registry import create_perception_provider
 from pipecheckkk_ai.progress_summary import (
+    PeriodicProgressTrigger,
     ProgressAnnouncementProvider,
     ProgressAnnouncementService,
+    ProgressEvent,
     ProgressEventDetector,
 )
 from pipecheckkk_ai.vision.yolo_detector import YoloDetector
@@ -349,6 +352,7 @@ def create_app(
         publisher=publish_progress,
     )
     progress_detector = ProgressEventDetector()
+    periodic_progress_trigger = PeriodicProgressTrigger(interval_s=5.0)
     app = FastAPI(title="PipeCheckkk Integrated Agent", version="0.1.0")
     app.add_middleware(
         CORSMiddleware,
@@ -512,6 +516,44 @@ def create_app(
             context = dict(app.state.inspection_context)
             session_id = context.get("session_id")
             operation_id = context.get("operation_id")
+            mission_snapshot = mission_agent.snapshot
+            hermes_status = active_hermes_relay.status()
+            periodic_progress_active = (
+                isinstance(session_id, int)
+                and session_id > 0
+                and isinstance(operation_id, str)
+                and bool(operation_id)
+                and (
+                    mission_snapshot.state is MissionState.RUNNING
+                    or hermes_status.state == "RUNNING"
+                )
+            )
+            if periodic_progress_trigger.due(
+                now=monotonic(),
+                active=periodic_progress_active,
+            ):
+                schedule_progress_event(
+                    ProgressEvent(
+                        event_type=ProgressEventType.ROBOT_ACTION,
+                        facts={
+                            "situation": (
+                                mission_snapshot.agent_reason
+                                or hermes_status.message
+                                or "관로 점검 상태 확인 중"
+                            ),
+                            "decidedAction": (
+                                mission_snapshot.agent_action
+                                or "상태 모니터링"
+                            ),
+                        },
+                    ),
+                    mission_snapshot,
+                    mission_id=str(operation_id),
+                    mission_state=MissionState.RUNNING,
+                    publish_pending=False,
+                    preserve_on_error=True,
+                    only_if_idle=True,
+                )
             try:
                 source_frame, rendered, detections = await produce_yolo_frame()
                 if active_frame_stream_publisher is not None:
@@ -687,21 +729,32 @@ def create_app(
             hub.publish({"type": "agent.event", "event": _dump(event)})
         hub.publish({"type": "mission.snapshot", "mission": _dump(snapshot)})
 
-    def schedule_progress_event(event, snapshot: MissionSnapshot) -> bool:
+    def schedule_progress_event(
+        event,
+        snapshot: MissionSnapshot,
+        *,
+        mission_id: str | None = None,
+        mission_state: MissionState | None = None,
+        publish_pending: bool = True,
+        preserve_on_error: bool = False,
+        only_if_idle: bool = False,
+    ) -> bool:
         generation_token = progress_service.generation_token
         current_epoch_tasks = sum(
             1
             for task, token in app.state.progress_tasks.items()
             if token == generation_token and not task.done()
         )
-        if current_epoch_tasks >= 4:
+        if (only_if_idle and current_epoch_tasks > 0) or current_epoch_tasks >= 4:
             return False
         task = asyncio.create_task(
             progress_service.generate(
                 event,
-                mission_id=snapshot.mission_id,
-                mission_state=snapshot.state,
+                mission_id=snapshot.mission_id if mission_id is None else mission_id,
+                mission_state=snapshot.state if mission_state is None else mission_state,
                 generation_token=generation_token,
+                publish_pending=publish_pending,
+                preserve_on_error=preserve_on_error,
             )
         )
         app.state.progress_tasks[task] = generation_token

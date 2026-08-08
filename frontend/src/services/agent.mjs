@@ -74,6 +74,9 @@ export function shouldApplyProgressRestSnapshot(webSocketHasProgress) {
 }
 
 export function shouldApplyProgressAnnouncement(currentRevision, announcement) {
+  if (announcement?.status === 'error' || announcement?.status === 'unavailable') {
+    return false
+  }
   const incomingRevision = announcement?.revision
   if (!Number.isInteger(incomingRevision) || incomingRevision < 0) {
     return currentRevision < 0
@@ -116,7 +119,7 @@ export function progressAnnouncementUiState(announcement = null) {
     }
   }
   if (announcement?.status === 'error' || announcement?.status === 'unavailable') {
-    return { message: '상태 확인 중', tone: 'error' }
+    return { message: '', tone: 'idle' }
   }
   return { message: '안내 이벤트 대기 중', tone: 'idle' }
 }

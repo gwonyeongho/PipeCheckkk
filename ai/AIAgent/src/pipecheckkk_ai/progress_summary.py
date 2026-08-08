@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Awaitable, Callable, Protocol
 
 from pipecheckkk_ai.models import (
@@ -30,6 +30,28 @@ class ProgressAnnouncementProvider(Protocol):
         mission_state: MissionState,
         facts: dict[str, object],
     ) -> ProgressAnnouncement: ...
+
+
+@dataclass(slots=True)
+class PeriodicProgressTrigger:
+    interval_s: float = 5.0
+    _last_requested_at: float | None = field(default=None, init=False)
+
+    def __post_init__(self) -> None:
+        if self.interval_s <= 0:
+            raise ValueError("interval_s must be positive")
+
+    def due(self, *, now: float, active: bool) -> bool:
+        if not active:
+            self._last_requested_at = None
+            return False
+        if (
+            self._last_requested_at is None
+            or now - self._last_requested_at >= self.interval_s
+        ):
+            self._last_requested_at = now
+            return True
+        return False
 
 
 AnnouncementPublisher = Callable[[ProgressAnnouncement], Awaitable[None]]
@@ -82,22 +104,25 @@ class ProgressAnnouncementService:
         mission_id: str | None,
         mission_state: MissionState,
         generation_token: int | None = None,
+        publish_pending: bool = True,
+        preserve_on_error: bool = False,
     ) -> ProgressAnnouncement:
         epoch = self._epoch if generation_token is None else generation_token
         async with self._lock:
             if epoch != self._epoch:
                 return self.current
-            self._revision += 1
-            pending = ProgressAnnouncement(
-                revision=self._revision,
-                mission_id=mission_id,
-                mission_state=mission_state,
-                event_type=event.event_type,
-                generated_at=utc_now(),
-                status="pending",
-            )
-            self.current = pending
-            await self.publisher(pending)
+            if publish_pending:
+                self._revision += 1
+                pending = ProgressAnnouncement(
+                    revision=self._revision,
+                    mission_id=mission_id,
+                    mission_state=mission_state,
+                    event_type=event.event_type,
+                    generated_at=utc_now(),
+                    status="pending",
+                )
+                self.current = pending
+                await self.publisher(pending)
             try:
                 announcement = await asyncio.to_thread(
                     self.provider.generate_progress_announcement,
@@ -108,6 +133,8 @@ class ProgressAnnouncementService:
                 )
             except Exception:
                 LOGGER.exception("Qwen progress announcement generation failed")
+                if preserve_on_error:
+                    return self.current
                 announcement = ProgressAnnouncement(
                     mission_id=mission_id,
                     mission_state=mission_state,
