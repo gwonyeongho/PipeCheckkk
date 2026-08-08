@@ -98,13 +98,13 @@ button:focus-visible, select:focus-visible { outline: 3px solid rgba(79, 124, 24
    페이지가 뷰포트 높이를 정확히 받고, 스크롤은 카드 **안쪽** 목록이 맡습니다.
    바깥에 overflow:auto 를 남겨 두는 이유: 화면이 아주 낮으면 카드가 최소 높이에
    걸려 넘칠 수 있는데, 그때는 잘리는 것보다 스크롤되는 편이 낫습니다. */
-.page-monitoring, .page-report {
+.page-monitoring, .page-report, .page-threeD {
   height: calc(100vh - var(--header-height));
   overflow: auto;
   display: flex;
   flex-direction: column;
 }
-.page-monitoring > .monitoring-grid, .page-report > .report-page { flex: 1; min-height: 0; }
+.page-monitoring > .monitoring-grid, .page-report > .report-page, .page-threeD > .three-d-page { flex: 1; min-height: 0; }
 /* 격자 항목이 늘어나야 남는 높이를 채웁니다(기본 align-items:start 면 안 늘어남). */
 .page-report > .report-page { align-items: stretch; }
 .priority-page-shell { max-width: var(--content-max-width); margin: 0 auto; padding: var(--page-pad-y) var(--page-pad-x) var(--page-pad-bottom); }
@@ -354,9 +354,19 @@ button:focus-visible, select:focus-visible { outline: 3px solid rgba(79, 124, 24
 .report-page-content { min-width: 0; display: grid; gap: var(--card-gap); }
 /* 좌: 달력·보고서 목록 기둥. 목록만 늘고 줄며 스스로 스크롤합니다 — 달력과 아래
    버튼은 항상 보여야 하므로 기둥 전체를 스크롤시키지 않습니다. */
-.page-report .report-picker { min-height: 0; display: flex; flex-direction: column; align-content: initial; }
-.page-report .report-picker > .three-d-picker-block:nth-of-type(2) { min-height: 0; flex: 1; }
-.page-report .report-picker .three-d-report-list { min-height: 0; overflow-y: auto; }
+.page-report .report-picker, .page-threeD .three-d-picker { min-height: 0; display: flex; flex-direction: column; align-content: initial; }
+.page-report .report-picker > .three-d-picker-block:nth-of-type(2),
+.page-threeD .three-d-picker > .three-d-picker-block:nth-of-type(2) { min-height: 0; flex: 1; }
+.page-report .report-picker .three-d-report-list,
+.page-threeD .three-d-picker .three-d-report-list { min-height: 0; overflow-y: auto; }
+/* 뷰어는 100vh-220px 로 잡혀 있어 페이지를 밀어냈습니다. 이제 남는 높이를 그대로
+   받으면 되므로 바닥값만 남깁니다. */
+.page-threeD .three-d-viewer-panel { min-height: 360px; }
+/* 「보고서 열기」·「요약 재생성」을 한 줄에 두어 세로 한 칸(약 46px)을 목록에 돌려줍니다.
+   달력을 조금 줄인 것과 합쳐 스크롤 없이 3건이 보입니다. */
+.report-picker-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; align-items: start; }
+.report-picker-actions .outline-button.three-d-generate { margin-top: 0; height: 42px; }
+.report-picker-actions .three-d-generate { padding: 0 8px; font-size: 13px; white-space: nowrap; }
 /* 우: KPI 는 제 높이대로 두고 결함 목록이 남는 높이를 받아 안에서 스크롤합니다. */
 .page-report .report-page-content { min-height: 0; grid-template-rows: auto minmax(0, 1fr); }
 .page-report .report-defect-list { min-height: 0; }
@@ -417,9 +427,14 @@ button:focus-visible, select:focus-visible { outline: 3px solid rgba(79, 124, 24
 .three-d-picker-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
 .three-d-picker-title { display: inline-flex; align-items: center; gap: 6px; color: #111722; font-size: 14px; font-weight: 800; }
 .three-d-picker-note { color: #7c8698; font-size: 11px; font-weight: 700; }
-.three-d-calendar { padding: 10px; border: 1px solid #eef1f6; border-radius: 12px; background: #fcfdfe; }
-.three-d-calendar .report-calendar-days button { width: 100%; height: 32px; }
-.three-d-calendar .report-calendar-days i { width: 100%; height: 32px; }
+.three-d-calendar { padding: 9px; border: 1px solid #eef1f6; border-radius: 12px; background: #fcfdfe; }
+/* 날짜 칸을 32→27px 로 줄였습니다. 여섯 줄이라 5px 씩만 줄여도 30px 이 남고,
+   그 자리가 그대로 아래 보고서 목록으로 갑니다. 27px 이면 손가락으로도 눌립니다. */
+.three-d-calendar .report-calendar-days button { width: 100%; height: 27px; }
+.three-d-calendar .report-calendar-days i { width: 100%; height: 27px; }
+.three-d-calendar .report-calendar-weekdays, .three-d-calendar .report-calendar-days { gap: 3px; }
+.three-d-calendar .report-calendar-header { grid-template-columns: 30px 1fr 30px; margin-bottom: 7px; }
+.three-d-calendar .report-calendar-header button { width: 30px; height: 30px; }
 .three-d-calendar-legend { display: flex; align-items: center; gap: 6px; margin: 0; color: #7c8698; font-size: 11px; font-weight: 600; }
 .three-d-calendar-legend i.has-report { width: 12px; height: 12px; border-radius: 4px; background: #e8efff; box-shadow: inset 0 0 0 1px #c3d4f7; }
 .three-d-empty { margin: 0; padding: 14px 12px; border: 1px dashed #dfe5ef; border-radius: 10px; color: #8a94a6; font-size: 12px; font-weight: 600; text-align: center; }

@@ -292,6 +292,10 @@ const severityStyle: Record<Severity, string> = {
   Normal: 'badge badge-normal',
 };
 
+// 표면 손상은 대시보드·보고서 두 탭에서 같은 색이어야 한다. 예전에는 녹색이었는데
+// 심각도의 「경미」와 같은 계열이라 유형인지 등급인지 헷갈렸다.
+const SURFACE_DAMAGE_COLOR = '#DE8CA5';
+
 const severityLabel: Record<Severity, string> = {
   Critical: '심각',
   Warning: '주의',
@@ -865,7 +869,7 @@ function DonutChart({ segments, total }: { segments: Array<{ value: number; colo
 }
 
 function DefectStatistics({ defects }: { defects: Defect[] }) {
-  const categoryDefinitions = [['Crack', '균열', '#4F7CF7'], ['Blockage', '막힘', '#8B5CF6'], ['Surface Damage', '표면 손상', '#2ECC71']] as const;
+  const categoryDefinitions = [['Crack', '균열', '#4F7CF7'], ['Blockage', '막힘', '#8B5CF6'], ['Surface Damage', '표면 손상', SURFACE_DAMAGE_COLOR]] as const;
   const categories = categoryDefinitions.map(([name, label, color]) => {
     const count = defects.filter((item) =>
       item.type.toLowerCase().includes(name.toLowerCase().split(' ')[0])
@@ -1138,8 +1142,8 @@ function ThreeDPage({ session, report: initialReport, reports }: { session: Clou
 
         <div className="three-d-picker-block">
           <header className="three-d-picker-head">
+            {/* 고른 날짜는 달력에 이미 칠해져 있어 여기 또 적을 필요가 없다. */}
             <span className="three-d-picker-title">보고서</span>
-            <span className="three-d-picker-note">{selectedDate || '날짜 미선택'}</span>
           </header>
           {reportsForDate.length === 0 ? (
             <p className="three-d-empty">{selectedDate ? '이 날짜에는 점검 보고서가 없습니다.' : '달력에서 날짜를 고르세요.'}</p>
@@ -1335,8 +1339,10 @@ function ReportPage({ session, report: initialReport, reports }: { session: Clou
     counts[label] = (counts[label] ?? 0) + 1;
     return counts;
   }, {});
-  const defectTypeCounts = ['막힘', '균열', '표면 손상'].map((type) => [type, defectTypeCountMap[type] ?? 0] as const);
-  const reportDefectColor = (type: string) => type === '균열' ? '#6478f3' : type === '막힘' ? '#845cf5' : type === '표면 손상' ? '#67c574' : '#8a94a6';
+  // 대시보드 「결함 통계」와 순서·색을 맞춘다. 같은 세 유형을 탭마다 다르게 늘어놓으면
+  // 색을 매번 다시 읽어야 한다.
+  const defectTypeCounts = ['균열', '막힘', '표면 손상'].map((type) => [type, defectTypeCountMap[type] ?? 0] as const);
+  const reportDefectColor = (type: string) => type === '균열' ? '#6478f3' : type === '막힘' ? '#845cf5' : type === '표면 손상' ? SURFACE_DAMAGE_COLOR : '#8a94a6';
   const startedAtMs = parseUtcTimestamp(reportSession?.started_at);
   const endedAtMs = parseUtcTimestamp(reportSession?.ended_at);
   const duration = Number.isFinite(startedAtMs) && Number.isFinite(endedAtMs)
@@ -1400,8 +1406,8 @@ function ReportPage({ session, report: initialReport, reports }: { session: Clou
         </div>
         <div className="three-d-picker-block">
           <header className="three-d-picker-head">
+            {/* 고른 날짜는 달력에 이미 칠해져 있어 여기 또 적을 필요가 없다. */}
             <span className="three-d-picker-title">보고서</span>
-            <span className="three-d-picker-note">{selectedDate || '날짜 미선택'}</span>
           </header>
           {reportsForDate.length === 0 ? (
             <p className="three-d-empty">{selectedDate ? '이 날짜에는 점검 보고서가 없습니다.' : '달력에서 날짜를 고르세요.'}</p>
@@ -1417,9 +1423,12 @@ function ReportPage({ session, report: initialReport, reports }: { session: Clou
           )}
         </div>
 
-        {/* 최초 생성은 점검 종료 팝업이 이미 했다. 여기서는 열어 보거나 다시 뽑는다. */}
-        <button className="primary-button three-d-generate" disabled={!report || regenerating || pdfStage !== 'idle'} onClick={() => void openReport()}>{pdfStage === 'pdf' ? 'PDF 렌더링 중…' : '보고서 열기'}</button>
-        <button type="button" className="outline-button three-d-generate" disabled={!report || regenerating || pdfStage !== 'idle'} onClick={() => void regenerateSummary()}>{regenerating ? '재생성 중…' : '요약 재생성'}</button>
+        {/* 최초 생성은 점검 종료 팝업이 이미 했다. 여기서는 열어 보거나 다시 뽑는다.
+            두 버튼을 한 줄에 나란히 두어 남는 세로를 보고서 목록에 넘긴다. */}
+        <div className="report-picker-actions">
+          <button className="primary-button three-d-generate" disabled={!report || regenerating || pdfStage !== 'idle'} onClick={() => void openReport()}>{pdfStage === 'pdf' ? 'PDF 렌더링 중…' : '보고서 열기'}</button>
+          <button type="button" className="outline-button three-d-generate" disabled={!report || regenerating || pdfStage !== 'idle'} onClick={() => void regenerateSummary()}>{regenerating ? '재생성 중…' : '요약 재생성'}</button>
+        </div>
         {regenerated && <p className="three-d-generate-hint" role="status">요약을 새로 만들었습니다. 「보고서 열기」로 확인하세요.</p>}
         {pdfError && <p className="report-picker-error" role="alert">{pdfError}</p>}
       </aside>
