@@ -102,6 +102,7 @@ class CloudTelemetryPublisher:
     ) -> None:
         normalized: list[dict[str, object]] = []
         known_types = {"BLOCKAGE", "CRACK", "SURFACE_DAMAGE", "DEBRIS", "ROOT", "OTHER"}
+        yolo_type_aliases = {"DEFECT": "CRACK", "DAMAGE": "SURFACE_DAMAGE"}
         for detection in detections:
             bbox = detection.get("bbox")
             if not isinstance(bbox, list) or len(bbox) != 4:
@@ -110,7 +111,9 @@ class CloudTelemetryPublisher:
             if x2 <= x1 or y2 <= y1:
                 continue
             label = str(detection.get("label") or "OTHER").upper().replace(" ", "_").replace("-", "_")
-            defect_type = label if label in known_types else "OTHER"
+            defect_type = yolo_type_aliases.get(label, label)
+            if defect_type not in known_types:
+                defect_type = "OTHER"
             confidence = min(1.0, max(0.0, float(str(detection.get("confidence") or 0.0))))
             normalized.append(
                 {

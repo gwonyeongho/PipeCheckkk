@@ -707,9 +707,7 @@ function DetectionSummary({ summary, inspectionActive }: { summary: AiSummaryDat
   const tone = !inspectionActive ? 'idle' : summary.tone;
   const message = !inspectionActive
     ? '점검 이전'
-    : summary.tone === 'error'
-      ? 'AI 요약 실패'
-      : summary.message;
+    : summary.message;
   return (
     <article className="card detection-summary">
       <div className="ai-summary-header">
@@ -1626,24 +1624,25 @@ export default function App() {
       const motorRight = numericValue(motorOutput.right, command.rightSpeed, command.right_speed);
       const result = asRecord(drive.latestPerception ?? drive.latest_perception);
       const summaryStatus = textValue(summary.status)?.toLowerCase();
+      const summaryFailed = summaryStatus === 'error' || summaryStatus === 'unavailable';
       const generatedAt = textValue(summary.generatedAt, summary.generated_at, summary.updatedAt, summary.updated_at);
       const rawSummaryMessage = textValue(summary.message, summary.summary);
       const summaryMessage = rawSummaryMessage?.trim().split(/\r?\n/, 1)[0].slice(0, 20);
-      const tone: AiSummaryData['tone'] = summaryStatus === 'ready'
-        ? 'ready'
-        : summaryStatus === 'pending'
-          ? 'pending'
-          : summaryStatus === 'error' || summaryStatus === 'unavailable'
-            ? 'error'
+      if (!summaryFailed) {
+        const tone: AiSummaryData['tone'] = summaryStatus === 'ready'
+          ? 'ready'
+          : summaryStatus === 'pending'
+            ? 'pending'
             : summaryMessage
               ? 'ready'
               : 'idle';
-      setAiSummary({
-        message: summaryMessage ?? (tone === 'pending' ? '상황 분석 중' : tone === 'error' ? '상태 확인 중' : '요약 대기 중'),
-        time: generatedAt ? new Date(generatedAt).toLocaleTimeString('en-GB', { hour12: false }) : '--:--:--',
-        model: textValue(summary.model, summary.modelName, summary.model_name) ?? 'Qwen2.5-VL',
-        tone,
-      });
+        setAiSummary({
+          message: summaryMessage ?? (tone === 'pending' ? '상황 분석 중' : '요약 대기 중'),
+          time: generatedAt ? new Date(generatedAt).toLocaleTimeString('en-GB', { hour12: false }) : '--:--:--',
+          model: textValue(summary.model, summary.modelName, summary.model_name) ?? 'Qwen2.5-VL',
+          tone,
+        });
+      }
 
       const hermesState = textValue(hermes.state)?.toUpperCase();
       const missionState = textValue(mission.state)?.toUpperCase();

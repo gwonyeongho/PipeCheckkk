@@ -61,6 +61,7 @@ def parse_progress_announcement_text(
         if not message:
             raise ValueError("Qwen response message was empty")
         required_terms = {
+            ProgressEventType.ROBOT_ACTION: (),
             ProgressEventType.DEFECT_DETECTED: ("결함", "발견"),
             ProgressEventType.OBSTACLE_DETECTED: ("장애물", "인식"),
             ProgressEventType.OBSTACLE_AVOIDANCE_COMPLETED: ("장애물", "회피 완료"),
@@ -71,6 +72,10 @@ def parse_progress_announcement_text(
             for forbidden in ("하세요", "하십시오", "피하세요", "탐사를 불가능")
         ):
             raise ValueError("Qwen response did not contain required status terms")
+        if event_type is ProgressEventType.ROBOT_ACTION and (
+            "\n" in message or len(message) > 20
+        ):
+            raise ValueError("Qwen status message must be one line and at most 20 characters")
         return ProgressAnnouncement(
             mission_id=mission_id,
             mission_state=mission_state,
@@ -98,6 +103,12 @@ def sanitize_progress_facts(
     facts: dict[str, object],
 ) -> dict[str, object]:
     """Return only application-owned facts that are safe to place in a model prompt."""
+    if event_type is ProgressEventType.ROBOT_ACTION:
+        return {
+            "situation": str(facts.get("situation", ""))[:300],
+            "decidedAction": str(facts.get("decidedAction", ""))[:100],
+            "request": "상황과 확정 동작을 20자 이내 한 줄로 요약해줘",
+        }
     if event_type is ProgressEventType.OBSTACLE_DETECTED:
         direction = str(facts.get("avoidanceDirection", "UNKNOWN")).upper()
         if direction not in {"LEFT", "RIGHT", "UNKNOWN"}:
@@ -212,7 +223,8 @@ class Qwen25Vl3BAwqProvider:
         system_prompt = (
             "너는 하수관 점검 로봇 관제 화면의 상태 보고 문구 생성기다. "
             "로봇에게 지시하지 말고 운영자에게 이미 발생한 상태를 보고한다. "
-            "입력 사실만 사용해 한국어 한 문장, 100자 이내로 작성한다. "
+            "입력 사실만 사용해 한국어 한 줄, 20자 이내로 짧게 작성한다. "
+            "ROBOT_ACTION은 situation과 이미 확정된 decidedAction을 요약할 뿐, 새 동작을 제안하지 않는다. "
             "OBSTACLE_DETECTED에는 반드시 '장애물'과 '인식'을 사용한다. "
             "OBSTACLE_AVOIDANCE_COMPLETED에는 반드시 '장애물'과 '회피 완료'를 사용한다. "
             "EXPLORATION_UNAVAILABLE에는 반드시 '탐사'와 '불가'를 사용하고 "

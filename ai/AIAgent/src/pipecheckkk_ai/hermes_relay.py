@@ -14,7 +14,7 @@ from typing import Awaitable, Callable
 class HermesRelayStatus:
     state: str = "IDLE"
     command: str | None = None
-    message: str = "Hermes Discord VL 점검 명령을 기다리고 있습니다."
+    message: str = "AI 점검 명령을 기다리고 있습니다."
     started_at: datetime | None = None
     ended_at: datetime | None = None
 

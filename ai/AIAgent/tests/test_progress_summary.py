@@ -17,6 +17,7 @@ from pipecheckkk_ai.models import (
     utc_now,
 )
 from pipecheckkk_ai.progress_summary import (
+    PeriodicProgressTrigger,
     ProgressAnnouncementService,
     ProgressEvent,
     ProgressEventDetector,
@@ -363,3 +364,86 @@ def test_terminal_invalidation_drops_inflight_running_result_and_advances_revisi
     )
     assert updates[-1].mission_state is MissionState.COMPLETED
     assert all(item.status != "ready" for item in updates)
+
+
+def test_robot_action_progress_contract_is_status_only_and_bounded() -> None:
+    sanitized = sanitize_progress_facts(
+        ProgressEventType.ROBOT_ACTION,
+        {
+            "situation": "관로 점검 중",
+            "decidedAction": "FORWARD",
+            "motorOverride": "REVERSE",
+        },
+    )
+    announcement = parse_progress_announcement_text(
+        '{"eventType":"ROBOT_ACTION","message":"전방 확인 후 주행 중"}',
+        requested_event=ProgressEventType.ROBOT_ACTION,
+        mission_id="inspection-1",
+        mission_state=MissionState.RUNNING,
+        latency_ms=10.0,
+    )
+
+    assert set(sanitized) == {"situation", "decidedAction", "request"}
+    assert sanitized["decidedAction"] == "FORWARD"
+    assert announcement.message == "전방 확인 후 주행 중"
+
+
+def test_periodic_progress_trigger_requests_immediately_then_every_five_seconds() -> None:
+    trigger = PeriodicProgressTrigger(interval_s=5.0)
+
+    assert trigger.due(now=100.0, active=True) is True
+    assert trigger.due(now=104.999, active=True) is False
+    assert trigger.due(now=105.0, active=True) is True
+    assert trigger.due(now=109.999, active=True) is False
+    assert trigger.due(now=110.0, active=True) is True
+    assert trigger.due(now=111.0, active=False) is False
+    assert trigger.due(now=111.1, active=True) is True
+
+
+def test_periodic_qwen_failure_preserves_last_success_without_failure_publish() -> None:
+    updates: list[ProgressAnnouncement] = []
+
+    class FlakyProvider:
+        calls = 0
+
+        def generate_progress_announcement(self, **kwargs) -> ProgressAnnouncement:
+            self.calls += 1
+            if self.calls > 1:
+                raise RuntimeError("qwen unavailable")
+            return ProgressAnnouncement(
+                mission_id=kwargs["mission_id"],
+                mission_state=kwargs["mission_state"],
+                event_type=kwargs["event_type"],
+                message="전방 경로 확인 중",
+                generated_at=utc_now(),
+                status="ready",
+            )
+
+    async def publish(announcement: ProgressAnnouncement) -> None:
+        updates.append(announcement)
+
+    async def exercise() -> tuple[ProgressAnnouncement, ProgressAnnouncement]:
+        service = ProgressAnnouncementService(provider=FlakyProvider(), publisher=publish)
+        event = ProgressEvent(
+            event_type=ProgressEventType.ROBOT_ACTION,
+            facts={"situation": "전방 확인", "decidedAction": "직진"},
+        )
+        previous = await service.generate(
+            event,
+            mission_id="inspection-1",
+            mission_state=MissionState.RUNNING,
+        )
+        updates.clear()
+        result = await service.generate(
+            event,
+            mission_id="inspection-1",
+            mission_state=MissionState.RUNNING,
+            publish_pending=False,
+            preserve_on_error=True,
+        )
+        return previous, result
+
+    previous, result = asyncio.run(exercise())
+
+    assert result == previous
+    assert updates == []
