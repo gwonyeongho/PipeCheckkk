@@ -21,6 +21,10 @@ interface Defect {
   severity: Severity;
   distance: string;
   time: string;
+  // 화면에 쓰는 `distance`·`time` 은 사람이 읽을 문자열이라 계산에 못 쓴다.
+  // 검사 시간 타임라인이 결함을 축 위에 찍으려면 원본 값이 필요해 함께 남긴다.
+  detectedAtMs?: number;
+  positionM?: number;
   confidence?: number;
   status: string;
   image: string;
@@ -346,6 +350,8 @@ const mapDefectRows = (payload: unknown): Defect[] => {
       severity: normalizeSeverity(row.severity ?? row.grade),
       distance: rawDistance === undefined ? '--' : `${rawDistance.toFixed(1)} m`,
       time: Number.isFinite(detectedTimestamp) ? new Date(detectedTimestamp).toLocaleTimeString('en-GB', { hour12: false }) : '--',
+      detectedAtMs: Number.isFinite(detectedTimestamp) ? detectedTimestamp : undefined,
+      positionM: rawDistance,
       confidence: toPercent(rawConfidence),
       status: textValue(row.repair_status, row.status, row.review_status) ?? '--',
       image: resolveServerMediaUrl(image),
@@ -731,6 +737,12 @@ function InspectionSetupModal({
   onClose: () => void;
   onSubmit: () => void;
 }) {
+  // 「점검 시작 시간」칸을 1초마다 갱신한다. 모달이 열려 있는 동안만 돈다.
+  const [now, setNow] = useState(new Date());
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(new Date()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
   const sectionOptions = sectionOptionsFor(values.sectionName);
   const isComplete = Boolean(
     values.sectionName
@@ -796,13 +808,17 @@ function InspectionSetupModal({
           </label>
 
           <label className="inspection-field">
-            <span>설정 시간 (자동)</span>
-            <input value={inspectionDateTimeLabel(values.configuredAt) ?? values.configuredAt} readOnly aria-readonly="true" />
+            <span>점검 시작 시간</span>
+            {/* 지금 시각을 초까지 흘려 보여 준다. 예전에는 `values.configuredAt`
+                (모달을 연 시각)이 굳어 있어, 설정하는 동안 시간이 멈춘 것처럼 보였다.
+                실제로 기록되는 값은 「점검 시작」을 누른 순간 다시 찍으므로
+                (`submitInspectionSetup`), 화면의 이 시계와 같은 값이 들어간다. */}
+            <input value={inspectionDateTimeLabel(now.toISOString()) ?? ''} readOnly aria-readonly="true" />
           </label>
 
           <footer className="inspection-setup-actions">
             <button type="button" className="inspection-cancel" onClick={onClose}>취소</button>
-            <button type="submit" className="inspection-submit" disabled={!isComplete}>설정 완료 및 Agent 점검 시작</button>
+            <button type="submit" className="inspection-submit" disabled={!isComplete}>점검 시작</button>
           </footer>
         </form>
       </section>
@@ -872,7 +888,25 @@ function DefectStatistics({ defects }: { defects: Defect[] }) {
 }
 
 function DashboardPage({ defects, robotState, onRobotAction, setPage, live, agentConnected, agentIdentity, aiSummary, session, inspection, onEndInspection, ending }: { defects: Defect[]; robotState: RobotState; onRobotAction: (state: RobotState) => void; setPage: (page: Page) => void; live: LiveData; agentConnected: boolean; agentIdentity: { sessionId?: string | number; operationId?: string }; aiSummary: AiSummaryData; session: CloudSession | null; inspection: InspectionSetupValues | null; onEndInspection: () => void; ending: boolean }) {
-  return <><TopCards live={live} session={session} inspection={inspection} agentConnected={agentConnected} summary={aiSummary} /><section className="dashboard-grid"><CameraFeed live={live} sessionId={inspection?.sessionId ?? agentIdentity.sessionId} operationId={inspection?.operationId ?? agentIdentity.operationId} frameReady={agentConnected} onOpenMonitoring={() => setPage('monitoring')} /><ControlPanel state={robotState} onAction={onRobotAction} onEndInspection={onEndInspection} ending={ending} /><DefectStatistics defects={defects} /></section></>;
+  // 「점검 정보」는 모니터링 탭에도 같은 카드가 있어 대시보드에서는 뺐다. 그 자리에
+  // 결함 통계를 올리고, 오른쪽 기둥을 위아래로 나눠 진행 상황 요약과 로봇 제어를 담는다.
+  const missionState = textValue(live.missionState, session?.status)?.toUpperCase();
+  const inspectionActive = Boolean(
+    missionState
+    && ['PREPARING', 'RUNNING', 'PAUSED', 'BLOCKED', 'STOPPING', 'RETURNING', 'DRIVING'].includes(missionState),
+  );
+  return (
+    <>
+      <DefectStatistics defects={defects} />
+      <section className="dashboard-grid">
+        <CameraFeed live={live} sessionId={inspection?.sessionId ?? agentIdentity.sessionId} operationId={inspection?.operationId ?? agentIdentity.operationId} frameReady={agentConnected} onOpenMonitoring={() => setPage('monitoring')} />
+        <div className="dashboard-side">
+          <DetectionSummary summary={aiSummary} inspectionActive={inspectionActive} />
+          <ControlPanel state={robotState} onAction={onRobotAction} onEndInspection={onEndInspection} ending={ending} />
+        </div>
+      </section>
+    </>
+  );
 }
 
 function RobotLog({ events, active }: { events: RobotEvent[]; active: boolean }) {
@@ -895,7 +929,9 @@ function DefectTable({ defects, selected, setSelected }: { defects: Defect[]; se
 }
 
 function ReportDefectList({ defects, report, onDefectUpdate }: { defects: Defect[]; report: CloudReport | null; onDefectUpdate: (defect: Defect) => void }) {
-  const severityGrade: Record<Severity, string> = { Critical: '1등급 (심각)', Warning: '2등급 (주의)', Normal: '3등급 (경미)' };
+  // 「1등급 (심각)」처럼 등급 번호를 붙이지 않는다. 여기 숫자는 지침의 상태등급
+  // (보고서 본문의 구조적·운영적 등급)과 다른 값이라, 나란히 놓이면 같은 것으로
+  // 읽힌다. 화면 다른 곳과 같은 `severityLabel` 을 쓴다.
   const [updatingDefectId, setUpdatingDefectId] = useState<string | null>(null);
   const [openRepairMenuId, setOpenRepairMenuId] = useState<string | null>(null);
   const repairStatusOptions = [
@@ -939,7 +975,7 @@ function ReportDefectList({ defects, report, onDefectUpdate }: { defects: Defect
                 {defect.image ? <img src={defect.image} alt={`${defectTypeLabel(defect.type)} 결함`} onError={(event) => { event.currentTarget.style.display = 'none'; }} /> : <div className="report-defect-image-empty">결함 이미지 없음</div>}
               </div>
               <div className="report-defect-info">
-                <div className="report-defect-title"><h3>{defectTypeLabel(defect.type)}</h3><span className={severityStyle[defect.severity]}>{severityGrade[defect.severity]}</span></div>
+                <div className="report-defect-title"><h3>{defectTypeLabel(defect.type)}</h3><span className={severityStyle[defect.severity]}>{severityLabel[defect.severity]}</span></div>
                 <div className="report-defect-meta"><div><span>날짜</span><strong>{report?.inspection_date ?? '정보 없음'}</strong></div><div><span>시간</span><strong>{defect.time}</strong></div><div><span>결함 내역</span><strong>{defectTypeLabel(defect.type)}</strong></div></div>
                 <div className="report-defect-actions">
                   <button type="button" className="repair-status-toggle" disabled={updatingDefectId === defect.id} aria-expanded={openRepairMenuId === defect.id} onClick={() => setOpenRepairMenuId((current) => current === defect.id ? null : defect.id)}><span>{updatingDefectId === defect.id ? '처리 중' : repairStatusLabel(defect.status)}</span><i aria-hidden="true">▼</i></button>
@@ -982,8 +1018,12 @@ function ThreeDPage({ session, report: initialReport, reports }: { session: Clou
     return new Date(date.getFullYear(), date.getMonth(), 1);
   });
 
+  // 보고서 탭과 같은 이유로 첫 진입에서만 심는다 — `selectedDate` 가 의존성이라
+  // 날짜를 누를 때마다(그때 선택을 비운다) 최신 보고서가 곧바로 되살아났다.
+  const seededSelection = useRef(false);
   useEffect(() => {
-    if (!defaultDate) return;
+    if (!defaultDate || seededSelection.current) return;
+    seededSelection.current = true;
     setSelectedDate((current) => current || defaultDate);
     setSelectedReportId((current) => current || (initialReport ? String(initialReport.id) : ''));
     setCalendarMonth((current) => selectedDate ? current : (() => {
@@ -992,7 +1032,13 @@ function ThreeDPage({ session, report: initialReport, reports }: { session: Clou
     })());
   }, [defaultDate, initialReport?.id, selectedDate]);
 
-  const reportsForDate = reports.filter((item) => item.inspection_date === selectedDate);
+  // 같은 날짜에 여러 건이면 번호가 빠른 것이 위로. 보고서 탭과 같은 규칙이다.
+  const reportsForDate = reports
+    .filter((item) => item.inspection_date === selectedDate)
+    .sort((left, right) => {
+      const key = (item: CloudReport) => item.report_no?.replace(/^R-/, '') ?? String(item.id).padStart(12, '0');
+      return key(left).localeCompare(key(right));
+    });
   const reportDates = new Set(reports.flatMap((item) => item.inspection_date ? [item.inspection_date] : []));
   const calendarYear = calendarMonth.getFullYear();
   const calendarMonthIndex = calendarMonth.getMonth();
@@ -1309,7 +1355,24 @@ function ReportPage({ session, report: initialReport, reports }: { session: Clou
       hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false,
     });
   };
-  const inspectionTimeLabel = `${formatInspectionTime(startedAtMs)} ~ ${formatInspectionTime(endedAtMs)} (${durationLabel})`;
+  // 검사 시간을 시간축으로 보여 준다. 결함이 언제 나왔는지가 축 위에 찍히므로
+  // 「12분 30초 걸렸다」에 더해 「초반에 몰렸다 / 고르게 나왔다」까지 읽힌다.
+  //
+  // 시작·종료를 모르면 눈금을 찍을 기준이 없다. 그럴 때는 축을 비우고 시각만 적는다.
+  const timelineSpan = Number.isFinite(startedAtMs) && Number.isFinite(endedAtMs)
+    ? Math.max(1, endedAtMs - startedAtMs)
+    : 0;
+  const timelineMarks = timelineSpan
+    ? reportDefects
+        .filter((defect) => defect.detectedAtMs !== undefined)
+        .map((defect) => ({
+          id: defect.id,
+          severity: defect.severity,
+          // 종료 뒤에 찍힌 결함이 있어도 축 밖으로 나가지 않게 가둔다.
+          ratio: Math.min(1, Math.max(0, ((defect.detectedAtMs as number) - startedAtMs) / timelineSpan)),
+          label: `${defect.time} · ${defectTypeLabel(defect.type)} · ${severityLabel[defect.severity]}`,
+        }))
+    : [];
   return (
     <section className="report-page">
       <aside className="three-d-picker report-picker">
@@ -1362,7 +1425,7 @@ function ReportPage({ session, report: initialReport, reports }: { session: Clou
       </aside>
 
       <div className="report-page-content">
-        <div className="report-kpis"><article className="card"><div className="report-kpi-heading"><span>전체 결함</span><span>{report?.total_defect_count ?? reportDefects.length}건</span></div><div className="report-defect-counts">{defectTypeCounts.map(([type, count]) => <div key={type}><i className="report-defect-count-dot" aria-hidden="true" style={{ background: reportDefectColor(type) }} /><b>{type}</b><span className="report-defect-count-bar"><i style={{ width: `${reportDefects.length ? count / reportDefects.length * 100 : 0}%`, background: reportDefectColor(type) }} /></span><b>{count}건</b></div>)}</div></article><article className="card"><span>검사 시간</span><strong>{inspectionTimeLabel}</strong></article></div>
+        <div className="report-kpis"><article className="card"><div className="report-kpi-heading"><span>전체 결함</span><span>{report?.total_defect_count ?? reportDefects.length}건</span></div><div className="report-defect-counts">{defectTypeCounts.map(([type, count]) => <div key={type}><i className="report-defect-count-dot" aria-hidden="true" style={{ background: reportDefectColor(type) }} /><b>{type}</b><span className="report-defect-count-bar"><i style={{ width: `${reportDefects.length ? count / reportDefects.length * 100 : 0}%`, background: reportDefectColor(type) }} /></span><b>{count}건</b></div>)}</div></article><article className="card report-time-card"><span>검사 시간</span><div className="report-timeline"><div className="report-timeline-track"><i className="report-timeline-fill" />{timelineMarks.map((mark) => <i key={mark.id} className={`report-timeline-mark ${mark.severity.toLowerCase()}`} style={{ left: `${mark.ratio * 100}%` }} title={mark.label} />)}</div><div className="report-timeline-ends"><b>{formatInspectionTime(startedAtMs)}<small>시작</small></b><em>{durationLabel}</em><b>{formatInspectionTime(endedAtMs)}<small>종료</small></b></div>{timelineMarks.length > 0 && <p className="report-timeline-note">눈금 {timelineMarks.length}개 — 결함이 탐지된 시점</p>}</div></article></div>
         <ReportDefectList defects={reportDefects} report={report} onDefectUpdate={(updatedDefect) => setReportDefects((current) => current.map((item) => item.id === updatedDefect.id ? updatedDefect : item))} />
       </div>
     </section>
@@ -1941,6 +2004,10 @@ export default function App() {
           robot_id: Number(submittedInspection.robotId),
           approved_by: Number(submittedInspection.operatorId),
           mode: 'AUTO',
+          // 「점검 시작」을 누른 그 시각. 서버가 자기 시계로 찍으면 요청이 도착한
+          // 순간이 되는데, 화면에 보여 준 시각과 다른 값이 기록될 수 있다.
+          // 서버는 이 값이 자기 시계와 크게 어긋나면 무시하고 스스로 찍는다.
+          started_at: configuredAt,
           survey: {
             survey_location: submittedInspection.sectionName,
             inspection_section: submittedInspection.section,
@@ -2043,5 +2110,5 @@ export default function App() {
   }, [page, defects, robotState, live, agentConnected, agentIdentity, events, session, report, reports, aiSummary, configuredInspection, handleInspectionControl, openInspectionSetup, handleEndInspection, endingInspection]);
   const selectedRobot = availableRobots.find((item) => String(item.id) === configuredInspection?.robotId) ?? robot;
   const selectedOperator = availableOperators.find((item) => String(item.id) === configuredInspection?.operatorId) ?? operator;
-  return <div className="app-shell"><Sidebar page={page} setPage={setPage} open={sidebarOpen} setOpen={setSidebarOpen} live={live} robotName={selectedRobot?.name} /><div className="app-main"><Header page={page} onMenu={() => setSidebarOpen(true)} operator={selectedOperator} /><main className={`page-content ${page === 'priority' ? 'priority-page-content' : ''}`}>{pageContent}</main></div>{inspectionSetupOpen && <InspectionSetupModal values={inspectionSetup} robots={availableRobots} operators={availableOperators} onChange={updateInspectionSetup} onClose={() => setInspectionSetupOpen(false)} onSubmit={submitInspectionSetup} />}{inspectionResultOpen && <div className="inspection-setup-backdrop"><section className="inspection-result-modal" role="dialog" aria-modal="true" aria-labelledby="inspection-result-title"><span className="inspection-result-icon"><CircleCheck size={34} /></span><h2 id="inspection-result-title">점검이 종료되었습니다</h2><p className="inspection-result-summary">{configuredInspection?.section ?? configuredInspection?.sectionName ?? '점검 구간 미지정'} · 결함 {defects.length}건</p><div className="inspection-result-actions"><button type="button" className="inspection-cancel" disabled={creatingReport} onClick={() => { void handleNewInspection(); }}>새로운 점검</button><button type="button" className="inspection-submit" disabled={creatingReport} onClick={() => { void handleCreateReportAndReset(); }}>{creatingReport ? '보고서 생성 중…' : '보고서 생성'}</button></div></section></div>}{emergencyAlertOpen && <div className="emergency-alert-backdrop"><section className="emergency-alert-modal" role="alertdialog" aria-modal="true" aria-labelledby="emergency-alert-title" aria-describedby="emergency-alert-message"><span className="emergency-alert-icon"><CircleStop size={34} /></span><h2 id="emergency-alert-title">서버 오류 발생</h2><p id="emergency-alert-message">로봇 자세 이상이 감지되어 긴급 정지를 시행했습니다.</p><button type="button" onClick={() => setEmergencyAlertOpen(false)}>확인</button></section></div>}{backendDown && <div className="toast danger"><ShieldCheck size={18} />백엔드에 연결하지 못했습니다 — cloud_api 와 MongoDB 를 확인하세요</div>}{notice && <div className={`toast notice-toast ${robotState === 'emergency' ? 'danger' : ''}`}>{notice}</div>}</div>;
+  return <div className="app-shell"><Sidebar page={page} setPage={setPage} open={sidebarOpen} setOpen={setSidebarOpen} live={live} robotName={selectedRobot?.name} /><div className="app-main"><Header page={page} onMenu={() => setSidebarOpen(true)} operator={selectedOperator} /><main className={`page-content page-${page} ${page === 'priority' ? 'priority-page-content' : ''}`}>{pageContent}</main></div>{inspectionSetupOpen && <InspectionSetupModal values={inspectionSetup} robots={availableRobots} operators={availableOperators} onChange={updateInspectionSetup} onClose={() => setInspectionSetupOpen(false)} onSubmit={submitInspectionSetup} />}{inspectionResultOpen && <div className="inspection-setup-backdrop"><section className="inspection-result-modal" role="dialog" aria-modal="true" aria-labelledby="inspection-result-title"><span className="inspection-result-icon"><CircleCheck size={34} /></span><h2 id="inspection-result-title">점검이 종료되었습니다</h2><p className="inspection-result-summary">{configuredInspection?.section ?? configuredInspection?.sectionName ?? '점검 구간 미지정'} · 결함 {defects.length}건</p><div className="inspection-result-actions"><button type="button" className="inspection-cancel" disabled={creatingReport} onClick={() => { void handleNewInspection(); }}>새로운 점검</button><button type="button" className="inspection-submit" disabled={creatingReport} onClick={() => { void handleCreateReportAndReset(); }}>{creatingReport ? '보고서 생성 중…' : '보고서 생성'}</button></div></section></div>}{emergencyAlertOpen && <div className="emergency-alert-backdrop"><section className="emergency-alert-modal" role="alertdialog" aria-modal="true" aria-labelledby="emergency-alert-title" aria-describedby="emergency-alert-message"><span className="emergency-alert-icon"><CircleStop size={34} /></span><h2 id="emergency-alert-title">서버 오류 발생</h2><p id="emergency-alert-message">로봇 자세 이상이 감지되어 긴급 정지를 시행했습니다.</p><button type="button" onClick={() => setEmergencyAlertOpen(false)}>확인</button></section></div>}{backendDown && <div className="toast danger"><ShieldCheck size={18} />백엔드에 연결하지 못했습니다 — cloud_api 와 MongoDB 를 확인하세요</div>}{notice && <div className={`toast notice-toast ${robotState === 'emergency' ? 'danger' : ''}`}>{notice}</div>}</div>;
 }

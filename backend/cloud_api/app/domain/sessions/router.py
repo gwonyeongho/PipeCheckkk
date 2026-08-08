@@ -1,4 +1,5 @@
-from datetime import datetime, timezone
+import logging
+from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, HTTPException, Request, status
 from pymongo import DESCENDING, ReturnDocument
@@ -14,6 +15,8 @@ from app.domain.sessions.schema import (
     SurveyRun,
 )
 
+logger = logging.getLogger(__name__)
+
 router = APIRouter(
     prefix="/api/sessions",
     tags=["sessions"],
@@ -25,6 +28,33 @@ def convert_session(document: dict) -> SessionResponse:
 
     document.pop("_id", None)
     return SessionResponse.model_validate(document)
+
+
+# 클라이언트가 보낸 시작 시각을 어디까지 믿을지. 브라우저와 서버 시계가 몇 초
+# 어긋나는 것은 흔하므로 넉넉히 두되, 분 단위로 틀어진 값은 받지 않는다.
+MAX_CLIENT_CLOCK_SKEW = timedelta(minutes=5)
+
+
+def resolve_started_at(requested: datetime | None) -> datetime:
+    """운영자가 「점검 시작」을 누른 시각. 못 믿을 값이면 서버 시계로 갈음한다.
+
+    화면이 보여 준 시각과 기록이 같아야 해서 클라이언트 값을 받지만, 그대로 믿으면
+    시계가 틀린 기기 하나가 점검일자와 보고서 발번을 통째로 어긋나게 만든다.
+    서버 시계와 5분 넘게 차이 나거나 미래면 버린다.
+    """
+    now = datetime.now(timezone.utc)
+    if requested is None:
+        return now
+    moment = requested if requested.tzinfo else requested.replace(tzinfo=timezone.utc)
+    moment = moment.astimezone(timezone.utc)
+    if abs(moment - now) > MAX_CLIENT_CLOCK_SKEW:
+        logger.warning(
+            "세션 시작 시각이 서버 시계와 %s 어긋나 무시함: %s",
+            abs(moment - now),
+            moment.isoformat(),
+        )
+        return now
+    return moment
 
 
 def derive_undriven_distance(pipe: dict, survey: dict) -> dict:
@@ -62,6 +92,7 @@ async def create_session(
 
     pipe = payload.pipe or PipeSpec()
     survey = payload.survey or SurveyRun()
+    started_at = resolve_started_at(payload.started_at)
 
     document = {
         "id": session_id,
@@ -71,7 +102,7 @@ async def create_session(
         "approved_by": payload.approved_by,
         "mode": payload.mode.value,
         "status": SessionStatus.RUNNING.value,
-        "started_at": datetime.now(timezone.utc),
+        "started_at": started_at,
         "ended_at": None,
         "defect_summary": DefectSummary().model_dump(),
         "pipe": pipe.model_dump(),

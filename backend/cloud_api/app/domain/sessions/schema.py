@@ -55,6 +55,13 @@ class SessionCreateRequest(BaseModel):
     robot_id: int
     approved_by: int | None = None
     mode: SessionMode
+    # 운영자가 「점검 시작」을 누른 시각. 화면이 보여 준 시각과 기록이 어긋나지
+    # 않도록 클라이언트가 보낸다. 안 보내면 서버 시계를 쓴다.
+    #
+    # **믿고 그대로 쓰지는 않는다.** 클라이언트 시계는 틀릴 수 있고, 점검일자와
+    # 보고서 발번이 여기서 갈라져 나오므로 엉뚱한 값이 들어오면 기록 전체가 틀어진다.
+    # 서버 시계와 크게 어긋나면 라우터가 버리고 자기 시계를 쓴다.
+    started_at: datetime | None = None
     pipe: PipeSpec | None = None
     survey: SurveyRun | None = None
 
