@@ -19,6 +19,9 @@
   --page-pad-x: 28px;
   --page-pad-y: 24px;
   --page-pad-bottom: 36px;
+  /* .top-header 높이. 페이지가 뷰포트를 정확히 채우려면 이 값을 빼야 한다.
+     헤더 높이를 바꾸면 여기도 같이 바꿀 것 — 안 그러면 스크롤이 되살아난다. */
+  --header-height: 82px;
   --card-pad: 16px;
   --card-pad-sm: 12px;
   --card-gap: 18px;
@@ -90,6 +93,20 @@ button:focus-visible, select:focus-visible { outline: 3px solid rgba(79, 124, 24
 
 .page-content { width: min(100%, var(--content-max-width)); margin: 0 auto; padding: var(--page-pad-y) var(--page-pad-x) var(--page-pad-bottom); }
 .priority-page-content { padding: 0; }
+
+/* 한 화면에 담기는 페이지들.
+   페이지가 뷰포트 높이를 정확히 받고, 스크롤은 카드 **안쪽** 목록이 맡습니다.
+   바깥에 overflow:auto 를 남겨 두는 이유: 화면이 아주 낮으면 카드가 최소 높이에
+   걸려 넘칠 수 있는데, 그때는 잘리는 것보다 스크롤되는 편이 낫습니다. */
+.page-monitoring, .page-report {
+  height: calc(100vh - var(--header-height));
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+}
+.page-monitoring > .monitoring-grid, .page-report > .report-page { flex: 1; min-height: 0; }
+/* 격자 항목이 늘어나야 남는 높이를 채웁니다(기본 align-items:start 면 안 늘어남). */
+.page-report > .report-page { align-items: stretch; }
 .priority-page-shell { max-width: var(--content-max-width); margin: 0 auto; padding: var(--page-pad-y) var(--page-pad-x) var(--page-pad-bottom); }
 .priority-page-shell > .flex.items-center.gap-1.mb-3 { min-height: 34px; align-items: center; line-height: 1; }
 .priority-page-shell > .flex.items-center.gap-1.mb-3 button,
@@ -97,9 +114,16 @@ button:focus-visible, select:focus-visible { outline: 3px solid rgba(79, 124, 24
 .priority-page-shell > .flex.items-center.gap-1.mb-3 button[aria-current="page"] { color: #000; font-weight: 900; }
 .priority-page-shell > .flex.items-center.gap-1.mb-3 .relative { top: auto; }
 .priority-layout { grid-template-columns: minmax(0, 3fr) minmax(320px, 1fr); }
+/* 높이를 `calc(100vh - 220px)` 같은 매직 넘버로 잡으면, 위쪽 요소(헤더 82 + 여백 24 +
+   제목줄 44 + 경로줄 46 + 아래 여백 36 = 약 232px)와 어긋나는 만큼 페이지 스크롤이
+   생깁니다. `max(640px, …)` 하한은 짧은 화면에서 스크롤을 아예 강제했습니다.
+   숫자를 맞추는 대신 **남는 높이를 flex 로 채웁니다** — 위쪽이 바뀌어도 따라옵니다. */
+.priority-page-content { height: calc(100vh - var(--header-height)); overflow: auto; }
+.priority-page-shell { min-height: 0; height: 100%; display: flex; flex-direction: column; }
+.priority-layout { flex: 1; min-height: 0; }
 /* 높이는 카드 두 개(지도 카드·패널)에 같은 규칙 하나로 겁니다. 안쪽 프레임에
    걸면 카드 테두리 2px 만큼 밑변이 어긋납니다. */
-.priority-map-card, .priority-side-panel { height: max(640px, calc(100vh - 220px)); }
+.priority-map-card, .priority-side-panel { height: 100%; min-height: 320px; }
 .priority-map-frame { height: 100%; }
 /* 패널을 flex 기둥으로 — 목록·상세가 패널 높이에 맞춰 늘고 줄며 자체 스크롤합니다.
    고정 px 캡은 낮은 화면에서 목록 아랫단이 overflow-hidden 밖으로 밀려 마지막
@@ -110,6 +134,10 @@ button:focus-visible, select:focus-visible { outline: 3px solid rgba(79, 124, 24
    안 풀면 좁은 창에서 우측 패널과 "검사 시작"이 잘리고 가로 스크롤이 생깁니다. */
 .app-shell:has(.priority-page-shell), .app-shell:has(.three-d-page) { min-width: 0; }
 @media (max-width: 1180px) {
+  /* 세로로 쌓이므로 한 화면에 다 넣을 수 없습니다. 여기서는 페이지 스크롤을 허용하고
+     지도에 고정 높이를 줍니다. */
+  .priority-page-content { height: auto; overflow: visible; }
+  .priority-page-shell { height: auto; display: block; }
   .priority-layout { grid-template-columns: minmax(0, 1fr); }
   .priority-map-card { height: max(480px, calc(100vh - 380px)); }
   .priority-side-panel { height: auto; max-height: 72vh; }
@@ -173,9 +201,16 @@ button:focus-visible, select:focus-visible { outline: 3px solid rgba(79, 124, 24
 
 .dashboard-grid { display: grid; grid-template-columns: minmax(0, 1.74fr) minmax(340px, .76fr); gap: var(--card-gap); align-items: stretch; }
 .dashboard-grid > .camera-card, .dashboard-grid > .control-panel { height: 100%; }
+/* 오른쪽 기둥을 위아래로 나눕니다: 위 진행 상황 요약, 아래 로봇 제어.
+   요약은 내용만큼만 쓰고 제어가 남는 높이를 받아 카메라와 밑변이 맞습니다. */
+.dashboard-side { min-width: 0; min-height: 0; display: grid; grid-template-rows: auto minmax(0, 1fr); gap: var(--card-gap); }
+.dashboard-side > .detection-summary, .dashboard-side > .control-panel { min-height: 0; }
 .dashboard-grid > .camera-card { display: flex; flex-direction: column; }
 .dashboard-grid > .camera-card .camera-viewport { min-height: 440px; flex: 1; }
 .dashboard-grid > .statistics-card { grid-column: 1 / -1; align-self: start; }
+/* 대시보드에서는 통계 카드가 맨 위(예전 「점검 정보」 자리)로 올라왔습니다.
+   격자 밖 형제라 아래 여백을 직접 줍니다 — 예전 .top-cards 가 하던 몫입니다. */
+.page-dashboard > .statistics-card { margin-bottom: var(--card-gap); }
 .left-column, .right-column, .monitoring-left, .monitoring-right { min-width: 0; display: grid; gap: var(--card-gap); }
 .section-header { min-height: var(--card-header-min); padding: 0 var(--card-pad); display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid #edf0f5; }
 .section-header h2 { margin: 2px 0 0; font-size: 13px; letter-spacing: -.02em; }
@@ -266,12 +301,16 @@ button:focus-visible, select:focus-visible { outline: 3px solid rgba(79, 124, 24
 .floating-monitor { margin: 18px auto 0; padding: 9px 13px; display: flex; align-items: center; gap: 7px; border: 1px solid #dfe5ef; border-radius: 10px; color: #4f6ba5; background: white; box-shadow: 0 5px 15px rgba(31,45,72,.05); font-size: 9px; font-weight: 750; cursor: pointer; }
 
 .monitoring-grid { display: grid; grid-template-columns: minmax(240px, 1fr) minmax(0, 3fr); gap: var(--card-gap); align-items: stretch; }
-.monitoring-grid > .log-card, .monitoring-grid > .defect-table-card { height: calc(100vh - 290px); min-height: 620px; max-height: 780px; }
+/* `min-height: 620px` 이 짧은 화면에서 페이지 스크롤을 강제했습니다. 우선순위 탭과
+   같은 방식으로, 남는 높이를 채우고 스크롤은 카드 **안쪽** 목록이 맡습니다. */
+.monitoring-grid > .log-card, .monitoring-grid > .defect-table-card { height: 100%; min-height: 300px; }
 .monitoring-grid > .log-card { min-width: 240px; display: flex; flex-direction: column; }
 .monitoring-grid > .defect-table-card { min-width: 0; display: flex; flex-direction: column; }
 .monitoring-right { grid-template-rows: minmax(0, 1fr); }
 .monitoring-right .defect-table-card { height: 100%; min-height: 100%; }
-.monitoring-right .table-scroll { max-height: calc(100vh - 330px); overflow: auto; }
+/* max-height 매직 넘버를 걷어냅니다. 카드가 남는 높이를 받으므로 표는 그 안을
+   채우고 넘치는 만큼만 스스로 스크롤합니다(.table-scroll 의 flex:1 + overflow:auto). */
+.monitoring-right .table-scroll { overflow: auto; }
 .log-card, .defect-table-card { overflow: hidden; }
 .draggable-scroll { cursor: grab; overscroll-behavior: contain; scrollbar-gutter: stable; }
 .draggable-scroll.is-dragging { cursor: grabbing; user-select: none; }
@@ -306,6 +345,15 @@ button:focus-visible, select:focus-visible { outline: 3px solid rgba(79, 124, 24
 
 .report-page { display: grid; grid-template-columns: 324px minmax(0, 1fr); gap: var(--card-gap); align-items: start; }
 .report-page-content { min-width: 0; display: grid; gap: var(--card-gap); }
+/* 좌: 달력·보고서 목록 기둥. 목록만 늘고 줄며 스스로 스크롤합니다 — 달력과 아래
+   버튼은 항상 보여야 하므로 기둥 전체를 스크롤시키지 않습니다. */
+.page-report .report-picker { min-height: 0; display: flex; flex-direction: column; align-content: initial; }
+.page-report .report-picker > .three-d-picker-block:nth-of-type(2) { min-height: 0; flex: 1; }
+.page-report .report-picker .three-d-report-list { min-height: 0; overflow-y: auto; }
+/* 우: KPI 는 제 높이대로 두고 결함 목록이 남는 높이를 받아 안에서 스크롤합니다. */
+.page-report .report-page-content { min-height: 0; grid-template-rows: auto minmax(0, 1fr); }
+.page-report .report-defect-list { min-height: 0; }
+.page-report .report-defect-list-body { overflow-y: auto; }
 .report-picker-error { margin: -8px 0 0; color: #d94334; font-size: 11px; font-weight: 700; line-height: 1.5; text-align: center; }
 .report-page .defect-table-card { min-height: 520px; }
 .report-page .defect-table-card .section-header,

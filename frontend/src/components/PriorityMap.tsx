@@ -1190,7 +1190,9 @@ export default function PriorityMap({
         )}
       </div>
 
-      <div className="priority-layout grid gap-4 items-start">
+      {/* items-start 를 쓰면 격자 항목이 늘어나지 않아 남는 높이를 못 채웁니다.
+          두 카드가 같은 높이로 늘어나야 페이지 스크롤이 사라집니다. */}
+      <div className="priority-layout grid gap-4">
         {/* 지도 */}
         <div
           ref={mapBoxRef}
