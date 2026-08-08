@@ -295,7 +295,12 @@ button:focus-visible, select:focus-visible { outline: 3px solid rgba(79, 124, 24
 .chart-title { display: flex; justify-content: flex-start; align-items: center; gap: 8px; margin-bottom: 12px; color: #4e596d; font-size: 18px; font-weight: 800; line-height: 1; }.chart-title small { display: inline-flex; align-items: center; min-height: 18px; color: #111722; font-size: 12px; font-weight: 800; line-height: 1; }
 .bar-row { min-height: var(--stat-row-height); display: grid; grid-template-columns: var(--stat-label-width) minmax(0, 1fr) var(--stat-value-width); column-gap: var(--stat-column-gap); align-items: center; margin-top: 0; color: #758095; font-size: 10px; line-height: 1; }
 .bar-row > span { width: 100%; justify-self: stretch; display: grid; grid-template-columns: 8px 1fr; column-gap: 8px; align-items: center; text-align: right; }
-.bar-row > span::before { content: ""; width: 8px; height: 8px; }
+/* 라벨 왼쪽 8px 자리에는 원래 빈 칸만 있었습니다(결함 통계 쪽과 줄을 맞추려는
+   자리표시자). 색 점을 채워 「균열·막힘·표면 손상」 범례와 읽는 방식을 맞춥니다. */
+.bar-row > span::before { content: ""; width: 8px; height: 8px; border-radius: 3px; }
+.bar-row.critical > span::before { background: var(--red); }
+.bar-row.warning > span::before { background: var(--orange); }
+.bar-row.normal > span::before { background: var(--green); }
 .bar-row > div { height: var(--stat-bar-height); overflow: hidden; border-radius: var(--stat-bar-height); background: #f0f2f6; }.bar-row i { display: block; height: 100%; border-radius: inherit; animation: growBar 1s ease both; }
 .critical-bar { background: var(--red); }.warning-bar { background: var(--orange); }.normal-bar { background: var(--green); }.bar-row b { color: #2f3a4f; font-size: 10px; text-align: left; }
 .floating-monitor { margin: 18px auto 0; padding: 9px 13px; display: flex; align-items: center; gap: 7px; border: 1px solid #dfe5ef; border-radius: 10px; color: #4f6ba5; background: white; box-shadow: 0 5px 15px rgba(31,45,72,.05); font-size: 9px; font-weight: 750; cursor: pointer; }
@@ -481,16 +486,24 @@ button:focus-visible, select:focus-visible { outline: 3px solid rgba(79, 124, 24
 .report-eyebrow { display: flex; align-items: center; gap: 6px; color: #9db8ff; font-size: 7px; font-weight: 800; letter-spacing: .13em; }
 .report-hero h2 { margin: 8px 0 3px; font-size: 20px; }.report-hero p { margin: 0; color: #9eacc5; font-size: 9px; }
 .report-actions { display: flex; gap: 8px; }.report-actions .outline-button { border-color: rgba(255,255,255,.16); color: #d7deeb; background: rgba(255,255,255,.08); }
-/* 검사 시간이 한 줄 텍스트에서 시간축으로 바뀌면서 폭이 더 필요해졌습니다. */
-.report-kpis { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, .85fr); gap: var(--card-gap); }.report-kpis .card { min-height: 88px; padding: var(--card-pad); }
+/* 결함 카드는 유형이 세로로 쌓여 폭이 덜 필요하고, 검사 시간은 시간축이라 폭이
+   넓을수록 눈금이 잘 갈립니다. 그래서 비중을 뒤집었습니다. */
+.report-kpis { display: grid; grid-template-columns: minmax(0, .78fr) minmax(0, 1.22fr); gap: var(--card-gap); }.report-kpis .card { min-height: 88px; padding: var(--card-pad); }
 .report-kpis span, .report-kpis strong, .report-kpis > article > small { display: block; }.report-kpis span { color: #9aa3b2; font-size: 14px; font-weight: 800; letter-spacing: 0; }
-.report-kpi-heading { display: flex; align-items: center; gap: 8px; }
+.report-kpi-heading { display: flex; align-items: baseline; gap: 8px; }
 .report-kpis .report-kpi-heading span { color: #111722; font-size: 18px; font-weight: 800; }
-.report-defect-counts { display: flex; align-items: center; gap: 18px; margin-top: 14px; }
-.report-defect-counts > div { min-width: 0; display: grid; grid-template-columns: 9px max-content 78px max-content; align-items: center; gap: 6px; color: #111722; font-size: 14px; }
+/* 건수는 제목에 딸린 값이라 한 급 낮춥니다 — 제목과 같은 크기·색이면 둘 중
+   무엇을 먼저 읽어야 할지가 없어집니다. */
+.report-kpis .report-kpi-heading span + span { color: var(--muted); font-size: 14px; font-weight: 700; }
+/* 유형을 한 줄씩 쌓습니다. 가로로 붙여 놓으면 막대가 짧아 비율이 안 읽히고,
+   카드 폭도 그만큼 넓어야 했습니다. */
+.report-defect-counts { display: grid; gap: 10px; margin-top: 14px; }
+.report-defect-counts > div { min-width: 0; display: grid; grid-template-columns: 9px 68px minmax(0, 1fr) max-content; align-items: center; gap: 10px; color: #111722; font-size: 14px; }
 .report-defect-counts b { font-weight: 500; }
 .report-defect-count-dot { width: 9px; height: 9px; display: block; border-radius: 50%; }
-.report-defect-count-bar { width: 78px; height: 8px; overflow: hidden; border-radius: 999px; background: #eef0f4; }
+/* 세로로 쌓이면서 막대가 줄 폭을 다 쓸 수 있게 됐습니다. 78px 고정일 때보다
+   비율 차이가 훨씬 잘 보입니다. */
+.report-defect-count-bar { width: 100%; height: 8px; overflow: hidden; border-radius: 999px; background: #eef0f4; }
 .report-defect-count-bar i { display: block; height: 100%; border-radius: inherit; }
 /* 검사 시간 — 시작·종료를 양 끝에 두고 그 사이를 축으로 잇습니다. 축 위의 눈금이
    결함이 탐지된 시점이라, 소요 시간과 함께 「언제 몰렸나」가 같이 읽힙니다. */
@@ -508,7 +521,6 @@ button:focus-visible, select:focus-visible { outline: 3px solid rgba(79, 124, 24
 .report-timeline-ends b:last-of-type { justify-items: end; }
 .report-timeline-ends b small { color: #9aa3b2; font-size: 11px; font-weight: 700; }
 .report-timeline-ends em { padding: 3px 10px; border-radius: 999px; color: var(--blue); background: #eef3fe; font-size: 13px; font-weight: 800; font-style: normal; font-variant-numeric: tabular-nums; }
-.report-timeline-note { margin: 0; color: #a7afbc; font-size: 11px; font-weight: 700; }
 
 .report-kpis strong { margin-top: 14px; font-size: 14px; letter-spacing: 0; }.report-kpis strong small { display: inline; color: #9aa3b2; font-size: 14px; }.report-kpis > article > small { margin-top: 8px; color: #a7afbc; font-size: 14px; }
 .report-content-grid { display: grid; grid-template-columns: 1fr; gap: var(--card-gap); }.report-summary-card { overflow: hidden; }
