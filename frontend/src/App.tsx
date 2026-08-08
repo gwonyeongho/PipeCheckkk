@@ -21,6 +21,10 @@ interface Defect {
   severity: Severity;
   distance: string;
   time: string;
+  // 화면에 쓰는 `distance`·`time` 은 사람이 읽을 문자열이라 계산에 못 쓴다.
+  // 검사 시간 타임라인이 결함을 축 위에 찍으려면 원본 값이 필요해 함께 남긴다.
+  detectedAtMs?: number;
+  positionM?: number;
   confidence?: number;
   status: string;
   image: string;
@@ -346,6 +350,8 @@ const mapDefectRows = (payload: unknown): Defect[] => {
       severity: normalizeSeverity(row.severity ?? row.grade),
       distance: rawDistance === undefined ? '--' : `${rawDistance.toFixed(1)} m`,
       time: Number.isFinite(detectedTimestamp) ? new Date(detectedTimestamp).toLocaleTimeString('en-GB', { hour12: false }) : '--',
+      detectedAtMs: Number.isFinite(detectedTimestamp) ? detectedTimestamp : undefined,
+      positionM: rawDistance,
       confidence: toPercent(rawConfidence),
       status: textValue(row.repair_status, row.status, row.review_status) ?? '--',
       image: resolveServerMediaUrl(image),
@@ -1339,7 +1345,24 @@ function ReportPage({ session, report: initialReport, reports }: { session: Clou
       hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false,
     });
   };
-  const inspectionTimeLabel = `${formatInspectionTime(startedAtMs)} ~ ${formatInspectionTime(endedAtMs)} (${durationLabel})`;
+  // 검사 시간을 시간축으로 보여 준다. 결함이 언제 나왔는지가 축 위에 찍히므로
+  // 「12분 30초 걸렸다」에 더해 「초반에 몰렸다 / 고르게 나왔다」까지 읽힌다.
+  //
+  // 시작·종료를 모르면 눈금을 찍을 기준이 없다. 그럴 때는 축을 비우고 시각만 적는다.
+  const timelineSpan = Number.isFinite(startedAtMs) && Number.isFinite(endedAtMs)
+    ? Math.max(1, endedAtMs - startedAtMs)
+    : 0;
+  const timelineMarks = timelineSpan
+    ? reportDefects
+        .filter((defect) => defect.detectedAtMs !== undefined)
+        .map((defect) => ({
+          id: defect.id,
+          severity: defect.severity,
+          // 종료 뒤에 찍힌 결함이 있어도 축 밖으로 나가지 않게 가둔다.
+          ratio: Math.min(1, Math.max(0, ((defect.detectedAtMs as number) - startedAtMs) / timelineSpan)),
+          label: `${defect.time} · ${defectTypeLabel(defect.type)} · ${severityLabel[defect.severity]}`,
+        }))
+    : [];
   return (
     <section className="report-page">
       <aside className="three-d-picker report-picker">
@@ -1392,7 +1415,7 @@ function ReportPage({ session, report: initialReport, reports }: { session: Clou
       </aside>
 
       <div className="report-page-content">
-        <div className="report-kpis"><article className="card"><div className="report-kpi-heading"><span>전체 결함</span><span>{report?.total_defect_count ?? reportDefects.length}건</span></div><div className="report-defect-counts">{defectTypeCounts.map(([type, count]) => <div key={type}><i className="report-defect-count-dot" aria-hidden="true" style={{ background: reportDefectColor(type) }} /><b>{type}</b><span className="report-defect-count-bar"><i style={{ width: `${reportDefects.length ? count / reportDefects.length * 100 : 0}%`, background: reportDefectColor(type) }} /></span><b>{count}건</b></div>)}</div></article><article className="card"><span>검사 시간</span><strong>{inspectionTimeLabel}</strong></article></div>
+        <div className="report-kpis"><article className="card"><div className="report-kpi-heading"><span>전체 결함</span><span>{report?.total_defect_count ?? reportDefects.length}건</span></div><div className="report-defect-counts">{defectTypeCounts.map(([type, count]) => <div key={type}><i className="report-defect-count-dot" aria-hidden="true" style={{ background: reportDefectColor(type) }} /><b>{type}</b><span className="report-defect-count-bar"><i style={{ width: `${reportDefects.length ? count / reportDefects.length * 100 : 0}%`, background: reportDefectColor(type) }} /></span><b>{count}건</b></div>)}</div></article><article className="card report-time-card"><span>검사 시간</span><div className="report-timeline"><div className="report-timeline-track"><i className="report-timeline-fill" />{timelineMarks.map((mark) => <i key={mark.id} className={`report-timeline-mark ${mark.severity.toLowerCase()}`} style={{ left: `${mark.ratio * 100}%` }} title={mark.label} />)}</div><div className="report-timeline-ends"><b>{formatInspectionTime(startedAtMs)}<small>시작</small></b><em>{durationLabel}</em><b>{formatInspectionTime(endedAtMs)}<small>종료</small></b></div>{timelineMarks.length > 0 && <p className="report-timeline-note">눈금 {timelineMarks.length}개 — 결함이 탐지된 시점</p>}</div></article></div>
         <ReportDefectList defects={reportDefects} report={report} onDefectUpdate={(updatedDefect) => setReportDefects((current) => current.map((item) => item.id === updatedDefect.id ? updatedDefect : item))} />
       </div>
     </section>

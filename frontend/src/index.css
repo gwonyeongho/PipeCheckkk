@@ -481,7 +481,8 @@ button:focus-visible, select:focus-visible { outline: 3px solid rgba(79, 124, 24
 .report-eyebrow { display: flex; align-items: center; gap: 6px; color: #9db8ff; font-size: 7px; font-weight: 800; letter-spacing: .13em; }
 .report-hero h2 { margin: 8px 0 3px; font-size: 20px; }.report-hero p { margin: 0; color: #9eacc5; font-size: 9px; }
 .report-actions { display: flex; gap: 8px; }.report-actions .outline-button { border-color: rgba(255,255,255,.16); color: #d7deeb; background: rgba(255,255,255,.08); }
-.report-kpis { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, .65fr); gap: var(--card-gap); }.report-kpis .card { min-height: 88px; padding: var(--card-pad); }
+/* 검사 시간이 한 줄 텍스트에서 시간축으로 바뀌면서 폭이 더 필요해졌습니다. */
+.report-kpis { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, .85fr); gap: var(--card-gap); }.report-kpis .card { min-height: 88px; padding: var(--card-pad); }
 .report-kpis span, .report-kpis strong, .report-kpis > article > small { display: block; }.report-kpis span { color: #9aa3b2; font-size: 14px; font-weight: 800; letter-spacing: 0; }
 .report-kpi-heading { display: flex; align-items: center; gap: 8px; }
 .report-kpis .report-kpi-heading span { color: #111722; font-size: 18px; font-weight: 800; }
@@ -491,6 +492,24 @@ button:focus-visible, select:focus-visible { outline: 3px solid rgba(79, 124, 24
 .report-defect-count-dot { width: 9px; height: 9px; display: block; border-radius: 50%; }
 .report-defect-count-bar { width: 78px; height: 8px; overflow: hidden; border-radius: 999px; background: #eef0f4; }
 .report-defect-count-bar i { display: block; height: 100%; border-radius: inherit; }
+/* 검사 시간 — 시작·종료를 양 끝에 두고 그 사이를 축으로 잇습니다. 축 위의 눈금이
+   결함이 탐지된 시점이라, 소요 시간과 함께 「언제 몰렸나」가 같이 읽힙니다. */
+.report-time-card { display: flex; flex-direction: column; }
+.report-timeline { margin-top: auto; padding-top: 16px; display: grid; gap: 10px; }
+.report-timeline-track { height: 8px; position: relative; border-radius: 999px; background: #eef1f7; }
+.report-timeline-fill { position: absolute; inset: 0; border-radius: inherit; background: linear-gradient(90deg, #dbe4fb, var(--blue)); }
+/* 눈금은 축 위에 겹쳐 세웁니다. translateX(-50%) 로 중심을 좌표에 맞춥니다. */
+.report-timeline-mark { width: 3px; height: 18px; position: absolute; top: -5px; border-radius: 2px; background: var(--muted); transform: translateX(-50%); box-shadow: 0 0 0 2px rgba(255,255,255,.9); }
+.report-timeline-mark.critical { background: var(--red); }
+.report-timeline-mark.warning { background: var(--orange); }
+.report-timeline-mark.normal { background: var(--green); }
+.report-timeline-ends { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
+.report-timeline-ends b { display: grid; gap: 2px; color: #111722; font-size: 15px; font-weight: 800; font-variant-numeric: tabular-nums; }
+.report-timeline-ends b:last-of-type { justify-items: end; }
+.report-timeline-ends b small { color: #9aa3b2; font-size: 11px; font-weight: 700; }
+.report-timeline-ends em { padding: 3px 10px; border-radius: 999px; color: var(--blue); background: #eef3fe; font-size: 13px; font-weight: 800; font-style: normal; font-variant-numeric: tabular-nums; }
+.report-timeline-note { margin: 0; color: #a7afbc; font-size: 11px; font-weight: 700; }
+
 .report-kpis strong { margin-top: 14px; font-size: 14px; letter-spacing: 0; }.report-kpis strong small { display: inline; color: #9aa3b2; font-size: 14px; }.report-kpis > article > small { margin-top: 8px; color: #a7afbc; font-size: 14px; }
 .report-content-grid { display: grid; grid-template-columns: 1fr; gap: var(--card-gap); }.report-summary-card { overflow: hidden; }
 .report-summary-card > p { margin: 0; padding: var(--card-pad) var(--card-pad) 10px; color: #687387; font-size: 9px; line-height: 1.75; }
