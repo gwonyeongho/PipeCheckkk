@@ -94,26 +94,37 @@ export async function reportProgressDefect(fetchImpl = fetch, defect, env = {}) 
 
 export function progressAnnouncementUiState(announcement = null) {
   const allowedEvents = new Set([
+    'ROBOT_ACTION',
     'DEFECT_DETECTED',
     'OBSTACLE_DETECTED',
     'OBSTACLE_AVOIDANCE_COMPLETED',
     'EXPLORATION_UNAVAILABLE',
   ])
   if (announcement?.status === 'pending') {
-    return { message: 'Qwen 안내 멘트를 생성하고 있습니다.', tone: 'pending' }
+    return { message: '상황 분석 중', tone: 'pending' }
   }
-  if (
-    announcement?.status === 'ready'
-    && allowedEvents.has(announcement.eventType)
-    && typeof announcement.message === 'string'
-    && announcement.message.trim()
-  ) {
-    return { message: announcement.message.trim(), tone: 'ready' }
+  if (announcement?.status === 'ready') {
+    if (
+      (allowedEvents.has(announcement.eventType)
+        || announcement.eventType === null
+        || announcement.eventType === undefined)
+      && typeof announcement.message === 'string'
+      && announcement.message.trim()
+    ) {
+      const oneLine = announcement.message.trim().split(/\r?\n/, 1)[0].slice(0, 20)
+      return { message: oneLine, tone: 'ready' }
+    }
   }
   if (announcement?.status === 'error' || announcement?.status === 'unavailable') {
-    return { message: 'Qwen 안내 멘트 생성에 실패했습니다.', tone: 'error' }
+    return { message: '상태 확인 중', tone: 'error' }
   }
   return { message: '안내 이벤트 대기 중', tone: 'idle' }
+}
+
+export function motorOutputPercent(output = null) {
+  const left = Number.isFinite(output?.left) ? Math.abs(output.left) : 0
+  const right = Number.isFinite(output?.right) ? Math.abs(output.right) : 0
+  return Math.min(100, Math.max(0, Math.max(left, right) * 100))
 }
 
 export async function readDrive(fetchImpl = fetch, env = {}) {

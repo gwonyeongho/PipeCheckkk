@@ -20,6 +20,7 @@ import {
   shouldApplyProgressAnnouncement,
   shouldApplyProgressRestSnapshot,
   driveCommandUiState,
+  motorOutputPercent,
   obstaclePerceptionUiState,
   ultrasonicTelemetryUiState,
   yoloStatusUiState,
@@ -47,15 +48,15 @@ test('progress summary helper reads the canonical Qwen announcement endpoint', a
 
 test('progress summary UI accepts only the four Qwen event types', () => {
   assert.deepEqual(progressAnnouncementUiState({ status: 'pending' }), {
-    message: 'Qwen 안내 멘트를 생성하고 있습니다.',
+    message: '상황 분석 중',
     tone: 'pending',
   })
   assert.deepEqual(progressAnnouncementUiState({
     status: 'ready',
     eventType: 'OBSTACLE_DETECTED',
-    message: '전방 장애물을 인식했습니다.',
+    message: '장애물 인식, 회피 중',
   }), {
-    message: '전방 장애물을 인식했습니다.',
+    message: '장애물 인식, 회피 중',
     tone: 'ready',
   })
   assert.deepEqual(progressAnnouncementUiState({
@@ -67,9 +68,15 @@ test('progress summary UI accepts only the four Qwen event types', () => {
     tone: 'idle',
   })
   assert.deepEqual(progressAnnouncementUiState({ status: 'error' }), {
-    message: 'Qwen 안내 멘트 생성에 실패했습니다.',
+    message: '상태 확인 중',
     tone: 'error',
   })
+})
+
+test('dashboard speed uses the strongest signed motor output as percent', () => {
+  assert.equal(motorOutputPercent({ left: 0.65, right: -0.40 }), 65)
+  assert.equal(motorOutputPercent({ left: 0, right: 0 }), 0)
+  assert.equal(motorOutputPercent(null), 0)
 })
 
 test('REST progress snapshot never overwrites a WebSocket progress event', () => {
