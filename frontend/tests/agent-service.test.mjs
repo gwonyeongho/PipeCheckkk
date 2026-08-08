@@ -68,8 +68,8 @@ test('progress summary UI accepts only the four Qwen event types', () => {
     tone: 'idle',
   })
   assert.deepEqual(progressAnnouncementUiState({ status: 'error' }), {
-    message: '상태 확인 중',
-    tone: 'error',
+    message: '',
+    tone: 'idle',
   })
 })
 
@@ -88,6 +88,8 @@ test('progress revision rejects queued events older than the initial snapshot', 
   assert.equal(shouldApplyProgressAnnouncement(8, { revision: 7 }), false)
   assert.equal(shouldApplyProgressAnnouncement(8, { revision: 8 }), true)
   assert.equal(shouldApplyProgressAnnouncement(8, { revision: 9 }), true)
+  assert.equal(shouldApplyProgressAnnouncement(8, { revision: 10, status: 'error' }), false)
+  assert.equal(shouldApplyProgressAnnouncement(8, { revision: 10, status: 'unavailable' }), false)
 })
 
 test('confirmed defect is reported to the local Qwen progress endpoint', async () => {

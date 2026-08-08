@@ -208,6 +208,13 @@ test('dashboard shows cloud Qwen answers in the progress summary card for every 
   )
 })
 
+test('dashboard keeps the last successful Qwen answer and hides generation failures', async () => {
+  const app = await source('src/App.tsx')
+
+  assert.doesNotMatch(app, /AI 요약 실패/)
+  assert.match(app, /summaryStatus === 'error' \|\| summaryStatus === 'unavailable'/)
+  assert.match(app, /if \(!summaryFailed\) \{[\s\S]*?setAiSummary\(/)
+})
 
 
 test('dashboard exposes a server-backed V1/V2 navigation selector', async () => {
