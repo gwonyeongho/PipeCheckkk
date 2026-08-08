@@ -294,7 +294,9 @@ button:focus-visible, select:focus-visible { outline: 3px solid rgba(79, 124, 24
 .severity-bars { width: min(100%, var(--stat-row-content-width)); min-height: var(--stat-body-height); justify-self: center; align-self: center; align-content: center; margin: 0; padding: 0; display: grid; gap: 6px; transform: translateX(calc(var(--severity-visual-center-offset) * -1)); }
 .chart-title { display: flex; justify-content: flex-start; align-items: center; gap: 8px; margin-bottom: 12px; color: #4e596d; font-size: 18px; font-weight: 800; line-height: 1; }.chart-title small { display: inline-flex; align-items: center; min-height: 18px; color: #111722; font-size: 12px; font-weight: 800; line-height: 1; }
 .bar-row { min-height: var(--stat-row-height); display: grid; grid-template-columns: var(--stat-label-width) minmax(0, 1fr) var(--stat-value-width); column-gap: var(--stat-column-gap); align-items: center; margin-top: 0; color: #758095; font-size: 10px; line-height: 1; }
-.bar-row > span { width: 100%; justify-self: stretch; display: grid; grid-template-columns: 8px 1fr; column-gap: 8px; align-items: center; text-align: right; }
+/* 라벨을 왼쪽으로 붙여 「결함 통계」의 category-row 와 같은 읽기 순서로 맞춥니다.
+   오른쪽 정렬이면 82px 라벨 칸 끝으로 밀려 점과 글자가 멀어져 보였습니다. */
+.bar-row > span { width: 100%; justify-self: stretch; display: grid; grid-template-columns: 8px 1fr; column-gap: 8px; align-items: center; text-align: left; }
 /* 라벨 왼쪽 8px 자리에는 원래 빈 칸만 있었습니다(결함 통계 쪽과 줄을 맞추려는
    자리표시자). 색 점을 채워 「균열·막힘·표면 손상」 범례와 읽는 방식을 맞춥니다. */
 .bar-row > span::before { content: ""; width: 8px; height: 8px; border-radius: 3px; }
@@ -520,7 +522,10 @@ button:focus-visible, select:focus-visible { outline: 3px solid rgba(79, 124, 24
 .report-timeline-ends b { display: grid; gap: 2px; color: #111722; font-size: 15px; font-weight: 800; font-variant-numeric: tabular-nums; }
 .report-timeline-ends b:last-of-type { justify-items: end; }
 .report-timeline-ends b small { color: #9aa3b2; font-size: 11px; font-weight: 700; }
-.report-timeline-ends em { padding: 3px 10px; border-radius: 999px; color: var(--blue); background: #eef3fe; font-size: 13px; font-weight: 800; font-style: normal; font-variant-numeric: tabular-nums; }
+/* 소요 시간은 축 가운데가 아니라 제목 옆에 둡니다. 가운데에 있으면 축 위 눈금이
+   몰린 자리와 겹쳐 읽혀 시각인지 길이인지 헷갈립니다. */
+.report-time-heading { display: flex; align-items: center; gap: 10px; }
+.report-time-heading em { padding: 3px 10px; border-radius: 999px; color: var(--blue); background: #eef3fe; font-size: 13px; font-weight: 800; font-style: normal; font-variant-numeric: tabular-nums; }
 
 .report-kpis strong { margin-top: 14px; font-size: 14px; letter-spacing: 0; }.report-kpis strong small { display: inline; color: #9aa3b2; font-size: 14px; }.report-kpis > article > small { margin-top: 8px; color: #a7afbc; font-size: 14px; }
 .report-content-grid { display: grid; grid-template-columns: 1fr; gap: var(--card-gap); }.report-summary-card { overflow: hidden; }
