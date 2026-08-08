@@ -867,8 +867,8 @@ function DefectStatistics({ defects }: { defects: Defect[] }) {
   const severityWidth = (count: number) => defects.length ? `${count / defects.length * 100}%` : '0%';
   return (
     <article className="card statistics-card">
-      <section className="category-chart"><div className="chart-title"><span>결함 통계</span><small>총 {defects.length}건</small></div><div className="statistics-body"><div className="donut-wrap"><DonutChart total={defects.length} segments={categories.map(({ value, color }) => ({ value, color }))} /></div><div className="legend-list">{categories.map(({ name, label, count, color, value }) => <div className="category-row" key={name}><span><i style={{ background: color }} />{label}</span><div className="category-bar"><i style={{ width: `${value}%`, background: color }} /></div><b>{count}</b></div>)}</div></div></section>
-      <section className="severity-chart"><div className="chart-title"><span>심각도별 결함</span><small>총 {defects.length}건</small></div><div className="severity-bars"><div className="bar-row"><span>심각</span><div><i className="critical-bar" style={{ width: severityWidth(severityCounts.Critical) }} /></div><b>{severityCounts.Critical}</b></div><div className="bar-row"><span>주의</span><div><i className="warning-bar" style={{ width: severityWidth(severityCounts.Warning) }} /></div><b>{severityCounts.Warning}</b></div><div className="bar-row"><span>경미</span><div><i className="normal-bar" style={{ width: severityWidth(severityCounts.Normal) }} /></div><b>{severityCounts.Normal}</b></div></div></section>
+      <section className="category-chart"><div className="chart-title"><span>결함 통계</span></div><div className="statistics-body"><div className="donut-wrap"><DonutChart total={defects.length} segments={categories.map(({ value, color }) => ({ value, color }))} /></div><div className="legend-list">{categories.map(({ name, label, count, color, value }) => <div className="category-row" key={name}><span><i style={{ background: color }} />{label}</span><div className="category-bar"><i style={{ width: `${value}%`, background: color }} /></div><b>{count}</b></div>)}</div></div></section>
+      <section className="severity-chart"><div className="chart-title"><span>심각도별 결함</span></div><div className="severity-bars"><div className="bar-row"><span>심각</span><div><i className="critical-bar" style={{ width: severityWidth(severityCounts.Critical) }} /></div><b>{severityCounts.Critical}</b></div><div className="bar-row"><span>주의</span><div><i className="warning-bar" style={{ width: severityWidth(severityCounts.Warning) }} /></div><b>{severityCounts.Warning}</b></div><div className="bar-row"><span>경미</span><div><i className="normal-bar" style={{ width: severityWidth(severityCounts.Normal) }} /></div><b>{severityCounts.Normal}</b></div></div></section>
     </article>
   );
 }
@@ -1165,8 +1165,16 @@ function ReportPage({ session, report: initialReport, reports }: { session: Clou
     const date = defaultDate ? new Date(`${defaultDate}T00:00:00`) : new Date();
     return new Date(date.getFullYear(), date.getMonth(), 1);
   });
+  // 첫 진입에서만 최신 보고서를 골라 둔다.
+  //
+  // 예전에는 `selectedDate` 가 이 effect 의 의존성이라, 사용자가 달력에서 날짜를
+  // 누를 때마다(그때 선택을 비운다) 이 effect 가 다시 돌아 **최신 보고서를 곧바로
+  // 되살렸다.** 그래서 다른 날짜를 골라도 이전 보고서의 결함 목록이 그대로 남았다.
+  // 한 번만 심도록 ref 로 잠근다.
+  const seededSelection = useRef(false);
   useEffect(() => {
-    if (!defaultDate) return;
+    if (!defaultDate || seededSelection.current) return;
+    seededSelection.current = true;
     setSelectedDate((current) => current || defaultDate);
     setSelectedReportId((current) => current || (initialReport ? String(initialReport.id) : ''));
     setCalendarMonth((current) => selectedDate ? current : (() => {
@@ -1174,7 +1182,14 @@ function ReportPage({ session, report: initialReport, reports }: { session: Clou
       return new Date(date.getFullYear(), date.getMonth(), 1);
     })());
   }, [defaultDate, initialReport?.id, selectedDate]);
-  const reportsForDate = reports.filter((item) => item.inspection_date === selectedDate);
+  // 같은 날짜에 여러 건이면 번호가 빠른 것이 위로 온다. 발번이 시간 순서라
+  // 「먼저 만든 보고서가 위」가 된다. 번호가 없는 옛 문서는 id 로 갈음한다.
+  const reportsForDate = reports
+    .filter((item) => item.inspection_date === selectedDate)
+    .sort((left, right) => {
+      const key = (item: CloudReport) => item.report_no?.replace(/^R-/, '') ?? String(item.id).padStart(12, '0');
+      return key(left).localeCompare(key(right));
+    });
   const report = reports.find((item) => String(item.id) === selectedReportId) ?? null;
   const [reportDefects, setReportDefects] = useState<Defect[]>([]);
   useEffect(() => {
@@ -1187,6 +1202,22 @@ function ReportPage({ session, report: initialReport, reports }: { session: Clou
       .then((response) => response.ok ? response.json() : Promise.reject())
       .then((rows) => { if (!controller.signal.aborted) setReportDefects(mapDefectRows(rows)); })
       .catch(() => {});
+    return () => controller.abort();
+  }, [report]);
+  // 검사 시간은 **그 보고서의** 점검 시각이어야 한다. 화면 위쪽에서 내려오는
+  // `session` 은 지금 진행 중인 점검이라, 과거 보고서를 골라도 현재 세션의 시각이
+  // 찍혀 있었다. 보고서가 가리키는 세션을 따로 읽는다.
+  const [reportSession, setReportSession] = useState<CloudSession | null>(null);
+  useEffect(() => {
+    if (!report) {
+      setReportSession(null);
+      return;
+    }
+    const controller = new AbortController();
+    fetch(`${API_BASE_URL}/sessions/${String(report.session_id)}`, { cache: 'no-store', signal: controller.signal })
+      .then((response) => response.ok ? response.json() : Promise.reject())
+      .then((row) => { if (!controller.signal.aborted) setReportSession(row as CloudSession); })
+      .catch(() => { if (!controller.signal.aborted) setReportSession(null); });
     return () => controller.abort();
   }, [report]);
   const reportDates = new Set(reports.flatMap((item) => item.inspection_date ? [item.inspection_date] : []));
@@ -1262,19 +1293,25 @@ function ReportPage({ session, report: initialReport, reports }: { session: Clou
   }, {});
   const defectTypeCounts = ['막힘', '균열', '표면 손상'].map((type) => [type, defectTypeCountMap[type] ?? 0] as const);
   const reportDefectColor = (type: string) => type === '균열' ? '#6478f3' : type === '막힘' ? '#845cf5' : type === '표면 손상' ? '#67c574' : '#8a94a6';
-  const duration = session?.started_at && session?.ended_at
-    ? Math.max(0, new Date(session.ended_at).getTime() - new Date(session.started_at).getTime())
+  const startedAtMs = parseUtcTimestamp(reportSession?.started_at);
+  const endedAtMs = parseUtcTimestamp(reportSession?.ended_at);
+  const duration = Number.isFinite(startedAtMs) && Number.isFinite(endedAtMs)
+    ? Math.max(0, endedAtMs - startedAtMs)
     : undefined;
   const durationLabel = !report
     ? '--:--:--'
     : report.duration ?? (duration === undefined ? '--:--:--' : new Date(duration).toISOString().slice(11, 19));
-  const formatInspectionTime = (value?: string) => {
-    if (!value) return '--:--:--';
-    const date = new Date(value);
-    if (Number.isNaN(date.getTime())) return '--:--:--';
-    return date.toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
+  // 서버는 UTC 를 `2026-08-03T01:40:00` 처럼 **표기 없이** 내려보낸다. 그대로
+  // `new Date()` 에 넣으면 브라우저가 로컬 시각으로 읽어 9시간 어긋난 값이 찍혔다.
+  // `parseUtcTimestamp` 로 UTC 임을 알려 준 뒤 로컬로 표시하면, 화면 우측 위
+  // 시계와 같은 시간대가 된다.
+  const formatInspectionTime = (milliseconds: number) => {
+    if (!Number.isFinite(milliseconds)) return '--:--:--';
+    return new Date(milliseconds).toLocaleTimeString('ko-KR', {
+      hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false,
+    });
   };
-  const inspectionTimeLabel = `${formatInspectionTime(session?.started_at)} ~ ${formatInspectionTime(session?.ended_at)} (${durationLabel})`;
+  const inspectionTimeLabel = `${formatInspectionTime(startedAtMs)} ~ ${formatInspectionTime(endedAtMs)} (${durationLabel})`;
   return (
     <section className="report-page">
       <aside className="three-d-picker report-picker">
