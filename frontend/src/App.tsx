@@ -292,6 +292,18 @@ const severityStyle: Record<Severity, string> = {
   Normal: 'badge badge-normal',
 };
 
+// 요약 재생성·PDF 렌더링은 LLM 게이트웨이를 타서 길면 1분이 넘는다. 그래도 상한이
+// 없으면 게이트웨이가 응답을 끊었을 때 요청이 영영 매달려 버튼이 잠긴 채로 남는다.
+// 3분은 관측된 최장(사진 5장 PDF 약 58초)의 세 배로, 정상 작업을 자르지 않는다.
+const REPORT_JOB_TIMEOUT_MS = 180_000;
+
+const reportJobErrorMessage = (error: unknown, job: string) => {
+  if (error instanceof DOMException && error.name === 'TimeoutError') {
+    return `${job}이 ${REPORT_JOB_TIMEOUT_MS / 1000}초 안에 끝나지 않았습니다. 잠시 후 다시 시도하세요.`;
+  }
+  return error instanceof Error ? error.message : `${job}에 실패했습니다.`;
+};
+
 // 표면 손상은 대시보드·보고서 두 탭에서 같은 색이어야 한다. 예전에는 녹색이었는데
 // 심각도의 「경미」와 같은 계열이라 유형인지 등급인지 헷갈렸다.
 const SURFACE_DAMAGE_COLOR = '#DE8CA5';
@@ -502,7 +514,11 @@ function Header({ page, onMenu, operator }: { page: Page; onMenu: () => void; op
 
 function TopCards({ live, session, inspection, agentConnected, summary, onOpenDashboard, onForceStop }: { live: LiveData; session: CloudSession | null; inspection: InspectionSetupValues | null; agentConnected: boolean; summary?: AiSummaryData; onOpenDashboard?: () => void; onForceStop?: () => void }) {
   const [, setElapsedTick] = useState(0);
-  const missionState = textValue(live.missionState, session?.status)?.toUpperCase();
+  // 서버 세션의 status 는 **이 브라우저가 점검을 걸어 둔 경우에만** 근거로 삼는다.
+  // 예전에는 그냥 썼는데, 중단돼 RUNNING 으로 남은 옛 세션이 목록 맨 위에 있으면
+  // 점검을 하지도 않는 화면에서 실행 시간이 계속 올라갔다(9시간 같은 값이 나왔다).
+  // Agent 가 실제로 보내는 live.missionState 는 조건 없이 그대로 믿는다.
+  const missionState = textValue(live.missionState, inspection ? session?.status : undefined)?.toUpperCase();
   const inspectionActive = Boolean(
     missionState
     && ['PREPARING', 'RUNNING', 'PAUSED', 'BLOCKED', 'STOPPING', 'RETURNING', 'DRIVING'].includes(missionState),
@@ -888,7 +904,8 @@ function DefectStatistics({ defects }: { defects: Defect[] }) {
 function DashboardPage({ defects, robotState, onRobotAction, setPage, live, agentConnected, agentIdentity, aiSummary, session, inspection, onEndInspection, ending }: { defects: Defect[]; robotState: RobotState; onRobotAction: (state: RobotState) => void; setPage: (page: Page) => void; live: LiveData; agentConnected: boolean; agentIdentity: { sessionId?: string | number; operationId?: string }; aiSummary: AiSummaryData; session: CloudSession | null; inspection: InspectionSetupValues | null; onEndInspection: () => void; ending: boolean }) {
   // 「점검 정보」는 모니터링 탭에도 같은 카드가 있어 대시보드에서는 뺐다. 그 자리에
   // 결함 통계를 올리고, 오른쪽 기둥을 위아래로 나눠 진행 상황 요약과 로봇 제어를 담는다.
-  const missionState = textValue(live.missionState, session?.status)?.toUpperCase();
+  // status 를 언제 믿는지는 TopCards 와 같은 규칙이다 — 옛 RUNNING 세션이 되살아나면 안 된다.
+  const missionState = textValue(live.missionState, inspection ? session?.status : undefined)?.toUpperCase();
   const inspectionActive = Boolean(
     missionState
     && ['PREPARING', 'RUNNING', 'PAUSED', 'BLOCKED', 'STOPPING', 'RETURNING', 'DRIVING'].includes(missionState),
@@ -1166,9 +1183,12 @@ function ReportPage({ session, report: initialReport, reports }: { session: Clou
   const [selectedReportId, setSelectedReportId] = useSessionState('pipecheck.report.selected-report', initialReport ? String(initialReport.id) : '');
   // 'summary' = 요약 생성 중(LLM), 'pdf' = PDF 렌더링 중. 단계를 나눠 보여 주는 이유는
   // 둘의 소요 시간이 각각 20~35초 / 23~58초라 어디쯤인지 모르면 멈춘 것처럼 보인다.
-  const [pdfStage, setPdfStage] = useState<'idle' | 'pdf'>('idle');
+  // 진행 중 표시는 **어느 보고서의 작업인지**까지 들고 있어야 한다. 예전에는 참/거짓
+  // 하나여서, 재생성 중에 다른 보고서로 옮기면 그쪽 버튼까지 잠겼다. 게다가 요청이
+  // 끝나지 않으면(LLM 게이트웨이가 응답을 안 주는 경우) 영영 잠긴 채로 남았다.
+  const [pdfStageId, setPdfStageId] = useState<string | null>(null);
   // 「요약 재생성」은 PDF 흐름과 별개다. 같은 상태를 쓰면 버튼 문구가 서로 바뀐다.
-  const [regenerating, setRegenerating] = useState(false);
+  const [regeneratingId, setRegeneratingId] = useState<string | null>(null);
   // 재생성이 끝나도 화면에 아무 변화가 없으면 됐는지 알 수 없다. 한 줄로 알린다.
   const [regenerated, setRegenerated] = useState(false);
   const [pdfError, setPdfError] = useState<string | null>(null);
@@ -1202,6 +1222,10 @@ function ReportPage({ session, report: initialReport, reports }: { session: Clou
       return key(left).localeCompare(key(right));
     });
   const report = reports.find((item) => String(item.id) === selectedReportId) ?? null;
+  // 지금 고른 보고서의 작업일 때만 버튼을 잠근다. 다른 보고서를 재생성하던 중이면
+  // 이 보고서는 그대로 열 수 있어야 한다.
+  const regenerating = report !== null && regeneratingId === String(report.id);
+  const renderingPdf = report !== null && pdfStageId === String(report.id);
   const [reportDefects, setReportDefects] = useState<Defect[]>([]);
   useEffect(() => {
     if (!report) {
@@ -1247,15 +1271,16 @@ function ReportPage({ session, report: initialReport, reports }: { session: Clou
   //
   // 새 탭은 **클릭 처리 중에** 연다. await 를 건너온 뒤에 열면 팝업 차단에 막힌다.
   const openReport = async () => {
-    if (!report || pdfStage !== 'idle') return;
+    if (!report || renderingPdf) return;
+    const reportId = String(report.id);
     const documentUrl = `${API_BASE_URL}/reports/${report.id}/document`;
     window.open(documentUrl, '_blank');
 
     setPdfError(null);
     setRegenerated(false);
-    setPdfStage('pdf');
+    setPdfStageId(reportId);
     try {
-      const response = await fetch(`${documentUrl}.pdf`);
+      const response = await fetch(`${documentUrl}.pdf`, { signal: AbortSignal.timeout(REPORT_JOB_TIMEOUT_MS) });
       if (!response.ok) throw new Error('PDF 렌더링에 실패했습니다.');
       const blobUrl = URL.createObjectURL(await response.blob());
       const link = document.createElement('a');
@@ -1267,9 +1292,9 @@ function ReportPage({ session, report: initialReport, reports }: { session: Clou
       URL.revokeObjectURL(blobUrl);
     } catch (error) {
       // HTML 은 이미 떠 있다. PDF 만 실패했다는 것을 알린다.
-      setPdfError(error instanceof Error ? error.message : 'PDF 렌더링에 실패했습니다.');
+      setPdfError(reportJobErrorMessage(error, 'PDF 렌더링'));
     } finally {
-      setPdfStage('idle');
+      setPdfStageId((current) => current === reportId ? null : current);
     }
   };
 
@@ -1282,18 +1307,22 @@ function ReportPage({ session, report: initialReport, reports }: { session: Clou
   // 미리 빈 탭을 잡아 두면 자동으로 열 수 있지만 1분간 빈 화면이 떠 있게 된다.
   // 그래서 여기서는 끝났다고 알리고, 여는 것은 사용자가 「보고서 열기」로 한다.
   const regenerateSummary = async () => {
-    if (!report || regenerating || pdfStage !== 'idle') return;
+    if (!report || regenerating || renderingPdf) return;
+    const reportId = String(report.id);
     setPdfError(null);
     setRegenerated(false);
-    setRegenerating(true);
+    setRegeneratingId(reportId);
     try {
-      const response = await fetch(`${API_BASE_URL}/reports/${report.id}/document?refresh=true`);
+      const response = await fetch(
+        `${API_BASE_URL}/reports/${report.id}/document?refresh=true`,
+        { signal: AbortSignal.timeout(REPORT_JOB_TIMEOUT_MS) },
+      );
       if (!response.ok) throw new Error('요약 재생성에 실패했습니다.');
       setRegenerated(true);
     } catch (error) {
-      setPdfError(error instanceof Error ? error.message : '요약 재생성에 실패했습니다.');
+      setPdfError(reportJobErrorMessage(error, '요약 재생성'));
     } finally {
-      setRegenerating(false);
+      setRegeneratingId((current) => current === reportId ? null : current);
     }
   };
 
@@ -1389,8 +1418,8 @@ function ReportPage({ session, report: initialReport, reports }: { session: Clou
         {/* 최초 생성은 점검 종료 팝업이 이미 했다. 여기서는 열어 보거나 다시 뽑는다.
             두 버튼을 한 줄에 나란히 두어 남는 세로를 보고서 목록에 넘긴다. */}
         <div className="report-picker-actions">
-          <button className="primary-button three-d-generate" disabled={!report || regenerating || pdfStage !== 'idle'} onClick={() => void openReport()}>{pdfStage === 'pdf' ? 'PDF 렌더링 중…' : '보고서 열기'}</button>
-          <button type="button" className="outline-button three-d-generate" disabled={!report || regenerating || pdfStage !== 'idle'} onClick={() => void regenerateSummary()}>{regenerating ? '재생성 중…' : '요약 재생성'}</button>
+          <button className="primary-button three-d-generate" disabled={!report || regenerating || renderingPdf} onClick={() => void openReport()}>{renderingPdf ? 'PDF 렌더링 중…' : '보고서 열기'}</button>
+          <button type="button" className="outline-button three-d-generate" disabled={!report || regenerating || renderingPdf} onClick={() => void regenerateSummary()}>{regenerating ? '재생성 중…' : '요약 재생성'}</button>
         </div>
         {regenerated && <p className="three-d-generate-hint" role="status">요약을 새로 만들었습니다. 「보고서 열기」로 확인하세요.</p>}
         {pdfError && <p className="report-picker-error" role="alert">{pdfError}</p>}
