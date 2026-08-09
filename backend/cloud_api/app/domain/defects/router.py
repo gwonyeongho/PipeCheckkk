@@ -351,6 +351,8 @@ def build_detection_documents(
     crop_directory: Path,
     defect_ids: list[int],
     appearance_hashes: list[str],
+    mask_boxes: list[Box],
+    detection_indexes: list[int],
 ) -> list[dict]:
     """결함마다 사진을 만들고 저장할 문서를 조립한다.
 
@@ -374,7 +376,19 @@ def build_detection_documents(
     for index, (item, box, defect_id, digest) in enumerate(
         zip(items, boxes, defect_ids, appearance_hashes)
     ):
-        others = [other for position, other in enumerate(boxes) if position != index]
+        # 가려야 할 대상은 **이 프레임에서 탐지된 전부**다. 저장하는 것만 보고
+        # 가리면, 중복으로 걸러진 결함이 남의 사진에 그대로 찍힌다 — 표면 손상
+        # 사진에 균열이 같이 보이던 것이 이것이다.
+        others = [
+            other
+            for other in mask_boxes
+            if not (
+                other.x1 == box.x1
+                and other.y1 == box.y1
+                and other.x2 == box.x2
+                and other.y2 == box.y2
+            )
+        ]
         region = expand_without_others(
             box, others, image_width=width, image_height=height
         )
@@ -391,7 +405,10 @@ def build_detection_documents(
                 "session_id": session_id,
                 "operation_id": payload.operation_id,
                 "event_id": payload.event_id,
-                "detection_index": index,
+                # **요청 안에서의 원래 순번**이어야 한다. 중복을 걸러 낸 뒤 다시 매기면
+                # 조회 키(event_filter)와 어긋나 저장 확인이 실패한다 — 실제로 한
+                # 프레임에 결함이 여럿이고 그중 하나가 걸러지면 500 이 났다.
+                "detection_index": detection_indexes[index],
                 "defect_type": item.defect_type.value,
                 "severity": severity.value,
                 "confidence": item.confidence,
@@ -452,8 +469,12 @@ async def create_detection_defects(
     )
     if not kept:
         return []
+    # 사진에서 가릴 대상은 **거르기 전** 전부다. 저장은 남은 것만 하되, 마스킹은
+    # 이 프레임에서 탐지된 모든 결함을 기준으로 해야 남의 결함이 안 찍힌다.
+    mask_boxes = [Box(item.bbox.x1, item.bbox.y1, item.bbox.x2, item.bbox.y2) for item in items]
     items = [item for _index, item, _severity, _hash in kept]
     appearance_hashes = [digest for _index, _item, _severity, digest in kept]
+    detection_indexes = [index for index, _item, _severity, _hash in kept]
 
     event_filters = [
         {
@@ -493,6 +514,8 @@ async def create_detection_defects(
             crop_directory,
             defect_ids,
             appearance_hashes,
+            mask_boxes,
+            detection_indexes,
         )
     except Exception as error:
         raise HTTPException(status_code=500, detail=f"크롭 생성 실패: {error}") from error

@@ -89,7 +89,11 @@ async def issue_report_no(database, *, issued_at: datetime) -> str:
     예전에는 `R-` 접두사를 붙였는데 뺐다. 화면 세 곳에서 이미 정규식으로 떼고 있어
     저장값과 표시값이 달랐다 — 표시가 정답이므로 발번 자체를 그렇게 바꿨다.
     """
-    day = issued_at.strftime("%Y%m%d")
+    # **한국 날짜**로 발번한다. `issued_at` 은 UTC 라 그대로 쓰면 KST 자정~오전 9시에
+    # 만든 보고서가 전날 번호를 받는다 — 실제로 08-10 새벽 1시 보고서에 20260809 가
+    # 붙어, 같은 문서 안에서 점검일자(08-10)와 번호가 어긋났다.
+    moment = issued_at if issued_at.tzinfo else issued_at.replace(tzinfo=timezone.utc)
+    day = moment.astimezone(KST).strftime("%Y%m%d")
     sequence = await get_next_sequence(database=database, sequence_name=f"reports:{day}")
     return f"{day}-{sequence:03d}"
 
