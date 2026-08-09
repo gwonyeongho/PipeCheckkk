@@ -1132,7 +1132,7 @@ type ViewerStatus = 'idle' | 'loading' | 'ready' | 'error';
 
 // public/splats/ 에 포함해 배포하는 씬. 추후 보고서별 모델 URL 로 대체 예정.
 // 새 씬 추가: scripts/create-ksplat.mjs 로 변환해 public/splats/<이름>.ksplat 으로 복사.
-const SPLAT_SCENE = 'p3_w3';
+const SPLAT_SCENE = 'p5_w3';
 
 function ThreeDPage({ session, report: initialReport, reports }: { session: CloudSession | null; report: CloudReport | null; reports: CloudReport[] }) {
   const defaultDate = initialReport?.inspection_date ?? session?.started_at?.slice(0, 10) ?? '';
