@@ -39,14 +39,18 @@ test('priority inspection start triggers the existing Hermes VL relay without ch
   assert.match(app, /if \(!sectionName \|\| districtId === undefined\)/)
 })
 
-test('dashboard connects only stop and finish while return and manual controls stay inert', async () => {
+test('dashboard connects only pause, resume and finish while manual controls stay inert', async () => {
   const app = await source('src/App.tsx')
   const controls = app.slice(app.indexOf('function ControlPanel'), app.indexOf('function DonutChart'))
 
   assert.match(app, /fetch\(`\$\{AGENT_API_URL\}\/api\/hermes\/stop`/)
-  assert.doesNotMatch(controls, /onAction\('running'\)/)
+  // 재개는 Agent 에 실제로 있는 start 로만 간다. Agent 에 pause/resume 엔드포인트가
+  // 생기기 전까지 여기를 다른 경로로 바꾸면 버튼이 응답 없는 명령을 보내게 된다.
+  assert.match(app, /const resumeHermesInspection[\s\S]{0,400}handleRobotAction\(\s*'running'/)
+  // 「로봇 복귀」는 Agent 에 대응 명령이 없어 버튼째 제거했다. 되살리려면 먼저
+  // Agent 에 복귀 엔드포인트가 있어야 한다.
   assert.doesNotMatch(controls, /onAction\('returning'\)/)
-  assert.match(controls, /className="control-btn return" disabled/)
+  assert.doesNotMatch(controls, /로봇 복귀/)
   assert.match(controls, /className="direction-up"[^>]*disabled/)
   assert.match(controls, /className="direction-left"[^>]*disabled/)
   assert.match(controls, /className="direction-right"[^>]*disabled/)
