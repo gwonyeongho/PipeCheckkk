@@ -140,6 +140,9 @@ class ReportSummary(BaseModel):
     observations: list[DefectObservation] = Field(default_factory=list)
     grades: StateGrades
     vision_described_count: int = Field(default=0, ge=0)
+    # 사진 판독이 실패해 보고서에서 뺀 결함들. 호출부가 이걸 받아 DB 에서도
+    # 제외 표시를 해 둔다 — 안 그러면 사진 면에는 없는데 결함 수에는 남는다.
+    dropped_defect_ids: list[int] = Field(default_factory=list)
     latency_ms: float = Field(ge=0.0)
     source_model: str
     status: Literal["ready", "fallback"]

@@ -47,10 +47,26 @@ logger = logging.getLogger(__name__)
 # 몇 건까지 읽을지 묶고, 나머지는 세어서 보고한다.
 DEFAULT_MAX_VISION_DEFECTS = 8
 
-# 사진 1장을 몇 번까지 읽어 볼지. 게이트웨이의 응답 잘림 때문에 나는 실패는
-# 다시 걸면 대개 통과한다. 2회면 관측된 실패율(5회 중 2회)을 4% 아래로 낮춘다.
-# 더 늘려 봐야 보고서만 느려진다.
-PHOTO_READ_ATTEMPTS = 2
+# 사진 한 장을 몇 번까지 읽어 볼지.
+#
+# 2였다. 게이트웨이가 응답을 잘라 보내는 날이 있어 다시 걸면 통과하곤 했기 때문이다.
+# 1로 내린다 — 실패한 건은 이제 보고서에서 빼므로(아래 PER_PHOTO_FAILURES) 재시도로
+# 살릴 대상이 아니고, 재시도 한 번이 11.7초라 「끝나자마자 보고서」를 갉아먹는다.
+PHOTO_READ_ATTEMPTS = 1
+
+# 이 실패들은 **그 사진 한 장의 문제**다 — 응답이 잘렸거나, 검증기가 되돌렸거나,
+# 파일을 못 읽었다. 이런 건은 판독 소견 없이 싣지 않고 보고서에서 뺀다. 읽지도 못한
+# 사진에 「판독 미수행」만 달아 싣는 것은 검토자에게 줄 게 없다.
+#
+# 나머지(MODEL_UNAVAILABLE, BUDGET_EXCEEDED, NO_SNAPSHOT)는 사진 탓이 아니라 설비
+# 탓이라 빼지 않는다. 그걸로 빼면 판독 서버가 죽은 날 보고서가 통째로 비어 버린다.
+PER_PHOTO_FAILURES = frozenset(
+    {
+        ObservationFailure.VALIDATION_REJECTED,
+        ObservationFailure.INFERENCE_FAILED,
+        ObservationFailure.IMAGE_FETCH_FAILED,
+    }
+)
 
 # 게이트웨이가 받아 주는 요청 본문 상한에서 역산한 사진 1장의 예산.
 # SSAFY GMS는 본문 약 100KB에서 400을 내고, base64가 약 1.37배로 부풀린다.
@@ -213,7 +229,7 @@ class ReportSummaryService:
             )
 
         narrative, narrative_latency, status, source_model = self._narrate(facts, grades)
-        observations, vision_latency = self._observe(facts)
+        observations, vision_latency, dropped_defect_ids = self._observe(facts)
         vision_count = sum(1 for item in observations if item.source == "vision")
 
         return ReportSummary(
@@ -222,6 +238,7 @@ class ReportSummaryService:
             observations=observations,
             grades=grades,
             vision_described_count=vision_count,
+            dropped_defect_ids=dropped_defect_ids,
             latency_ms=narrative_latency + vision_latency,
             source_model=source_model,
             status=status,
@@ -254,9 +271,12 @@ class ReportSummaryService:
         latency_ms = (time.perf_counter() - started) * 1000.0
         return narrative, latency_ms, "ready", self.provider.name
 
-    def _observe(self, facts: SessionFacts) -> tuple[list[DefectObservation], float]:
+    def _observe(
+        self, facts: SessionFacts
+    ) -> tuple[list[DefectObservation], float, list[int]]:
         """결함 사진을 한 장씩 읽되, 세션 단위가 아니라 결함 단위로 강등한다."""
         observations: list[DefectObservation] = []
+        dropped_defect_ids: list[int] = []
         total_latency = 0.0
         vision_budget = self.max_vision_defects if self.describe_images else 0
         skipped_for_budget = 0
@@ -276,6 +296,9 @@ class ReportSummaryService:
                         code.value,
                         detail,
                     )
+                if code in PER_PHOTO_FAILURES:
+                    dropped_defect_ids.append(_defect.defect_id)
+                    return
                 observations.append(
                     render_fallback_observation(
                         _defect, failure_code=code, failure_detail=detail
@@ -397,7 +420,13 @@ class ReportSummaryService:
                 reason,
             )
 
-        return observations, total_latency
+        if dropped_defect_ids:
+            logger.warning(
+                "report %s: 사진 판독에 실패한 결함 %d건을 보고서에서 제외",
+                facts.report_id,
+                len(dropped_defect_ids),
+            )
+        return observations, total_latency, dropped_defect_ids
 
 
 def generate_report_summary(

@@ -201,6 +201,15 @@ async def ensure_report_summary(
             logger.exception("report %s: 서술형 요약 생성 실패", report_id)
             return report
 
+        # 사진 판독에 실패한 결함은 보고서 사진 면에서 이미 빠졌다. DB 에도 같은
+        # 표시를 남겨야 결함 목록·집계와 어긋나지 않는다. 지우지는 않는다 — 원본
+        # 사진과 탐지 기록은 남아야 하고, 판정이 틀렸으면 되살릴 수 있어야 한다.
+        if summary.dropped_defect_ids:
+            await database.defects.update_many(
+                {"id": {"$in": summary.dropped_defect_ids}},
+                {"$set": {"review_status": ReviewStatus.REJECTED.value}},
+            )
+
         document = await database.reports.find_one_and_update(
             {"id": report_id},
             {"$set": to_update_payload(summary)},
