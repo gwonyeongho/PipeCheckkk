@@ -130,6 +130,21 @@ DETECTION_APPEARANCE_WINDOW_S = 20.0
 DETECTION_FRAME_HASH_DISTANCE = 4
 
 
+# 사진 판독이 끝나기를 결함 목록이 기다려 주는 시간.
+#
+# 결함은 탐지 즉시 저장되지만 사진 판독은 11.7초쯤 뒤에 온다. 그동안 목록에 올려
+# 두면 판독이 「사진에 없다」고 할 때 **화면의 결함 수가 줄어든다.** 보는 사람에게는
+# 시스템이 틀린 것처럼 읽힌다 — 실제로는 오탐을 걸러낸 것인데도.
+#
+# 그래서 판독이 끝난 것만 내보낸다. 결함이 10초쯤 늦게 뜨는 대신 숫자가 되돌아가는
+# 일이 없다.
+#
+# 45초로 두는 이유: 판독은 동시 2건씩 도므로 대기열이 길어지면 한 건이 20~30초까지
+# 밀린다. 그보다 넉넉해야 정상 상황에서 이 안전장치가 안 걸린다. 반대로 판독 서버가
+# 죽으면 이게 유일한 통로라 무한정 길게 둘 수도 없다.
+PREREAD_GRACE_PERIOD = timedelta(seconds=45)
+
+
 def as_utc(value: datetime | None) -> datetime:
     """Mongo 가 돌려주는 시간대 없는 시각을 UTC 로 못박는다.
 
@@ -199,8 +214,23 @@ async def account_detection_summary_once(
 async def get_session_defects(session_id: int, request: Request) -> list[DefectResponse]:
     database = request.app.state.database
     cursor = (
-        # 사진에서 확인되지 않은 결함(REJECTED)은 목록에 내보내지 않는다.
-        database.defects.find({"session_id": session_id, "review_status": {"$ne": ReviewStatus.REJECTED.value}})
+        database.defects.find(
+            {
+                "session_id": session_id,
+                # 사진에서 확인되지 않은 결함(REJECTED)은 목록에 내보내지 않는다.
+                "review_status": {"$ne": ReviewStatus.REJECTED.value},
+                "$or": [
+                    # 사진 판독이 끝난 것.
+                    {"photo_description": {"$exists": True}},
+                    # 아직 안 끝났지만 너무 오래 기다린 것 (안전장치).
+                    {
+                        "detected_at": {
+                            "$lte": datetime.now(timezone.utc) - PREREAD_GRACE_PERIOD
+                        }
+                    },
+                ],
+            }
+        )
         .sort("detected_at", DESCENDING)
         .limit(100)
     )
