@@ -28,7 +28,9 @@ from motor.motor_asyncio import AsyncIOMotorClient  # noqa: E402
 
 from app.core.config import get_settings  # noqa: E402
 
-MIN_CODE_LENGTH = 6
+# 시연장에서 급히 눌러야 하는 값이라 짧게 둔다. 이 코드는 보안 인증이 아니라
+# 「옆 사람이 실수로 못 누르게」 하는 잠금장치다.
+MIN_CODE_LENGTH = 4
 
 
 def build_hash(code: str) -> tuple[str, str]:

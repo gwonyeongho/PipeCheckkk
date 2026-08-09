@@ -859,6 +859,66 @@ function InspectionSetupModal({
   );
 }
 
+// 로봇을 움직이는 조작 앞에 세우는 확인 코드 팝업. 코드가 맞는지는 **서버가**
+// 판단한다(`POST /operators/:id/verify-code`). 화면에서 비교하면 개발자 도구로 값을
+// 읽어 갈 수 있다. 통과하면 그때 실제 명령이 나간다.
+function OperatorCodePrompt({ title, operator, onCancel, onVerified }: { title: string; operator: CloudOperator | null; onCancel: () => void; onVerified: () => void }) {
+  const [code, setCode] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const [checking, setChecking] = useState(false);
+
+  const submit = async () => {
+    if (!code || checking) return;
+    if (operator?.id === undefined) {
+      setError('승인 운영자를 알 수 없습니다. 점검을 다시 시작하세요.');
+      return;
+    }
+    setChecking(true);
+    setError(null);
+    try {
+      const response = await fetch(`${API_BASE_URL}/operators/${String(operator.id)}/verify-code`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code }),
+      });
+      if (!response.ok) {
+        const detail = asRecord(await response.json().catch(() => ({}))).detail;
+        throw new Error(typeof detail === 'string' && detail ? detail : '확인 코드가 올바르지 않습니다.');
+      }
+      onVerified();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : '확인 코드가 올바르지 않습니다.');
+    } finally {
+      setChecking(false);
+    }
+  };
+
+  return (
+    <div className="inspection-setup-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onCancel(); }}>
+      <section className="inspection-result-modal operator-code-modal" role="dialog" aria-modal="true" aria-labelledby="operator-code-title">
+        <h2 id="operator-code-title">{title}</h2>
+        <p className="inspection-result-summary">{operator?.name ? `${operator.name} 운영자의 확인 코드를 입력하세요.` : '승인 운영자의 확인 코드를 입력하세요.'}</p>
+        <form onSubmit={(event) => { event.preventDefault(); void submit(); }}>
+          <input
+            className="operator-code-input"
+            type="password"
+            value={code}
+            onChange={(event) => { setCode(event.target.value); setError(null); }}
+            placeholder="확인 코드"
+            autoComplete="off"
+            autoFocus
+          />
+          {error && <p className="report-picker-error" role="alert">{error}</p>}
+          <div className="inspection-result-actions">
+            <button type="button" className="inspection-cancel" onClick={onCancel}>취소</button>
+            <button type="submit" className="inspection-submit" disabled={!code || checking}>{checking ? '확인 중…' : '확인'}</button>
+          </div>
+        </form>
+      </section>
+    </div>
+  );
+}
+
 function ControlPanel({ state, onAction, onEndInspection, ending }: { state: RobotState; onAction: (state: RobotState) => void; onEndInspection: () => void; ending: boolean }) {
   const running = state === 'running';
   const paused = state === 'paused';
@@ -2050,6 +2110,12 @@ export default function App() {
     setInspectionSetupOpen(true);
   }, []);
 
+  // 로봇을 움직이는 조작은 확인 코드를 받고 나서 실행한다. 코드가 맞는지는 서버가 본다.
+  const [operatorCodePrompt, setOperatorCodePrompt] = useState<{ title: string; run: () => void } | null>(null);
+  const requireOperatorCode = useCallback((title: string, run: () => void) => {
+    setOperatorCodePrompt({ title, run });
+  }, []);
+
   const updateInspectionSetup = useCallback((field: keyof InspectionSetupValues, value: string) => {
     // 운영자를 바꾸면 코드도 비운다. 앞 사람이 넣어 둔 코드가 남아 있으면
     // 다른 운영자 이름 아래에서 그대로 제출돼 무슨 검사를 통과한 건지 흐려진다.
@@ -2202,13 +2268,13 @@ export default function App() {
 
   useEffect(() => { if (!notice) return; const timer = window.setTimeout(() => setNotice(null), 2800); return () => window.clearTimeout(timer); }, [notice]);
   const pageContent = useMemo(() => {
-    if (page === 'monitoring') return <MonitoringPage defects={defects} live={live} agentConnected={agentConnected} events={events} session={session} inspection={configuredInspection} robotState={robotState} setPage={setPage} onForceStop={() => { void handleInspectionControl('paused').then((stopped) => { if (stopped) setPage('dashboard'); }); }} />;
+    if (page === 'monitoring') return <MonitoringPage defects={defects} live={live} agentConnected={agentConnected} events={events} session={session} inspection={configuredInspection} robotState={robotState} setPage={setPage} onForceStop={() => requireOperatorCode('긴급 정지', () => { void handleInspectionControl('paused').then((stopped) => { if (stopped) setPage('dashboard'); }); })} />;
     if (page === 'report') return <ReportPage session={session} report={report} reports={reports} />;
     if (page === 'threeD') return <ThreeDPage session={session} report={report} reports={reports} />;
     if (page === 'priority') return <PriorityMap active onStartInspection={openInspectionSetup} />;
-    return <DashboardPage defects={defects} robotState={robotState} onRobotAction={handleInspectionControl} setPage={setPage} live={live} agentConnected={agentConnected} agentIdentity={agentIdentity} aiSummary={aiSummary} session={session} inspection={configuredInspection} onEndInspection={() => { void handleEndInspection(); }} ending={endingInspection} />;
-  }, [page, defects, robotState, live, agentConnected, agentIdentity, events, session, report, reports, aiSummary, configuredInspection, handleInspectionControl, openInspectionSetup, handleEndInspection, endingInspection]);
+    return <DashboardPage defects={defects} robotState={robotState} onRobotAction={(next) => requireOperatorCode(next === 'paused' ? '일시 정지' : '다시 시작', () => { void handleInspectionControl(next); })} setPage={setPage} live={live} agentConnected={agentConnected} agentIdentity={agentIdentity} aiSummary={aiSummary} session={session} inspection={configuredInspection} onEndInspection={() => requireOperatorCode('점검 종료', () => { void handleEndInspection(); })} ending={endingInspection} />;
+  }, [page, defects, robotState, live, agentConnected, agentIdentity, events, session, report, reports, aiSummary, configuredInspection, handleInspectionControl, openInspectionSetup, handleEndInspection, endingInspection, requireOperatorCode]);
   const selectedRobot = availableRobots.find((item) => String(item.id) === configuredInspection?.robotId) ?? robot;
   const selectedOperator = availableOperators.find((item) => String(item.id) === configuredInspection?.operatorId) ?? operator;
-  return <div className="app-shell"><Sidebar page={page} setPage={setPage} open={sidebarOpen} setOpen={setSidebarOpen} live={live} robotName={selectedRobot?.name} /><div className="app-main"><Header page={page} onMenu={() => setSidebarOpen(true)} operator={selectedOperator} /><main className={`page-content page-${page} ${page === 'priority' ? 'priority-page-content' : ''}`}>{pageContent}</main></div>{inspectionSetupOpen && <InspectionSetupModal values={inspectionSetup} robots={availableRobots} operators={availableOperators} onChange={updateInspectionSetup} onClose={() => setInspectionSetupOpen(false)} onSubmit={submitInspectionSetup} />}{inspectionResultOpen && <div className="inspection-setup-backdrop"><section className="inspection-result-modal" role="dialog" aria-modal="true" aria-labelledby="inspection-result-title"><span className="inspection-result-icon"><CircleCheck size={34} /></span><h2 id="inspection-result-title">점검이 종료되었습니다</h2><p className="inspection-result-summary">{configuredInspection?.section ?? configuredInspection?.sectionName ?? '점검 구간 미지정'} · 결함 {defects.length}건</p><div className="inspection-result-actions"><button type="button" className="inspection-cancel" onClick={() => { void handleNewInspection(); }}>새로운 점검</button><button type="button" className="inspection-submit" onClick={() => { void handleCreateReportAndReset(); }}>보고서 생성</button></div></section></div>}{emergencyAlertOpen && <div className="emergency-alert-backdrop"><section className="emergency-alert-modal" role="alertdialog" aria-modal="true" aria-labelledby="emergency-alert-title" aria-describedby="emergency-alert-message"><span className="emergency-alert-icon"><CircleStop size={34} /></span><h2 id="emergency-alert-title">서버 오류 발생</h2><p id="emergency-alert-message">로봇 자세 이상이 감지되어 긴급 정지를 시행했습니다.</p><button type="button" onClick={() => setEmergencyAlertOpen(false)}>확인</button></section></div>}{backendDown && <div className="toast danger"><ShieldCheck size={18} />백엔드에 연결하지 못했습니다 — cloud_api 와 MongoDB 를 확인하세요</div>}{notice && <div className={`toast notice-toast ${robotState === 'emergency' ? 'danger' : ''}`}>{notice}</div>}</div>;
+  return <div className="app-shell"><Sidebar page={page} setPage={setPage} open={sidebarOpen} setOpen={setSidebarOpen} live={live} robotName={selectedRobot?.name} /><div className="app-main"><Header page={page} onMenu={() => setSidebarOpen(true)} operator={selectedOperator} /><main className={`page-content page-${page} ${page === 'priority' ? 'priority-page-content' : ''}`}>{pageContent}</main></div>{inspectionSetupOpen && <InspectionSetupModal values={inspectionSetup} robots={availableRobots} operators={availableOperators} onChange={updateInspectionSetup} onClose={() => setInspectionSetupOpen(false)} onSubmit={submitInspectionSetup} />}{inspectionResultOpen && <div className="inspection-setup-backdrop"><section className="inspection-result-modal" role="dialog" aria-modal="true" aria-labelledby="inspection-result-title"><span className="inspection-result-icon"><CircleCheck size={34} /></span><h2 id="inspection-result-title">점검이 종료되었습니다</h2><p className="inspection-result-summary">{configuredInspection?.section ?? configuredInspection?.sectionName ?? '점검 구간 미지정'} · 결함 {defects.length}건</p><div className="inspection-result-actions"><button type="button" className="inspection-cancel" onClick={() => { void handleNewInspection(); }}>새로운 점검</button><button type="button" className="inspection-submit" onClick={() => { void handleCreateReportAndReset(); }}>보고서 생성</button></div></section></div>}{emergencyAlertOpen && <div className="emergency-alert-backdrop"><section className="emergency-alert-modal" role="alertdialog" aria-modal="true" aria-labelledby="emergency-alert-title" aria-describedby="emergency-alert-message"><span className="emergency-alert-icon"><CircleStop size={34} /></span><h2 id="emergency-alert-title">서버 오류 발생</h2><p id="emergency-alert-message">로봇 자세 이상이 감지되어 긴급 정지를 시행했습니다.</p><button type="button" onClick={() => setEmergencyAlertOpen(false)}>확인</button></section></div>}{operatorCodePrompt && <OperatorCodePrompt title={operatorCodePrompt.title} operator={selectedOperator} onCancel={() => setOperatorCodePrompt(null)} onVerified={() => { const { run } = operatorCodePrompt; setOperatorCodePrompt(null); run(); }} />}{backendDown && <div className="toast danger"><ShieldCheck size={18} />백엔드에 연결하지 못했습니다 — cloud_api 와 MongoDB 를 확인하세요</div>}{notice && <div className={`toast notice-toast ${robotState === 'emergency' ? 'danger' : ''}`}>{notice}</div>}</div>;
 }

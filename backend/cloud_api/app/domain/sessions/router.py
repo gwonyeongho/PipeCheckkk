@@ -1,11 +1,10 @@
-import hashlib
-import hmac
 import logging
 from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, HTTPException, Request, status
 from pymongo import DESCENDING, ReturnDocument
 
+from app.core.operator_auth import OperatorCodeError, verify_operator_passcode
 from app.db.sequence import get_next_sequence
 from app.domain.sessions.schema import (
     DefectSummary,
@@ -81,31 +80,14 @@ async def guard_inspection_start(
       3. 그 로봇이 이미 점검 중인가 — 한 로봇에 세션이 둘이면 텔레메트리와 결함이
          어느 점검 것인지 갈리지 않는다.
     """
-    if operator_id is None:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="승인 운영자를 지정해야 합니다.",
+    try:
+        await verify_operator_passcode(
+            database, operator_id=operator_id, code=operator_code
         )
-
-    operator = await database.operators.find_one({"id": operator_id})
-    salt = (operator or {}).get("passcode_salt")
-    expected = (operator or {}).get("passcode_hash")
-    if not salt or not expected:
-        # 코드가 없는 운영자로는 시작할 수 없다. 열어 두면 코드를 안 심은 계정이
-        # 그대로 우회로가 된다.
+    except OperatorCodeError as error:
         raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="승인 운영자에 확인 코드가 설정되어 있지 않습니다.",
-        )
-
-    provided = operator_code or ""
-    digest = hashlib.sha256(f"{salt}{provided}".encode("utf-8")).hexdigest()
-    # 자릿수마다 빠져나오지 않는 비교. 코드 길이를 재는 실마리를 주지 않는다.
-    if not hmac.compare_digest(digest, str(expected)):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="확인 코드가 올바르지 않습니다.",
-        )
+            status_code=status.HTTP_403_FORBIDDEN, detail=str(error)
+        ) from error
 
     robot = await database.robots.find_one({"id": robot_id})
     if robot is None or str(robot.get("status") or "").upper() != ROBOT_READY_STATUS:

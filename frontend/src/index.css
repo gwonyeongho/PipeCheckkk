@@ -603,6 +603,13 @@ button:focus-visible, select:focus-visible { outline: 3px solid rgba(79, 124, 24
    여기는 「새로운 점검 / 보고서 생성」으로 둘 다 정당한 다음 행동이라 우열이 없습니다. */
 .inspection-result-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
 .inspection-result-actions button:disabled { opacity: .38; cursor: not-allowed; box-shadow: none; }
+/* 확인 코드 팝업. 종료 팝업(inspection-result-modal)의 상자를 그대로 쓰고
+   입력칸만 얹습니다 — 두 팝업이 같은 층에서 같은 느낌으로 떠야 합니다. */
+.operator-code-modal h2 { margin-bottom: 4px; }
+.operator-code-input { width: 100%; min-height: 48px; margin: 0 0 14px; padding: 0 14px; border: 1px solid #d5dbe7; border-radius: 11px; color: #111722; background: #f7f9fc; font-size: 16px; font-weight: 700; letter-spacing: .18em; text-align: center; }
+.operator-code-input:focus { border-color: #7d9cf3; background: #fff; outline: none; box-shadow: 0 0 0 3px rgba(79,124,247,.1); }
+.operator-code-modal .report-picker-error { margin: -6px 0 12px; }
+
 .toast { position: fixed; z-index: 100; right: 24px; bottom: 24px; padding: 12px 15px; display: flex; align-items: center; gap: 9px; border: 1px solid #dcefe4; border-radius: 11px; color: #218a4d; background: white; box-shadow: 0 14px 35px rgba(24,37,65,.16); font-size: 9px; font-weight: 750; animation: toastIn .25s ease both; }.toast.danger { border-color: #f7d5d1; color: #d94334; }
 .toast.notice-toast { color: #111722; }
 
