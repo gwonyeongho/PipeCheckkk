@@ -23,9 +23,15 @@ from typing import Any
 from starlette.concurrency import run_in_threadpool
 
 from app.core.config import get_settings
+from app.domain.defects.schema import ReviewStatus
 
 from .facts import sanitize_defect
-from .prompts import PHOTO_SYSTEM_PROMPT, build_photo_payload, parse_photo_description_text
+from .prompts import (
+    PHOTO_SYSTEM_PROMPT,
+    build_photo_payload,
+    parse_photo_confirmed,
+    parse_photo_description_text,
+)
 from .provider import build_provider
 
 logger = logging.getLogger(__name__)
@@ -47,7 +53,7 @@ def _limiter() -> asyncio.Semaphore:
     return _semaphore
 
 
-def read_photo_description(document: dict[str, Any]) -> str | None:
+def read_photo_description(document: dict[str, Any]) -> tuple[str, bool] | None:
     """결함 문서 1건의 사진을 읽어 판독 문장을 돌려준다 (블로킹).
 
     보고서 생성 경로와 **같은 프롬프트·같은 검증기**를 쓴다. 두 경로가 다른 문장을
@@ -76,7 +82,10 @@ def read_photo_description(document: dict[str, Any]) -> str | None:
                 image=image,
                 max_tokens=1500,
             )
-            return parse_photo_description_text(response, defect=defect)
+            return (
+                parse_photo_description_text(response, defect=defect),
+                parse_photo_confirmed(response),
+            )
         except Exception as error:  # noqa: BLE001 - 곁가지 작업이라 여기서 끝낸다
             logger.info(
                 "결함 %s 사전 판독 실패 (보고서 생성 때 다시 읽음): %s: %s",
@@ -93,14 +102,24 @@ async def preread_defect_photo(database, document: dict[str, Any]) -> None:
     if defect_id is None or document.get("photo_description"):
         return
     async with _limiter():
-        description = await run_in_threadpool(read_photo_description, document)
-    if not description:
+        result = await run_in_threadpool(read_photo_description, document)
+    if not result:
         return
+    description, confirmed = result
+    update: dict[str, Any] = {"photo_description": description, "photo_confirmed": confirmed}
+    if not confirmed:
+        # 사진에서 확인되지 않은 결함은 목록에서 뺀다. **지우지는 않는다** — 판정이
+        # 틀렸을 때 되살릴 수 있어야 하고, 원본 사진과 탐지 기록도 남아야 한다.
+        update["review_status"] = ReviewStatus.REJECTED.value
     await database.defects.update_one(
         {"id": defect_id, "photo_description": {"$exists": False}},
-        {"$set": {"photo_description": description}},
+        {"$set": update},
     )
-    logger.info("결함 %s 사진을 점검 중에 미리 판독했습니다.", defect_id)
+    logger.info(
+        "결함 %s 사진 판독 완료 (사진에서 %s).",
+        defect_id,
+        "확인됨" if confirmed else "확인 안 됨 — 목록에서 제외",
+    )
 
 
 def schedule_preread(database, documents: list[dict[str, Any]]) -> None:

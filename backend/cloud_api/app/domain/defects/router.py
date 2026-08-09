@@ -56,8 +56,12 @@ CROP_DIRECTORY = "crops"
 # 프레임 연속 중복을 걷어내면서 그 정도까지 뭉개지 않는 선이다.
 DETECTION_MERGE_WINDOW_S = 5.0
 
-# 이 신뢰도 아래는 잡음으로 본다. 실측 분포에서 0.4 미만이 36%였다.
-DETECTION_CONFIDENCE_FLOOR = 0.4
+# 이 신뢰도 아래는 잡음으로 본다.
+#
+# 0.5 로 올린 이유: 사진 판독이 붙으면서 「탐지는 됐지만 사진에 없는」 결함은
+# 판독이 걸러 준다. 그래서 하한은 그 앞단에서 명백한 잡음만 쳐내면 된다.
+# 실측(세션 217, 30건)에서 0.5 미만이 9건이었다.
+DETECTION_CONFIDENCE_FLOOR = 0.5
 
 # **심각 등급은 신뢰도가 낮아도 버리지 않는다.**
 #
@@ -161,7 +165,8 @@ async def account_detection_summary_once(
 async def get_session_defects(session_id: int, request: Request) -> list[DefectResponse]:
     database = request.app.state.database
     cursor = (
-        database.defects.find({"session_id": session_id})
+        # 사진에서 확인되지 않은 결함(REJECTED)은 목록에 내보내지 않는다.
+        database.defects.find({"session_id": session_id, "review_status": {"$ne": ReviewStatus.REJECTED.value}})
         .sort("detected_at", DESCENDING)
         .limit(100)
     )

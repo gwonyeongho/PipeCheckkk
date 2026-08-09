@@ -9,6 +9,7 @@ from starlette.concurrency import run_in_threadpool
 
 from app.core.config import get_settings
 from app.db.sequence import get_next_sequence
+from app.domain.defects.schema import ReviewStatus
 from app.domain.reports.document import render_report_document, render_report_pdf
 from app.domain.reports.schema import (
     DEFAULT_PIPE_FIELDS,
@@ -148,7 +149,9 @@ async def load_report_context(
 
     report = convert_report(document).model_dump()
     defects = (
-        await database.defects.find({"session_id": report["session_id"]})
+        await database.defects.find(
+            {"session_id": report["session_id"], "review_status": {"$ne": ReviewStatus.REJECTED.value}}
+        )
         .sort("approx_position_m", 1)
         .to_list(length=200)
     )
@@ -273,7 +276,9 @@ async def create_report(session_id: int, request: Request) -> ReportResponse:
     if session_document is None:
         raise HTTPException(status_code=404, detail="세션을 찾을 수 없습니다.")
 
-    defects = await database.defects.find({"session_id": session_id}).to_list(length=100)
+    defects = await database.defects.find(
+        {"session_id": session_id, "review_status": {"$ne": ReviewStatus.REJECTED.value}}
+    ).to_list(length=100)
     report_id = await get_next_sequence(database=database, sequence_name="reports")
     robot_document = await database.robots.find_one({"id": session_document.get("robot_id")})
     operator_document = await database.operators.find_one(

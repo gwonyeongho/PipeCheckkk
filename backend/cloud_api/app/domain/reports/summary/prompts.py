@@ -92,7 +92,12 @@ PHOTO_SYSTEM_PROMPT = (
     "사진에서 확인할 수 없는 관 규격, 관종, 맨홀 정보, 거리 수치를 만들지 않는다. "
     "보수 공법을 단정하지 않고 관찰 소견만 남긴다. "
     "이모지나 마크다운 기호를 쓰지 않는다. "
-    '반드시 {"description":"사진 묘사"} JSON만 출력한다.'
+    # 「보였나」를 문장에서 되짚어 읽으면 틀린다. "물 고임이나 이물질은 보이지 않음"
+    # 같은 상투 문장이 결함 부정으로 오독됐다(실측에서 30건 중 23건을 잘못 셌다).
+    # 판정은 모델이 직접 내리게 하고, 화면은 그 값만 본다.
+    "사진에서 그 결함을 실제로 확인했으면 confirmed 를 true, 아무리 봐도 찾을 수 "
+    "없거나 관 내부가 찍히지 않아 판단할 수 없으면 false 로 적는다. "
+    '반드시 {"description":"사진 묘사","confirmed":true} 형태의 JSON만 출력한다.'
 )
 
 _FORBIDDEN_PHRASES = ("하세요", "하십시오", "해주세요", "바랍니다")
@@ -250,6 +255,23 @@ def parse_narrative_text(
     _reject_shared_style_violations(combined, allowed_distances(facts, grades))
 
     return ReportNarrative(assessment=assessment, recommendations=recommendations)
+
+
+def parse_photo_confirmed(text: str) -> bool:
+    """모델이 「사진에서 결함을 확인했다」고 했는지.
+
+    값이 없거나 형태가 이상하면 **확인한 것으로 본다.** 판정을 못 읽었다는 이유로
+    실재하는 결함을 지우는 쪽이, 오탐 하나를 남기는 쪽보다 나쁘다.
+    """
+    payload = first_json_object(text)
+    if payload is None:
+        return True
+    value = payload.get("confirmed")
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        return value.strip().lower() not in {"false", "no", "0"}
+    return True
 
 
 def parse_photo_description_text(text: str, *, defect: DefectFact) -> str:
