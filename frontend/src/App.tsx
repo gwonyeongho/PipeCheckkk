@@ -131,6 +131,8 @@ interface InspectionSetupValues {
   section: string;
   robotId: string;
   operatorId: string;
+  /** 승인 운영자 확인 코드. 시연 중 남이 임의로 점검을 걸지 못하게 막는다. */
+  operatorCode: string;
   direction: string;
   configuredAt: string;
   districtId?: number;
@@ -147,9 +149,21 @@ const createInspectionSetupValues = (): InspectionSetupValues => ({
   section: '',
   robotId: '',
   operatorId: '',
+  operatorCode: '',
   direction: '',
   configuredAt: new Date().toISOString(),
 });
+
+// 운영자 확인 코드. **시연 중 옆 사람이 점검을 걸지 못하게 막는 잠금장치일 뿐**,
+// 보안 인증이 아니다. 프론트 번들에 그대로 들어가므로 개발자 도구를 열면 보인다.
+// 진짜 인증이 필요해지면 서버가 확인하고 토큰을 내주는 방식으로 바꿔야 한다.
+const OPERATOR_PASSCODES: Record<string, string> = {
+  '김철수': 'kimcs-4718',
+  '이영희': 'leeyh-2903',
+};
+
+// 로봇을 실제로 쓸 수 있는 상태. 대장에 여러 대가 있어도 지금 굴러가는 건 READY 뿐이다.
+const ROBOT_READY_STATUS = 'READY';
 
 const inspectionDirectionLabel = (direction?: string) => {
   if (!direction) return undefined;
@@ -762,6 +776,7 @@ function InspectionSetupModal({
     && values.section
     && values.robotId
     && values.operatorId
+    && values.operatorCode
     && values.direction
     && values.districtId !== undefined
   );
@@ -808,6 +823,19 @@ function InspectionSetupModal({
               <option value="" disabled>선택</option>
               {operators.map((item) => <option key={String(item.id)} value={String(item.id)}>{item.name ?? `운영자 ${item.id}`}{item.role ? ` (${item.role})` : ''}</option>)}
             </select>
+          </label>
+
+          {/* 운영자를 고르기 전에는 어느 코드를 넣어야 할지 알 수 없으므로 잠가 둔다. */}
+          <label className="inspection-field">
+            <span>확인 코드</span>
+            <input
+              type="password"
+              value={values.operatorCode}
+              onChange={(event) => onChange('operatorCode', event.target.value)}
+              placeholder={values.operatorId ? '운영자 확인 코드' : '운영자를 먼저 선택하세요'}
+              disabled={!values.operatorId}
+              autoComplete="off"
+            />
           </label>
 
           <label className="inspection-field">
@@ -2031,14 +2059,57 @@ export default function App() {
   }, []);
 
   const updateInspectionSetup = useCallback((field: keyof InspectionSetupValues, value: string) => {
-    setInspectionSetup((current) => ({ ...current, [field]: value }));
+    // 운영자를 바꾸면 코드도 비운다. 앞 사람이 넣어 둔 코드가 남아 있으면
+    // 다른 운영자 이름 아래에서 그대로 제출돼 무슨 검사를 통과한 건지 흐려진다.
+    setInspectionSetup((current) => field === 'operatorId'
+      ? { ...current, operatorId: value, operatorCode: '' }
+      : { ...current, [field]: value });
   }, []);
 
   const submitInspectionSetup = useCallback(async () => {
     const submittedInspection = inspectionSetup;
+
+    // ---- 시작 전 관문. 여기서 막으면 세션이 아예 만들어지지 않는다.
+    //
+    // 세 검사 모두 **화면 상태를 하나도 건드리기 전에** 끝낸다. 아래에서 결함·세션을
+    // 비우기 시작하면 되돌릴 수 없는데, 시작하지도 못할 점검 때문에 지난 점검 값이
+    // 지워지면 안 된다.
+    const operator = availableOperators.find((item) => String(item.id) === submittedInspection.operatorId);
+    const expectedCode = operator?.name ? OPERATOR_PASSCODES[operator.name] : undefined;
+    if (!expectedCode || submittedInspection.operatorCode !== expectedCode) {
+      setNotice('확인 코드가 올바르지 않습니다.');
+      return;
+    }
+
+    const robot = availableRobots.find((item) => String(item.id) === submittedInspection.robotId);
+    if (!robot || String(robot.status ?? '').toUpperCase() !== ROBOT_READY_STATUS) {
+      setNotice('로봇과 연결되지 않았습니다.');
+      return;
+    }
+
+    // 점검 중인지는 **눌린 그 순간의 서버 상태**로 판단한다. 폴링으로 받아 둔 값은
+    // 최대 20초 묵을 수 있어, 다른 사람이 방금 시작한 점검을 놓친다.
+    try {
+      const response = await fetch(`${API_BASE_URL}/sessions`, { cache: 'no-store' });
+      if (!response.ok) throw new Error(`세션 조회 실패 (${response.status})`);
+      const running = asArray(await response.json()).find((candidate) => (
+        String(candidate.robot_id) === submittedInspection.robotId
+        && String(candidate.status ?? '').toUpperCase() === 'RUNNING'
+      ));
+      if (running) {
+        setNotice('지금 점검중인 로봇입니다.');
+        return;
+      }
+    } catch (error) {
+      setNotice(`로봇 상태를 확인하지 못했습니다: ${error instanceof Error ? error.message : '응답 없음'}`);
+      return;
+    }
+
     const operationId = crypto.randomUUID();
     const configuredAt = new Date().toISOString();
-    const provisionalInspection = { ...submittedInspection, operationId, configuredAt };
+    // 확인 코드는 여기서 버린다. `configuredInspection` 은 sessionStorage 에 남는데,
+    // 검사에 이미 통과한 값을 저장소까지 끌고 갈 이유가 없다.
+    const provisionalInspection = { ...submittedInspection, operatorCode: '', operationId, configuredAt };
     setConfiguredInspection(provisionalInspection);
     setDefects([]);
     setSession(null);
@@ -2128,7 +2199,7 @@ export default function App() {
       setConfiguredInspection(null);
       setNotice(`점검 시작 실패: ${error instanceof Error ? error.message : '응답 없음'}`);
     }
-  }, [handleRobotAction, inspectionSetup, loadCloudData, setPage]);
+  }, [availableOperators, availableRobots, handleRobotAction, inspectionSetup, loadCloudData, setConfiguredInspection, setPage]);
 
   // 고른 점검 위치·구간을 세션에 심는다. 보고서가 세션의 survey 에서 이 값을 읽어
   // 「점검 위치」·「점검 구간」 칸을 채우므로, 심지 않으면 보고서에 기본값이 나온다.
