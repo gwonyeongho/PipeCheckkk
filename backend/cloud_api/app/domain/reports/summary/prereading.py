@@ -43,6 +43,18 @@ PREREAD_CONCURRENCY = 2
 # 여기서 매달릴 이유가 없다 — 그동안 다른 결함이 밀린다.
 PREREAD_ATTEMPTS = 1
 
+# 사진 판독이 「확인 못 했다」고 해도 목록에서 빼지 않는 결함 종류.
+#
+# 막힘은 관이 실제로 막혀 있으면 카메라가 장애물에 가로막혀 **화면이 어둡거나 한 색으로
+# 가득 찬다.** 그런데 모델은 그걸 「어두워서 관 내부를 판단할 수 없다」로 읽는다.
+# 실측에서 신뢰도 0.87 짜리 막힘이 "화면 전체가 어두운 단색에 가깝게 보이며 …
+# 식별 불가"라는 판독으로 반려됐다. 어두운 화면은 막힘이 없다는 증거가 아니라
+# 오히려 막힘의 모습이다.
+#
+# 게다가 막힘은 점검을 멈춰 세우는 결함이라 놓치는 대가가 가장 크다. 오탐 하나를
+# 남기는 편이 낫다.
+NEVER_REJECTED_TYPES = {"BLOCKAGE"}
+
 _semaphore: asyncio.Semaphore | None = None
 
 
@@ -107,7 +119,8 @@ async def preread_defect_photo(database, document: dict[str, Any]) -> None:
         return
     description, confirmed = result
     update: dict[str, Any] = {"photo_description": description, "photo_confirmed": confirmed}
-    if not confirmed:
+    defect_type = str(document.get("defect_type") or "")
+    if not confirmed and defect_type not in NEVER_REJECTED_TYPES:
         # 사진에서 확인되지 않은 결함은 목록에서 뺀다. **지우지는 않는다** — 판정이
         # 틀렸을 때 되살릴 수 있어야 하고, 원본 사진과 탐지 기록도 남아야 한다.
         update["review_status"] = ReviewStatus.REJECTED.value
