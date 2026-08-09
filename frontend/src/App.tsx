@@ -7,7 +7,7 @@ import { motorOutputPercent } from './services/agent.mjs';
 import {
   Activity, ArrowLeft, ArrowRight, Bot,
   Box, CalendarDays, CircleCheck, CircleStop, Clock3, FileBarChart, Home, LayoutDashboard, MapPin,
-  Menu, RotateCcw, ShieldCheck,
+  Menu, ShieldCheck,
   SlidersHorizontal, Wifi, X,
 } from 'lucide-react';
 
@@ -838,9 +838,7 @@ function ControlPanel({ state, onAction, onEndInspection, ending }: { state: Rob
       <div className="section-header exploration-round"><strong>로봇 제어</strong></div>
       <div className="control-grid">
         <button className={`control-btn start ${running ? 'pause' : ''}`} disabled={!running} onClick={() => onAction('paused')}><i className="control-stop-shape" /><span>점검 중지</span></button>
-        <button className="control-btn return" disabled><RotateCcw size={20} /><span>로봇 복귀</span></button>
-        {/* 점검 종료는 한 줄을 통째로 쓴다 — 중지·복귀와 달리 되돌릴 수 없는 조작이라
-            같은 크기로 나란히 두면 잘못 누르기 쉽다. */}
+        {/* 점검 종료는 되돌릴 수 없는 조작이라 중지와 붙여 두지 않고 아래에 둔다. */}
         <button className="control-btn finish" disabled={!inspectionActive || ending} onClick={onEndInspection}><CircleStop size={20} /><span>{ending ? '종료 처리 중…' : '점검 종료'}</span></button>
       </div>
       <div className="direction-control" aria-label="로봇 방향 제어">
