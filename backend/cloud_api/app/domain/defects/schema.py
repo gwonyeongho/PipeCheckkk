@@ -29,6 +29,9 @@ class RepairStatus(str, Enum):
 class ReviewStatus(str, Enum):
     PENDING = "PENDING"
     REVIEWED = "REVIEWED"
+    # 사진 판독에서 그 결함을 확인하지 못한 것. 탐지기가 잡았지만 사진에는 없거나
+    # 관 내부가 찍히지 않은 경우다. 기록은 남기고 목록·보고서에서만 뺀다.
+    REJECTED = "REJECTED"
 
 
 class DefectCaptureRequest(BaseModel):
