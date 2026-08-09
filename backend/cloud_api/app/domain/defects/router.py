@@ -1,5 +1,5 @@
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
@@ -33,6 +33,34 @@ from app.domain.sessions.schema import DefectSummary
 router = APIRouter(prefix="/api", tags=["defects"])
 
 CROP_DIRECTORY = "crops"
+
+# ---------------------------------------------------------------- 중복 탐지 정리
+#
+# YOLO 는 프레임마다 결과를 내고, 로봇이 천천히 지나가면 **같은 결함이 여러 프레임에
+# 걸쳐 잡힌다.** 실측한 3분 12초짜리 점검에서 결함이 113건 나왔는데, 1.5초 사이에만
+# 균열 10건이 찍혀 있었다 — 로봇이 거의 안 움직였으니 같은 균열이다.
+#
+# Agent 에도 중복 방지가 있지만 **프레임 전체를 묶어** 해시해서, 박스가 하나만
+# 늘거나 줄어도 새 이벤트가 되어 그 프레임의 결함이 통째로 다시 올라온다.
+#
+# 그래서 받는 쪽에서 한 번 더 거른다. Agent 는 손대지 않는다.
+
+# 같은 유형이 이 시간 안에 다시 잡히면 같은 결함으로 본다.
+#
+# 5초인 이유: 이 점검의 주행이 168초였고, 3초면 33건 / 5초면 25건 / 10초면 7건이
+# 남았다. 10초는 73초 구간을 균열 하나로 세어 서로 다른 결함이 섞였다. 5초는
+# 프레임 연속 중복을 걷어내면서 그 정도까지 뭉개지 않는 선이다.
+DETECTION_MERGE_WINDOW_S = 5.0
+
+# 이 신뢰도 아래는 잡음으로 본다. 실측 분포에서 0.4 미만이 36%였다.
+DETECTION_CONFIDENCE_FLOOR = 0.4
+
+# **심각 등급은 신뢰도가 낮아도 버리지 않는다.**
+#
+# 심각도는 박스 면적으로 정하고 신뢰도는 YOLO 의 확신도라 서로 다른 축이다. 실제로
+# 「큰 균열인데 확신이 낮은」 CRITICAL 이 하한 0.4 에 17건 걸렸다. 하수관로 점검에서
+# 심각 결함을 놓치는 것은 잡음 몇 건을 남기는 것보다 나쁘다.
+SEVERITY_RANK = {Severity.NORMAL: 0, Severity.WARNING: 1, Severity.CRITICAL: 2}
 
 
 def convert_defect(document: dict) -> DefectResponse:
@@ -191,6 +219,55 @@ def resolve_detections(payload: DetectionCaptureRequest) -> list[DetectionItem]:
     return items
 
 
+async def keep_after_dedup(
+    database,
+    session_id: int,
+    payload: DetectionCaptureRequest,
+    items: list[DetectionItem],
+    image_width: int,
+    image_height: int,
+) -> list[tuple[int, DetectionItem, Severity]]:
+    """저장할 탐지만 골라 (원래 순번, 항목, 심각도) 로 돌려준다.
+
+    순번을 함께 돌려주는 이유는 `detection_index` 가 **요청 안에서의 위치**여야
+    하기 때문이다. 거른 뒤 다시 매기면 같은 요청을 재전송했을 때 다른 번호가 붙어
+    멱등성이 깨진다.
+
+    거르는 규칙은 두 가지다.
+
+      1. 신뢰도가 하한 미만이면 버린다. 단 심각 등급은 남긴다.
+      2. 같은 유형이 최근에 이미 기록됐으면 같은 결함으로 보고 넘긴다. 다만 이번
+         것이 **더 심하면** 넘기지 않는다 — 약한 관측 뒤에 심한 관측이 오면 심한
+         쪽이 보고서에 남아야 한다.
+    """
+    recent_since = (payload.detected_at or datetime.now(timezone.utc)) - timedelta(
+        seconds=DETECTION_MERGE_WINDOW_S
+    )
+    kept: list[tuple[int, DetectionItem, Severity]] = []
+    for index, item in enumerate(items):
+        severity = item.severity or severity_from_bbox(
+            item.bbox, image_width=image_width, image_height=image_height
+        )
+        if item.confidence < DETECTION_CONFIDENCE_FLOOR and severity is not Severity.CRITICAL:
+            continue
+
+        recent = await database.defects.find_one(
+            {
+                "session_id": session_id,
+                "defect_type": item.defect_type.value,
+                "detected_at": {"$gte": recent_since},
+                "event_id": {"$ne": payload.event_id},
+            },
+            sort=[("detected_at", DESCENDING)],
+        )
+        if recent is not None:
+            recent_rank = SEVERITY_RANK.get(Severity(recent["severity"]), 0)
+            if SEVERITY_RANK.get(severity, 0) <= recent_rank:
+                continue
+        kept.append((index, item, severity))
+    return kept
+
+
 def build_detection_documents(
     session_id: int,
     payload: DetectionCaptureRequest,
@@ -280,6 +357,21 @@ async def create_detection_defects(
     except ValueError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
 
+    # media_root 밖을 가리키는 경로를 막는다.
+    resolved = resolve_media_file(payload.snapshot_path)
+    if resolved is None:
+        raise HTTPException(
+            status_code=404, detail=f"원본 이미지를 찾을 수 없습니다: {payload.snapshot_path}"
+        )
+    source_bytes = resolved.read_bytes()
+    width, height = image_size(source_bytes)
+
+    # 잡음과 연속 중복을 먼저 걸러 낸다. 남은 것만 사진을 만들고 저장한다.
+    kept = await keep_after_dedup(database, session_id, payload, items, width, height)
+    if not kept:
+        return []
+    items = [item for _index, item, _severity in kept]
+
     event_filters = [
         {
             "session_id": session_id,
@@ -287,7 +379,7 @@ async def create_detection_defects(
             "event_id": payload.event_id,
             "detection_index": index,
         }
-        for index in range(len(items))
+        for index, _item, _severity in kept
     ]
     existing_documents = [
         await database.defects.find_one(event_filter) for event_filter in event_filters
@@ -302,14 +394,6 @@ async def create_detection_defects(
                 Severity(document["severity"]),
             )
         return [convert_defect(document) for document in existing_documents if document is not None]
-
-    # media_root 밖을 가리키는 경로를 막는다.
-    resolved = resolve_media_file(payload.snapshot_path)
-    if resolved is None:
-        raise HTTPException(
-            status_code=404, detail=f"원본 이미지를 찾을 수 없습니다: {payload.snapshot_path}"
-        )
-    source_bytes = resolved.read_bytes()
 
     defect_ids = [
         await get_next_sequence(database=database, sequence_name="defects")
