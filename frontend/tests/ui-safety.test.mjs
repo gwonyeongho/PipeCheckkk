@@ -26,14 +26,14 @@ test('unimplemented features are visibly identified without a sample report labe
   assert.doesNotMatch(monitor, /보고서 생성 미연동/)
 })
 
-test('priority inspection start triggers the existing Hermes VL relay without changing the UI', async () => {
+test('priority inspection start queues a Cloud command without changing the UI', async () => {
   const [app, priorityMap] = await Promise.all([
     source('src/App.tsx'),
     source('src/components/PriorityMap.tsx'),
   ])
 
-  assert.match(app, /fetch\(`\$\{AGENT_API_URL\}\/api\/hermes\/start`/)
-  assert.doesNotMatch(app, /fetch\(`\$\{AGENT_API_URL\}\/api\/mission\/start`/)
+  assert.match(app, /fetch\(`\$\{API_BASE_URL\}\/agent\/commands`/)
+  assert.doesNotMatch(app, /fetch\(`\$\{AGENT_API_URL\}\/api\/hermes\/start`/)
   assert.match(priorityMap, /onStartInspection:[\s\S]{0,100}districtId\?: number/)
   assert.match(priorityMap, /scoreByCode\.get\(selectedDongData\.sgg_code\)\?\.district_id/)
   assert.match(app, /if \(!sectionName \|\| districtId === undefined\)/)
@@ -43,7 +43,8 @@ test('dashboard connects only pause, resume and finish while manual controls sta
   const app = await source('src/App.tsx')
   const controls = app.slice(app.indexOf('function ControlPanel'), app.indexOf('function DonutChart'))
 
-  assert.match(app, /fetch\(`\$\{AGENT_API_URL\}\/api\/hermes\/stop`/)
+  assert.match(app, /sendRemoteHermesCommand\([\s\S]{0,80}'STOP'/)
+  assert.doesNotMatch(app, /fetch\(`\$\{AGENT_API_URL\}\/api\/hermes\/stop`/)
   // 재개는 Agent 에 실제로 있는 start 로만 간다. Agent 에 pause/resume 엔드포인트가
   // 생기기 전까지 여기를 다른 경로로 바꾸면 버튼이 응답 없는 명령을 보내게 된다.
   assert.match(app, /const resumeHermesInspection[\s\S]{0,400}handleRobotAction\(\s*'running'/)
@@ -69,6 +70,33 @@ test('dashboard defects are isolated to the newly created session and deduplicat
   assert.match(app, /const seenDefectKeys = new Set<string>\(\)/)
   assert.match(app, /operation_id[\s\S]{0,120}event_id[\s\S]{0,120}detection_index/)
   assert.match(app, /JSON\.stringify\(\[String\(row\.operation_id\), String\(row\.event_id\), Number\(row\.detection_index\)\]\)/)
+})
+
+test('inspection command is unauthenticated same-origin and waits for laptop Agent ACK', async () => {
+  const app = await source('src/App.tsx')
+  const command = app.slice(app.indexOf('const sendRemoteHermesCommand'), app.indexOf('const handleRobotAction'))
+
+  assert.match(command, /fetch\(`\$\{API_BASE_URL\}\/agent\/commands`/)
+  assert.match(command, /command_type: commandType/)
+  assert.match(command, /request_id: crypto\.randomUUID\(\)/)
+  assert.match(command, /expires_in_s: 30/)
+  assert.match(command, /statusPayload\?\.status === 'SUCCEEDED'/)
+  assert.doesNotMatch(command, /Operator-Control-Key|prompt\(|AGENT_API_URL|\/api\/hermes\/start/)
+})
+
+test('a definitive Agent START rejection aborts the Cloud session without rollback STOP', async () => {
+  const app = await source('src/App.tsx')
+  const command = app.slice(app.indexOf('const sendRemoteHermesCommand'), app.indexOf('const handleRobotAction'))
+  const submit = app.slice(app.indexOf('const submitInspectionSetup'), app.indexOf('// 고른 점검 위치'))
+
+  assert.match(command, /throw new RemoteCommandRejectedError\(/)
+  assert.match(submit, /startWasDefinitivelyRejected = error instanceof RemoteCommandRejectedError/)
+  assert.match(submit, /if \(agentStartAttempted && !startWasDefinitivelyRejected && createdSessionId !== undefined\)/)
+  assert.match(submit, /createdSessionId,[\s\S]{0,80}operationId,[\s\S]{0,40}true,/)
+  assert.match(submit, /body: JSON\.stringify\(\{ status: 'ABORTED' \}\)/)
+  assert.match(submit, /catch \(abortError\)[\s\S]{0,180}setConfiguredInspection\(null\);[\s\S]{0,80}setSession\(null\);/)
+  const abortFailure = submit.slice(submit.indexOf('if (!abortResponse.ok)'), submit.indexOf('setConfiguredInspection(null);', submit.indexOf('if (!abortResponse.ok)')) + 30)
+  assert.doesNotMatch(abortFailure, /setPage\('dashboard'\)|setConfiguredInspection\(\{/)
 })
 
 test('robot logs use AIagent and hide internal replay names', async () => {
@@ -150,7 +178,7 @@ test('dashboard camera and status continuously read the deployed EC2 Agent telem
   assert.match(cloudPolling, /requestId === cloudRequestRef\.current/)
   assert.match(cloudPolling, /if \(!requestIsCurrent\(\)\) return/)
 
-  const agentStop = submit.indexOf("fetch(`${AGENT_API_URL}/api/hermes/stop`")
+  const agentStop = submit.indexOf("sendRemoteHermesCommand(\n            'STOP'")
   const cloudAbort = submit.indexOf("body: JSON.stringify({ status: 'ABORTED' })")
   assert.ok(agentStop >= 0)
   assert.ok(cloudAbort > agentStop)

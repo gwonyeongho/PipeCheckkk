@@ -1532,6 +1532,8 @@ function ReportPage({ session, report: initialReport, reports }: { session: Clou
   );
 }
 
+class RemoteCommandRejectedError extends Error {}
+
 export default function App() {
   const [page, setPage] = useSessionState<Page>('pipecheck.current-page', 'priority');
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -1867,43 +1869,82 @@ export default function App() {
     if (!emergencyActive) emergencyAlertShownRef.current = false;
   }, [live.missionState]);
 
-  const handleRobotAction = useCallback(async (requestedState: RobotState, inspectionArea?: string, sessionId?: string | number, operationId?: string) => {
+  const sendRemoteHermesCommand = useCallback(async (
+    commandType: 'START' | 'STOP',
+    inspectionArea?: string,
+    sessionId?: string | number,
+    operationId?: string,
+  ) => {
+    const numericSessionId = Number(sessionId);
+    const normalizedArea = textValue(inspectionArea, session?.area, session?.region);
+    if (!Number.isInteger(numericSessionId) || numericSessionId <= 0 || !operationId || !normalizedArea) {
+      throw new Error(`원격 ${commandType} identity가 올바르지 않습니다.`);
+    }
+    const response = await fetch(`${API_BASE_URL}/agent/commands`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        command_type: commandType,
+        agent_id: 'laptop-4070',
+        request_id: crypto.randomUUID(),
+        area: normalizedArea,
+        session_id: numericSessionId,
+        operation_id: operationId,
+        expires_in_s: 30,
+      }),
+    });
+    const command = await response.json().catch(() => null);
+    if (!response.ok) {
+      throw new Error(command?.detail || `원격 ${commandType} command 등록 실패`);
+    }
+
+    for (let attempt = 0; attempt < 24; attempt += 1) {
+      const statusResponse = await fetch(`${API_BASE_URL}/agent/commands/${String(command.command_id)}`, {
+        cache: 'no-store',
+      });
+      const statusPayload = await statusResponse.json().catch(() => null);
+      if (!statusResponse.ok) throw new Error(statusPayload?.detail || `원격 ${commandType} 상태 확인 실패`);
+      if (statusPayload?.status === 'SUCCEEDED') return true;
+      if (statusPayload?.status === 'FAILED') {
+        throw new RemoteCommandRejectedError(statusPayload?.message || `노트북 Agent가 ${commandType}를 거부했습니다.`);
+      }
+      await new Promise((resolve) => window.setTimeout(resolve, 500));
+    }
+    throw new Error(`노트북 Agent의 ${commandType} 확인 시간이 초과되었습니다.`);
+  }, [session?.area, session?.region]);
+
+  const handleRobotAction = useCallback(async (requestedState: RobotState, inspectionArea?: string, sessionId?: string | number, operationId?: string, propagateFailure = false) => {
     if (requestedState !== 'running') {
       setNotice('현재 AI Agent API에서 지원하지 않는 명령입니다.');
       return false;
     }
     try {
-      const response = await fetch(`${AGENT_API_URL}/api/hermes/start`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          area: textValue(inspectionArea, session?.area, session?.region) ?? null,
-          session_id: sessionId ?? null,
-          operation_id: operationId ?? null,
-        }),
-      });
-      if (!response.ok) throw new Error();
-      setNotice('검사 시작 요청이 접수되었습니다.');
-      void loadAgentData();
+      await sendRemoteHermesCommand('START', inspectionArea, sessionId, operationId);
+      setNotice('원격 검사가 시작되었습니다.');
       return true;
-    } catch {
-      setNotice('검사 시작 요청에 실패했습니다.');
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : '검사 시작 요청에 실패했습니다.');
+      if (propagateFailure) throw error;
       return false;
     }
-  }, [loadAgentData, session?.area, session?.region]);
+  }, [sendRemoteHermesCommand]);
 
   const stopHermesInspection = useCallback(async () => {
     try {
-      const response = await fetch(`${AGENT_API_URL}/api/hermes/stop`, { method: 'POST' });
-      if (!response.ok) throw new Error();
+      await sendRemoteHermesCommand(
+        'STOP',
+        configuredInspection?.sectionName,
+        configuredInspection?.sessionId ?? session?.id,
+        configuredInspection?.operationId,
+      );
       setNotice('점검을 일시정지했습니다.');
       void loadAgentData();
       return true;
-    } catch {
-      setNotice('일시정지 요청에 실패했습니다.');
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : '일시정지 요청에 실패했습니다.');
       return false;
     }
-  }, [loadAgentData]);
+  }, [configuredInspection, loadAgentData, sendRemoteHermesCommand, session?.id]);
 
   // 재개는 **같은 세션·같은 operation** 으로 Agent 주행을 다시 건다. 세션을 새로
   // 만들지 않으므로 그동안 쌓인 결함과 주행 로그가 이어진다.
@@ -2155,6 +2196,7 @@ export default function App() {
     let createdSessionId: string | number | undefined;
     let createdSessionRecord: CloudSession | null = null;
     let agentStartAttempted = false;
+    let startWasDefinitivelyRejected = false;
     try {
       const response = await fetch(`${API_BASE_URL}/sessions`, {
         method: 'POST',
@@ -2192,6 +2234,7 @@ export default function App() {
         submittedInspection.sectionName,
         createdSessionId,
         operationId,
+        true,
       );
       if (!started) throw new Error('Hermes 점검 시작 실패');
 
@@ -2201,10 +2244,15 @@ export default function App() {
       setPage('dashboard');
       void loadCloudData();
     } catch (error) {
-      if (agentStartAttempted && createdSessionId !== undefined) {
+      startWasDefinitivelyRejected = error instanceof RemoteCommandRejectedError;
+      if (agentStartAttempted && !startWasDefinitivelyRejected && createdSessionId !== undefined) {
         try {
-          const stopResponse = await fetch(`${AGENT_API_URL}/api/hermes/stop`, { method: 'POST' });
-          if (!stopResponse.ok) throw new Error(`Agent STOP 실패 (${stopResponse.status})`);
+          await sendRemoteHermesCommand(
+            'STOP',
+            submittedInspection.sectionName,
+            createdSessionId,
+            operationId,
+          );
         } catch (stopError) {
           setConfiguredInspection({
             ...provisionalInspection,
@@ -2220,24 +2268,36 @@ export default function App() {
         }
       }
       if (createdSessionId !== undefined) {
-        const abortResponse = await fetch(`${API_BASE_URL}/sessions/${String(createdSessionId)}`, {
-          method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ status: 'ABORTED' }),
-        });
+        let abortResponse: Response;
+        try {
+          abortResponse = await fetch(`${API_BASE_URL}/sessions/${String(createdSessionId)}`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ status: 'ABORTED' }),
+          });
+        } catch (abortError) {
+          setConfiguredInspection(null);
+          setSession(null);
+          setNotice(
+            `점검은 시작되지 않았지만 Cloud session 정리 요청에 실패했습니다: ${abortError instanceof Error ? abortError.message : '응답 없음'}`,
+          );
+          return;
+        }
         if (!abortResponse.ok) {
-          setConfiguredInspection({ ...provisionalInspection, sessionId: createdSessionId });
-          if (createdSessionRecord) setSession(createdSessionRecord);
-          setInspectionSetupOpen(false);
-          setPage('dashboard');
-          setNotice(`Agent는 안전 중지됐지만 Cloud session 정리에 실패했습니다 (${abortResponse.status}).`);
+          setConfiguredInspection(null);
+          setSession(null);
+          setNotice(
+            startWasDefinitivelyRejected
+              ? `점검 시작은 거부됐지만 Cloud session 정리에 실패했습니다 (${abortResponse.status}).`
+              : `Agent는 안전 중지됐지만 Cloud session 정리에 실패했습니다 (${abortResponse.status}).`,
+          );
           return;
         }
       }
       setConfiguredInspection(null);
       setNotice(`점검 시작 실패: ${error instanceof Error ? error.message : '응답 없음'}`);
     }
-  }, [availableOperators, availableRobots, handleRobotAction, inspectionSetup, loadCloudData, setConfiguredInspection, setPage]);
+  }, [availableRobots, handleRobotAction, inspectionSetup, loadCloudData, sendRemoteHermesCommand, setConfiguredInspection, setPage]);
 
   // 고른 점검 위치·구간을 세션에 심는다. 보고서가 세션의 survey 에서 이 값을 읽어
   // 「점검 위치」·「점검 구간」 칸을 채우므로, 심지 않으면 보고서에 기본값이 나온다.
