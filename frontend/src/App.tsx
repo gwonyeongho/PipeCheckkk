@@ -412,9 +412,14 @@ const sanitizeRobotLogSource = (value?: string) => sanitizeRobotLogText(value ??
 
 const mapDriveLogRows = (payload: unknown): RobotEvent[] => asArray(payload).map((log, index) => {
   const timestamp = textValue(log.logged_at, log.timestamp);
+  // `new Date()` 로 바로 읽으면 안 된다. 주행로그의 `logged_at` 은 시간대 표기가 없는
+  // UTC 인데, 표준상 시간대가 없으면 **로컬시각으로** 해석되어 KST 기준 9시간 이른
+  // 시각이 찍혔다(19:58 로그가 10:58 로 보임). `parseUtcTimestamp` 가 없는 Z 를
+  // 붙여 주므로 결함 목록·검사 시간과 같은 기준이 된다.
+  const loggedAtMs = parseUtcTimestamp(timestamp);
   return {
     id: String(log.id ?? `drive-log-${index}`),
-    time: timestamp ? new Date(timestamp).toLocaleTimeString('en-GB', { hour12: false }) : '--',
+    time: Number.isFinite(loggedAtMs) ? new Date(loggedAtMs).toLocaleTimeString('en-GB', { hour12: false }) : '--',
     category: sanitizeRobotLogSource(textValue(log.command_source)),
     message: sanitizeRobotLogText(textValue(log.note, log.command, log.agent_state)),
     level: textValue(log.level, log.severity) ?? 'info',
