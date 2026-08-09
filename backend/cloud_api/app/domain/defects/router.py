@@ -63,17 +63,18 @@ DETECTION_MERGE_WINDOW_S = 5.0
 # 실측(세션 217, 30건)에서 0.5 미만이 9건이었다.
 DETECTION_CONFIDENCE_FLOOR = 0.5
 
-# **심각 등급은 하한을 낮춰 주되 면제하지는 않는다.**
+# **심각 등급에도 같은 하한을 건다.**
 #
 # 심각도는 박스 면적으로 정하고 신뢰도는 YOLO 의 확신도라 서로 다른 축이다. 그래서
-# 「큰 균열인데 확신이 낮은」 것을 살리려 심각 등급은 하한을 통째로 면제했었다.
-# 그랬더니 **신뢰도 0.29~0.38 짜리가 보고서에 4건 실렸다**(세션 218). 박스가 크면
-# 무조건 CRITICAL 이 되므로, 면제는 사실상 「큰 박스는 아무거나 통과」였다.
+# 「큰 균열인데 확신이 낮은」 것을 살리려 심각 등급만 하한을 풀어 줬었다. 면제 →
+# 0.4 로 두 번 조였는데도 계속 새어 나왔다. 심각도가 박스 면적에서 나오는 이상
+# 완화는 곧 「큰 박스는 통과」라서, 정작 걸러야 할 것만 통과시킨다.
 #
-# 0.4 로 낮춰서 받는다 — 일반 하한 0.5 보다는 무르되, 탐지기 자신도 확신하지 못한
-# 0.3 대는 걷어낸다.
-DETECTION_CRITICAL_FLOOR = 0.4
-
+#   세션 218  면제  → 0.29 0.31 0.31 0.38 이 실림
+#   세션 219  0.4   → 0.47 0.48 0.48 이 실림
+#
+# 완화를 없앤다. 「탐지는 됐지만 사진에 없는」 결함은 이제 사진 판독이 걸러 주므로
+# (`prereading`), 하한이 심각 결함까지 떠받칠 이유가 없어졌다.
 SEVERITY_RANK = {Severity.NORMAL: 0, Severity.WARNING: 1, Severity.CRITICAL: 2}
 
 # 박스가 이만큼 겹치면 같은 자리를 두 번 잡은 것으로 본다. 한 프레임 안에서 YOLO 가
@@ -98,9 +99,19 @@ DETECTION_TRACK_IOU_THRESHOLD = 0.1
 DETECTION_TRACK_WINDOW_S = 45.0
 
 # 사진 생김새가 이만큼까지 비슷하면 같은 결함으로 본다 (64비트 중 다른 비트 수).
-# 실측에서 8이면 30건이 22건으로, 12면 20건으로 줄었다. 12는 46초 떨어진 결함까지
-# 묶어 과병합 위험이 있어 8로 둔다.
-DETECTION_HASH_DISTANCE = 8
+#
+# 8 이었다. 너무 좁아서 박스가 안 겹치는 중복을 하나도 못 잡았다. 사람이 짚어 준
+# 「같은 결함」과 「다른 결함」의 거리를 두 세션에서 재 보니 값이 갈렸다
+# (신뢰도 하한 0.5 를 통과한 것끼리만 — 어차피 나머지는 저장되지 않는다).
+#
+#   세션 218   같은 결함 최대 21   다른 결함 최소 22
+#   세션 219   같은 결함 최대 15   다른 결함 최소 30
+#
+# 18 로 둔다. 219 의 중복은 전부 잡히고, 218 은 셋 중 둘을 잡는다. 놓치는 한 쌍
+# (거리 21)까지 잡으려면 21 로 올려야 하는데 218 의 다른 결함이 22 라 여유가 1
+# 밖에 없다. 서로 다른 결함을 하나로 뭉개는 쪽이 중복을 남기는 쪽보다 나쁘다 —
+# 결함 누락은 환경부 지침 표 8.7 의 1등급 오류다.
+DETECTION_HASH_DISTANCE = 18
 
 # 생김새를 견주는 시간 범위. 박스 위치는 로봇이 전진하면 크게 달라지므로 시간 창을
 # 넉넉히 두고 사진으로 판단한다.
@@ -117,6 +128,21 @@ DETECTION_APPEARANCE_WINDOW_S = 20.0
 # 뜻이라, 넓히면 한 화면에 있던 서로 다른 결함까지 하나로 뭉갠다. 10까지 올리면
 # 19건이 되지만 그 위험이 커진다.
 DETECTION_FRAME_HASH_DISTANCE = 4
+
+
+# 사진 판독이 끝나기를 결함 목록이 기다려 주는 시간.
+#
+# 결함은 탐지 즉시 저장되지만 사진 판독은 11.7초쯤 뒤에 온다. 그동안 목록에 올려
+# 두면 판독이 「사진에 없다」고 할 때 **화면의 결함 수가 줄어든다.** 보는 사람에게는
+# 시스템이 틀린 것처럼 읽힌다 — 실제로는 오탐을 걸러낸 것인데도.
+#
+# 그래서 판독이 끝난 것만 내보낸다. 결함이 10초쯤 늦게 뜨는 대신 숫자가 되돌아가는
+# 일이 없다.
+#
+# 45초로 두는 이유: 판독은 동시 2건씩 도므로 대기열이 길어지면 한 건이 20~30초까지
+# 밀린다. 그보다 넉넉해야 정상 상황에서 이 안전장치가 안 걸린다. 반대로 판독 서버가
+# 죽으면 이게 유일한 통로라 무한정 길게 둘 수도 없다.
+PREREAD_GRACE_PERIOD = timedelta(seconds=45)
 
 
 def as_utc(value: datetime | None) -> datetime:
@@ -188,8 +214,23 @@ async def account_detection_summary_once(
 async def get_session_defects(session_id: int, request: Request) -> list[DefectResponse]:
     database = request.app.state.database
     cursor = (
-        # 사진에서 확인되지 않은 결함(REJECTED)은 목록에 내보내지 않는다.
-        database.defects.find({"session_id": session_id, "review_status": {"$ne": ReviewStatus.REJECTED.value}})
+        database.defects.find(
+            {
+                "session_id": session_id,
+                # 사진에서 확인되지 않은 결함(REJECTED)은 목록에 내보내지 않는다.
+                "review_status": {"$ne": ReviewStatus.REJECTED.value},
+                "$or": [
+                    # 사진 판독이 끝난 것.
+                    {"photo_description": {"$exists": True}},
+                    # 아직 안 끝났지만 너무 오래 기다린 것 (안전장치).
+                    {
+                        "detected_at": {
+                            "$lte": datetime.now(timezone.utc) - PREREAD_GRACE_PERIOD
+                        }
+                    },
+                ],
+            }
+        )
         .sort("detected_at", DESCENDING)
         .limit(100)
     )
@@ -306,15 +347,16 @@ async def keep_after_dedup(
 
     거르는 규칙은 넷이다. 뒤로 갈수록 넓게 잡는다.
 
-      1. 신뢰도가 하한 미만이면 버린다. 단 심각 등급은 남긴다.
+      1. 신뢰도가 하한 미만이면 버린다.
       2. **같은 프레임 안에서** 박스가 겹치면 한 번만 남긴다. YOLO 가 같은 균열에
          박스를 두세 개 씌우는 일이 있다(실측 IoU 0.97 = 1픽셀 차이).
       3. 앞서 저장된 결함과 박스가 겹치면 같은 자리를 다시 잡은 것으로 본다.
       4. 박스가 안 겹쳐도 **사진 생김새가 닮았으면** 같은 결함으로 본다. 로봇이
          전진하면 같은 결함도 화면에서 자리와 크기가 달라져 박스만으로는 못 잇는다.
 
-    2~4 는 모두 「이번 것이 **더 심하면** 넘기지 않는다」를 지킨다. 약한 관측 뒤에
-    심한 관측이 오면 심한 쪽이 보고서에 남아야 한다.
+    2~4 에서 같은 결함으로 판단했는데 이번 관측이 **더 심하면**, 둘 다 남기지 않고
+    앞서 남긴 쪽의 심각도를 올린다. 심각도는 그 결함의 속성이지 별개 결함의 근거가
+    아니다. 상태등급은 구간 내 최대값으로 정해지므로 이렇게 해도 등급은 지켜진다.
     """
     detected_at = payload.detected_at or datetime.now(timezone.utc)
     # 사진 비교는 시간 창을 넓게 본다. 로봇이 같은 결함을 오래 바라볼 수 있다.
@@ -333,12 +375,7 @@ async def keep_after_dedup(
         severity = item.severity or severity_from_bbox(
             item.bbox, image_width=image_width, image_height=image_height
         )
-        floor = (
-            DETECTION_CRITICAL_FLOOR
-            if severity is Severity.CRITICAL
-            else DETECTION_CONFIDENCE_FLOOR
-        )
-        if item.confidence < floor:
+        if item.confidence < DETECTION_CONFIDENCE_FLOOR:
             continue
 
         box = Box(item.bbox.x1, item.bbox.y1, item.bbox.x2, item.bbox.y2)
@@ -346,13 +383,21 @@ async def keep_after_dedup(
         rank = SEVERITY_RANK.get(severity, 0)
 
         # (2) 같은 프레임 안에서 이미 남긴 것과 겹치는가
-        overlaps_in_frame = any(
-            other.defect_type is item.defect_type
-            and box_iou(box, Box(other.bbox.x1, other.bbox.y1, other.bbox.x2, other.bbox.y2))
-            >= DETECTION_IOU_THRESHOLD
-            and rank <= SEVERITY_RANK.get(other_severity, 0)
-            for _index, other, other_severity, _hash in kept
-        )
+        overlaps_in_frame = False
+        for slot, (kept_index, other, other_severity, other_hash) in enumerate(kept):
+            if other.defect_type is not item.defect_type:
+                continue
+            if (
+                box_iou(box, Box(other.bbox.x1, other.bbox.y1, other.bbox.x2, other.bbox.y2))
+                < DETECTION_IOU_THRESHOLD
+            ):
+                continue
+            # 겹치는 쪽이 더 심하면 둘 다 남기지 않고 **심각도만 올린다.** 아직
+            # 저장 전이라 자리만 바꿔 끼우면 된다 (규칙 3·4 와 같은 판단이다).
+            if rank > SEVERITY_RANK.get(other_severity, 0):
+                kept[slot] = (kept_index, other, severity, other_hash)
+            overlaps_in_frame = True
+            break
         if overlaps_in_frame:
             continue
 
@@ -400,9 +445,21 @@ async def keep_after_dedup(
             )
             if not (same_place or looks_same or same_frame):
                 continue
-            if rank <= SEVERITY_RANK.get(Severity(stored["severity"]), 0):
-                duplicate = True
-                break
+
+            # 같은 결함인데 이번 관측이 **더 심하면**, 예전에는 둘 다 남겼다. 그러면
+            # 보고서에 같은 결함이 「주의」와 「심각」으로 두 줄 실린다(세션 219 의
+            # 5-7: 겹침 0.466 인데 심각도가 올라가 둘 다 남았다).
+            #
+            # 남기지 말고 **저장된 쪽을 올린다.** 같은 결함이라는 판단은 이미 끝났고,
+            # 심각도는 그 결함의 속성이지 별개 결함의 근거가 아니다. 상태등급은 구간
+            # 내 최대값으로 정해지므로 등급도 그대로 지켜진다.
+            if rank > SEVERITY_RANK.get(Severity(stored["severity"]), 0):
+                await database.defects.update_one(
+                    {"id": stored["id"]}, {"$set": {"severity": severity.value}}
+                )
+                stored["severity"] = severity.value
+            duplicate = True
+            break
         if duplicate:
             continue
 

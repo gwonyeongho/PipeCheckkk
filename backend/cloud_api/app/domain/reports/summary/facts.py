@@ -151,7 +151,10 @@ def allowed_distances(facts: SessionFacts, grades: StateGrades | None = None) ->
         allowed.add(str(int(value)))
 
     for defect in facts.defects:
-        add(defect.position_m)
+        # 위치 실측이 없으면(늘 0m) 프롬프트에도 안 주므로 허용 목록에서도 뺀다.
+        # 그래야 모델이 그래도 「0.0m 지점」이라고 쓰면 환각으로 걸린다.
+        if defect.position_m > 0:
+            add(defect.position_m)
     if grades is not None:
         add(grades.segment_length_m)
     return allowed

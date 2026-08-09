@@ -32,6 +32,11 @@ NARRATIVE_SYSTEM_PROMPT = (
     "recommendations는 조치 권고를 1~4개 항목으로 각각 한 문장씩 쓴다. "
     + _STYLE_RULE
     + "입력에 없는 거리, 수치, 결함 종류, 관 규격, 맨홀 정보를 만들지 않는다. "
+    # 로봇에 주행계가 없어 결함마다 위치가 안 붙는다. 그때 모델이 0을 끌어다 쓰면
+    # 「12건이 0.0m 지점에서 집중 관찰되어」 같은 없는 사실이 보고서에 남는다.
+    "결함에 위치(positionM)가 주어지지 않으면 위치를 아예 언급하지 않는다. "
+    "'0m 지점', '같은 지점', '한 지점에 집중'처럼 위치를 지어내지 않고 "
+    "결함의 종류와 심각도만으로 서술한다. "
     # 상태등급은 환경부 지침 절차대로 코드가 계산한 값이다. 모델이 다시 판정하면
     # 근거를 댈 수 없는 숫자가 보고서에 남는다.
     "상태등급은 환경부 지침에 따라 이미 산정되어 입력으로 주어지므로 "
@@ -179,9 +184,15 @@ def build_narrative_payload(facts: SessionFacts, grades: StateGrades) -> dict[st
         "operationalGrade": grades.operational_grade,
         "operationalState": grade_state(grades.operational_grade),
         "operationalUrgency": grade_urgency(grades.operational_grade),
+        # 위치는 **실측이 있을 때만** 준다.
+        #
+        # 로봇에 주행계가 없어 위치가 늘 0m 로 온다. 그걸 그대로 주면 모델이
+        # 「총 12건이 0.0m 지점에서 집중 관찰되어」처럼 **없는 사실**을 쓴다.
+        # 관 입구 한 자리에 결함이 몰려 있다는 뜻이 되는데 사실이 아니다.
+        # 양식 쪽은 이미 같은 이유로 0m 를 안 싣는다(`document.build_rows`).
         "defects": [
             {
-                "positionM": defect.position_m,
+                **({"positionM": defect.position_m} if defect.position_m > 0 else {}),
                 "type": DEFECT_TYPE_LABELS[defect.defect_type.value],
                 "severity": SEVERITY_LABELS[defect.severity.value],
                 "confidence": defect.confidence,
