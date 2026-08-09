@@ -801,14 +801,8 @@ function InspectionSetupModal({
             </select>
           </label>
 
-          <label className="inspection-field">
-            <span>점검 로봇</span>
-            <select value={values.robotId} onChange={(event) => onChange('robotId', event.target.value)}>
-              <option value="" disabled>선택</option>
-              {robots.map((item) => <option key={String(item.id)} value={String(item.id)}>{item.name ?? `로봇 ${item.id}`}{item.model ? ` (${item.model})` : ''}</option>)}
-            </select>
-          </label>
-
+          {/* 승인 운영자와 확인 코드는 한 쌍이라 같은 줄에 둔다. 떨어져 있으면
+              어느 운영자의 코드인지 눈으로 이어 붙여야 한다. */}
           <label className="inspection-field">
             <span>승인 운영자</span>
             <select value={values.operatorId} onChange={(event) => onChange('operatorId', event.target.value)}>
@@ -830,7 +824,15 @@ function InspectionSetupModal({
             />
           </label>
 
-          <label className="inspection-field">
+          <label className="inspection-field inspection-field-robot">
+            <span>점검 로봇</span>
+            <select value={values.robotId} onChange={(event) => onChange('robotId', event.target.value)}>
+              <option value="" disabled>선택</option>
+              {robots.map((item) => <option key={String(item.id)} value={String(item.id)}>{item.name ?? `로봇 ${item.id}`}{item.model ? ` (${item.model})` : ''}</option>)}
+            </select>
+          </label>
+
+          <label className="inspection-field inspection-field-direction">
             <span>점검 방향</span>
             <select value={values.direction} onChange={(event) => onChange('direction', event.target.value)}>
               <option value="" disabled>선택</option>
@@ -840,7 +842,7 @@ function InspectionSetupModal({
             </select>
           </label>
 
-          <label className="inspection-field">
+          <label className="inspection-field inspection-field-time">
             <span>점검 시작 시간</span>
             {/* 지금 시각을 초까지 흘려 보여 준다. 예전에는 `values.configuredAt`
                 (모달을 연 시각)이 굳어 있어, 설정하는 동안 시간이 멈춘 것처럼 보였다.

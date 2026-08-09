@@ -38,6 +38,15 @@ MAX_CLIENT_CLOCK_SKEW = timedelta(minutes=5)
 # 로봇 대장에 실려 있어도 이 상태일 때만 점검에 투입할 수 있다.
 ROBOT_READY_STATUS = "READY"
 
+# 점검이 정상 종료되지 않으면 세션이 RUNNING 인 채로 남는다. 브라우저를 닫거나
+# Agent 가 죽으면 아무도 COMPLETED 로 바꿔 주지 않기 때문이다. 실제로 125시간
+# 묵은 것까지 36건이 쌓여 있었고, 「점검 중인 로봇」 검사가 그걸 살아 있는
+# 점검으로 보아 새 점검을 영영 막았다.
+#
+# 이 시간이 지나도록 RUNNING 이면 버려진 것으로 본다. 한 번의 점검이 이보다 길어질
+# 일은 없다(관측된 최장이 몇 분이다). 막는 대신 ABORTED 로 닫아 스스로 낫게 한다.
+STALE_RUNNING_SESSION_AFTER = timedelta(minutes=30)
+
 
 def resolve_started_at(requested: datetime | None) -> datetime:
     """운영자가 「점검 시작」을 누른 시각. 못 믿을 값이면 서버 시계로 갈음한다.
@@ -94,6 +103,25 @@ async def guard_inspection_start(
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="로봇과 연결되지 않았습니다.",
+        )
+
+    # 버려진 세션부터 닫는다. 이걸 안 하면 예전에 죽은 점검 하나가 그 로봇을
+    # 영구히 잠가 버린다.
+    stale_before = datetime.now(timezone.utc) - STALE_RUNNING_SESSION_AFTER
+    closed = await database.sessions.update_many(
+        {
+            "robot_id": robot_id,
+            "status": SessionStatus.RUNNING.value,
+            "started_at": {"$lt": stale_before},
+        },
+        {"$set": {"status": SessionStatus.ABORTED.value, "ended_at": datetime.now(timezone.utc)}},
+    )
+    if closed.modified_count:
+        logger.warning(
+            "로봇 %s 의 버려진 점검 세션 %d건을 닫았습니다 (%s 이전 시작).",
+            robot_id,
+            closed.modified_count,
+            stale_before.isoformat(),
         )
 
     running = await database.sessions.find_one(
