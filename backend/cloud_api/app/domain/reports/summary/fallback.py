@@ -111,8 +111,11 @@ def render_detection_description(defect: DefectFact) -> str:
     kind = DEFECT_TYPE_LABELS[defect.defect_type.value]
     level = SEVERITY_LABELS[defect.severity.value]
 
+    # 로봇에 주행계가 없어 위치가 늘 0m 로 온다. 「0m 지점에서」라고 쓰면 관 입구에서
+    # 발견했다는 없는 사실이 보고서에 남는다 — 실측이 있을 때만 위치를 적는다.
+    where = f"{defect.position_m:g}m 지점에서 " if defect.position_m > 0 else ""
     return (
-        f"{defect.position_m:g}m 지점에서 {kind} 탐지됨. "
+        f"{where}{kind} 탐지됨. "
         f"심각도 {level} 등급으로 분류됨. "
         f"탐지 신뢰도 {defect.confidence * 100:.0f}%."
     )

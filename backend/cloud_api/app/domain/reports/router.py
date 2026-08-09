@@ -210,6 +210,19 @@ async def ensure_report_summary(
                 {"$set": {"review_status": ReviewStatus.REJECTED.value}},
             )
 
+        # 결함 수는 보고서를 만들 때 세어 둔 값이다. 그 뒤로 사진 판독이 결함을 빼면
+        # 「전체 결함 10건」인데 목록에는 9건뿐인 상태가 된다. 요약을 만들 때마다 다시
+        # 센다 — 뺀 게 없어도 세는 편이 낫다. 점검 중 판독이 뺀 것도 여기서 맞춰진다.
+        remaining = await database.defects.count_documents(
+            {
+                "session_id": report["session_id"],
+                "review_status": {"$ne": ReviewStatus.REJECTED.value},
+            }
+        )
+        await database.reports.update_one(
+            {"id": report_id}, {"$set": {"total_defect_count": remaining}}
+        )
+
         document = await database.reports.find_one_and_update(
             {"id": report_id},
             {"$set": to_update_payload(summary)},
