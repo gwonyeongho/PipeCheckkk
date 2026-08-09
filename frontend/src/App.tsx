@@ -544,7 +544,7 @@ function TopCards({ live, session, inspection, agentConnected, summary, onOpenDa
   const missionState = textValue(live.missionState, inspection ? session?.status : undefined)?.toUpperCase();
   const inspectionActive = Boolean(
     missionState
-    && ['PREPARING', 'RUNNING', 'PAUSED', 'BLOCKED', 'STOPPING', 'RETURNING', 'DRIVING'].includes(missionState),
+    && ['PREPARING', 'RUNNING', 'PAUSED', 'BLOCKED', 'STOPPING', 'RETURNING', 'DRIVING', 'EMERGENCY_STOP'].includes(missionState),
   );
   useEffect(() => {
     if (!inspectionActive) return;
@@ -932,7 +932,12 @@ function OperatorCodePrompt({ title, operator, onCancel, onVerified }: { title: 
 function ControlPanel({ state, onAction, onEndInspection, ending }: { state: RobotState; onAction: (state: RobotState) => void; onEndInspection: () => void; ending: boolean }) {
   const running = state === 'running';
   const paused = state === 'paused';
+  // 로봇이 스스로 안전 정지한 상태. 주행은 멈췄지만 **점검은 아직 안 끝났다** —
+  // 세션이 열려 있고 운영자가 종료를 눌러야 닫힌다. 예전에는 이 상태를 「점검 중이
+  // 아님」으로 봐서 「점검 종료」까지 잠겼고, 그래서 세션을 닫을 방법이 없었다.
+  const emergency = state === 'emergency';
   const inspectionActive = running || paused;
+  const canEnd = inspectionActive || emergency;
   // 한 버튼이 「일시 정지」와 「다시 시작」을 오간다. 두 개를 나란히 두면 지금 어느
   // 쪽이 유효한지 매번 읽어야 하고, 멈춘 상태에서 또 멈추는 일이 생긴다.
   //
@@ -951,7 +956,7 @@ function ControlPanel({ state, onAction, onEndInspection, ending }: { state: Rob
             ? <><Play size={18} /><span>다시 시작</span></>
             : <><i className="control-stop-shape" /><span>일시 정지</span></>}
         </button>
-        <button className="control-btn finish" disabled={!inspectionActive || ending} onClick={onEndInspection}><CircleStop size={20} /><span>{ending ? '종료 처리 중…' : '점검 종료'}</span></button>
+        <button className="control-btn finish" disabled={!canEnd || ending} onClick={onEndInspection}><CircleStop size={20} /><span>{ending ? '종료 처리 중…' : '점검 종료'}</span></button>
       </div>
       <div className="direction-control" aria-label="로봇 방향 제어">
         <div className="direction-pad">
@@ -1008,7 +1013,7 @@ function DashboardPage({ defects, robotState, onRobotAction, setPage, live, agen
   const missionState = textValue(live.missionState, inspection ? session?.status : undefined)?.toUpperCase();
   const inspectionActive = Boolean(
     missionState
-    && ['PREPARING', 'RUNNING', 'PAUSED', 'BLOCKED', 'STOPPING', 'RETURNING', 'DRIVING'].includes(missionState),
+    && ['PREPARING', 'RUNNING', 'PAUSED', 'BLOCKED', 'STOPPING', 'RETURNING', 'DRIVING', 'EMERGENCY_STOP'].includes(missionState),
   );
   // 점검 중이 아니면 지난 점검의 결함을 남기지 않는다. 폴링이 서버에서 가장 최근
   // 세션과 그 결함을 다시 실어 오기 때문에, 걸러 주지 않으면 점검을 끝낸 뒤에도
