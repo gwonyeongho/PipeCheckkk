@@ -28,6 +28,23 @@ async def ensure_database_indexes(database: AsyncDatabase) -> None:
     )
 
     await database.agent_telemetry.create_index("agent_id", unique=True)
+    await database.agent_commands.create_index("command_id", unique=True)
+    await database.agent_commands.create_index(
+        [
+            ("agent_id", ASCENDING),
+            ("request_id", ASCENDING),
+        ],
+        unique=True,
+    )
+    await database.agent_commands.create_index(
+        [
+            ("agent_id", ASCENDING),
+            ("status", ASCENDING),
+            ("claimed_until", ASCENDING),
+            ("created_at", ASCENDING),
+        ]
+    )
+    await database.agent_commands.create_index("expires_at", expireAfterSeconds=86_400)
 
     await database.drive_logs.create_index("id", unique=True)
     await database.drive_logs.create_index([("session_id", ASCENDING)])
