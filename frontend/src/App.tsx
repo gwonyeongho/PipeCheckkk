@@ -2026,6 +2026,9 @@ export default function App() {
   // 남았고, 그 로봇으로 다음 점검을 걸 수 없었다.
   const handleEndInspection = useCallback(async () => {
     setEndingInspection(true);
+    // PATCH 를 보내기 **전에** 표시한다. 완료가 기록된 뒤에 표시하면 그 사이에 폴링이
+    // 먼저 눈치채, 끝낸 화면이 스스로를 구경꾼으로 오해한다.
+    endedByThisBrowserRef.current = true;
     try {
       const stopped = await stopHermesInspection();
       if (session?.id === undefined) throw new Error('현재 점검 session 없음');
@@ -2074,6 +2077,9 @@ export default function App() {
   // 팝업을 닫을 수 없다. 그래서 직전 상태를 기억한다.
   const previousMissionStateRef = useRef<string | undefined>(undefined);
   const autonomousCompletionInFlightRef = useRef(false);
+  // 이 화면에서 점검을 끝냈는지. 「끝났다」는 사실은 모든 화면에 똑같이 도착하지만
+  // 결과 팝업은 **끝낸 사람에게만** 떠야 한다.
+  const endedByThisBrowserRef = useRef(false);
   useEffect(() => {
     const current = live.missionState?.toUpperCase();
     previousMissionStateRef.current = current;
@@ -2081,7 +2087,17 @@ export default function App() {
     // Cloud session을 완료 상태로 복구해야 한다.
     if (!configuredInspection || current !== 'COMPLETED') return;
     if (session?.status?.toUpperCase() === 'COMPLETED') {
-      setInspectionResultOpen(true);
+      // 이 화면에서 끝냈다면 팝업은 `handleEndInspection` 이 이미 띄웠다. 여기서는
+      // 아무것도 하지 않는다 — `configuredInspection` 을 지우면 팝업의 구간명이
+      // 사라진다.
+      if (endedByThisBrowserRef.current) return;
+      // 우리가 알아채기 **전에 이미** 완료로 기록돼 있었다면 끝낸 사람은 다른 화면이다.
+      // 그쪽에 이미 팝업이 떠 있는데 여기서 또 띄우면 보던 화면을 가로챈다.
+      // 이 탭은 조용히 손을 뗀다 — 대기 상태로 돌아간다.
+      //
+      // 같은 브라우저에서 탭을 복제하면 sessionStorage 가 함께 복사되어, 한 점검을
+      // 두 탭이 자기 것으로 여기는 상황이 실제로 생긴다.
+      setConfiguredInspection(null);
       return;
     }
     if (session?.id === undefined || autonomousCompletionInFlightRef.current) return;
@@ -2114,7 +2130,7 @@ export default function App() {
         autonomousCompletionInFlightRef.current = false;
       }
     })();
-  }, [live.missionState, configuredInspection, session?.id, session?.status]);
+  }, [live.missionState, configuredInspection, session?.id, session?.status, setConfiguredInspection]);
 
   // 미션 초기화. 성공하면 이번 점검 상태를 비워 다음 점검이 깨끗하게 시작되게 한다.
   //
@@ -2141,6 +2157,7 @@ export default function App() {
     setAiSummary(idleAiSummary());
     setServerEvents([]);
     previousMissionStateRef.current = undefined;
+    endedByThisBrowserRef.current = false;
     try {
       await postMission('reset');
     } catch (error) {
@@ -2258,6 +2275,7 @@ export default function App() {
     setAiSummary(idleAiSummary());
     setServerEvents([]);
     previousMissionStateRef.current = undefined;
+    endedByThisBrowserRef.current = false;
 
     let createdSessionId: string | number | undefined;
     let createdSessionRecord: CloudSession | null = null;
