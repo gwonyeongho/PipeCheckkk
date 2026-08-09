@@ -26,6 +26,9 @@ interface Defect {
   detectedAtMs?: number;
   positionM?: number;
   confidence?: number;
+  // 사진 판독이 끝났는가. 결함 통계는 이것이 참인 것만 센다 — 판독 전에 세면
+  // 나중에 반려될 때 결함 수가 줄어들어 계산이 틀린 것처럼 보인다.
+  photoReviewed?: boolean;
   status: string;
   image: string;
 }
@@ -399,6 +402,7 @@ const mapDefectRows = (payload: unknown): Defect[] => {
       detectedAtMs: Number.isFinite(detectedTimestamp) ? detectedTimestamp : undefined,
       positionM: rawDistance,
       confidence: toPercent(rawConfidence),
+      photoReviewed: row.photo_reviewed === true,
       status: textValue(row.repair_status, row.status, row.review_status) ?? '--',
       image: resolveServerMediaUrl(image),
     };
@@ -748,10 +752,14 @@ function CameraFeed({ sessionId, operationId, frameReady, onOpenMonitoring, onEm
 }
 
 function DetectionSummary({ summary, inspectionActive }: { summary: AiSummaryData; inspectionActive: boolean }) {
-  const tone = !inspectionActive ? 'idle' : summary.tone;
-  const message = !inspectionActive
-    ? '점검 이전'
-    : summary.message;
+  // 「점검 이전」은 **요약이 없을 때** 띄운다. 예전에는 inspectionActive 만 보고
+  // 덮어썼는데, 그 값은 Agent 의 missionState 에서 나오므로 점검을 시작해도 첫
+  // 텔레메트리가 오기 전까지는 꺼져 있다. 그동안 실제 요약이 들어와도 「점검 이전」에
+  // 가려졌다. 요약이 있다는 것 자체가 점검이 돌고 있다는 뜻이므로 그걸 믿는다.
+  // 점검을 끝내면 요약이 idle 로 초기화되므로 다시 「점검 이전」이 뜬다.
+  const hasSummary = summary.tone === 'ready' || summary.tone === 'pending';
+  const tone = hasSummary ? summary.tone : 'idle';
+  const message = hasSummary ? summary.message : '점검 이전';
   return (
     <article className="card detection-summary">
       <div className="ai-summary-header">
@@ -761,7 +769,7 @@ function DetectionSummary({ summary, inspectionActive }: { summary: AiSummaryDat
         <span className="ai-chatbot" aria-hidden="true"><Bot size={25} /></span>
         <div className="ai-summary-bubble"><p>{message}</p></div>
       </div>
-      {inspectionActive && <time className="ai-summary-time">최근 업데이트&nbsp; {summary.time}</time>}
+      {hasSummary && <time className="ai-summary-time">최근 업데이트&nbsp; {summary.time}</time>}
     </article>
   );
 }
@@ -1001,23 +1009,27 @@ function DonutChart({ segments, total }: { segments: Array<{ value: number; colo
 }
 
 function DefectStatistics({ defects }: { defects: Defect[] }) {
+  // 통계는 **판독이 끝난 결함만** 센다. 목록은 탐지 즉시 보여 주지만(로봇이 지금
+  // 무엇을 보고 있는지가 중요하다), 통계까지 먼저 세면 판독이 오탐을 걸러낼 때마다
+  // 숫자가 줄어들어 계산이 틀린 것처럼 보인다.
+  const counted = defects.filter((item) => item.photoReviewed);
   const categoryDefinitions = [['Crack', '균열', '#4F7CF7'], ['Blockage', '막힘', '#8B5CF6'], ['Surface Damage', '표면 손상', SURFACE_DAMAGE_COLOR]] as const;
   const categories = categoryDefinitions.map(([name, label, color]) => {
-    const count = defects.filter((item) =>
+    const count = counted.filter((item) =>
       item.type.toLowerCase().includes(name.toLowerCase().split(' ')[0])
       || item.type.includes(label.split(' ')[0]),
     ).length;
-    return { name, label, color, count, value: defects.length ? count / defects.length * 100 : 0 };
+    return { name, label, color, count, value: counted.length ? count / counted.length * 100 : 0 };
   });
   const severityCounts = {
-    Critical: defects.filter((item) => item.severity === 'Critical').length,
-    Warning: defects.filter((item) => item.severity === 'Warning').length,
-    Normal: defects.filter((item) => item.severity === 'Normal').length,
+    Critical: counted.filter((item) => item.severity === 'Critical').length,
+    Warning: counted.filter((item) => item.severity === 'Warning').length,
+    Normal: counted.filter((item) => item.severity === 'Normal').length,
   };
-  const severityWidth = (count: number) => defects.length ? `${count / defects.length * 100}%` : '0%';
+  const severityWidth = (count: number) => counted.length ? `${count / counted.length * 100}%` : '0%';
   return (
     <article className="card statistics-card">
-      <section className="category-chart"><div className="chart-title"><span>결함 통계</span></div><div className="statistics-body"><div className="donut-wrap"><DonutChart total={defects.length} segments={categories.map(({ value, color }) => ({ value, color }))} /></div><div className="legend-list">{categories.map(({ name, label, count, color, value }) => <div className="category-row" key={name}><span><i style={{ background: color }} />{label}</span><div className="category-bar"><i style={{ width: `${value}%`, background: color }} /></div><b>{count}</b></div>)}</div></div></section>
+      <section className="category-chart"><div className="chart-title"><span>결함 통계</span></div><div className="statistics-body"><div className="donut-wrap"><DonutChart total={counted.length} segments={categories.map(({ value, color }) => ({ value, color }))} /></div><div className="legend-list">{categories.map(({ name, label, count, color, value }) => <div className="category-row" key={name}><span><i style={{ background: color }} />{label}</span><div className="category-bar"><i style={{ width: `${value}%`, background: color }} /></div><b>{count}</b></div>)}</div></div></section>
       <section className="severity-chart"><div className="chart-title"><span>심각도별 결함</span></div><div className="severity-bars"><div className="bar-row critical"><span>심각</span><div><i className="critical-bar" style={{ width: severityWidth(severityCounts.Critical) }} /></div><b>{severityCounts.Critical}</b></div><div className="bar-row warning"><span>주의</span><div><i className="warning-bar" style={{ width: severityWidth(severityCounts.Warning) }} /></div><b>{severityCounts.Warning}</b></div><div className="bar-row normal"><span>경미</span><div><i className="normal-bar" style={{ width: severityWidth(severityCounts.Normal) }} /></div><b>{severityCounts.Normal}</b></div></div></section>
     </article>
   );

@@ -148,3 +148,6 @@ class DefectResponse(BaseModel):
     action_type: str | None = None
     review_status: ReviewStatus
     detected_at: datetime
+    # 사진 판독이 끝났는가. 결함 통계는 이게 참인 것만 센다 — 판독 전에 세면 나중에
+    # 반려될 때 화면의 결함 수가 줄어들어 계산이 틀린 것처럼 보인다.
+    photo_reviewed: bool = False
