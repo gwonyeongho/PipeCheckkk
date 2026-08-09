@@ -24,7 +24,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from motor.motor_asyncio import AsyncIOMotorClient  # noqa: E402
+from pymongo import AsyncMongoClient  # noqa: E402
 
 from app.core.config import get_settings  # noqa: E402
 
@@ -45,7 +45,7 @@ async def main() -> int:
     args = parser.parse_args()
 
     settings = get_settings()
-    client = AsyncIOMotorClient(settings.mongodb_url)
+    client = AsyncMongoClient(settings.mongodb_url)
     database = client[settings.mongodb_db_name]
 
     try:
@@ -76,7 +76,7 @@ async def main() -> int:
         print(f"[OK] {args.name} (id={operator['id']}) 확인 코드를 설정했습니다.")
         return 0
     finally:
-        client.close()
+        await client.close()
 
 
 if __name__ == "__main__":
