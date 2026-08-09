@@ -543,8 +543,12 @@ button:focus-visible, select:focus-visible { outline: 3px solid rgba(79, 124, 24
 .report-timeline-ends b small { color: #9aa3b2; font-size: 11px; font-weight: 700; }
 /* 소요 시간은 축 가운데가 아니라 제목 옆에 둡니다. 가운데에 있으면 축 위 눈금이
    몰린 자리와 겹쳐 읽혀 시각인지 길이인지 헷갈립니다. */
-.report-time-heading { display: flex; align-items: center; gap: 26px; }
-.report-time-heading em { padding: 3px 10px; border-radius: 999px; color: var(--blue); background: #eef3fe; font-size: 13px; font-weight: 800; font-style: normal; font-variant-numeric: tabular-nums; }
+/* 선택자를 한 단계 더 붙인 이유: 위쪽 `.report-kpis span { display: block }` 이
+   (0,1,1) 로 `.report-time-heading` (0,1,0) 보다 우선해서, 이 칸이 **flex 가 아니라
+   block 으로 그려지고 있었습니다.** 그래서 gap 을 아무리 키워도 「검사 시간」과
+   시간 배지가 붙어 있었습니다. `.report-kpis` 를 앞에 붙이면 (0,2,0) 이 되어 이깁니다. */
+.report-kpis .report-time-heading { display: flex; align-items: center; gap: 14px; }
+.report-kpis .report-time-heading em { padding: 3px 10px; border-radius: 999px; color: var(--blue); background: #eef3fe; font-size: 13px; font-weight: 800; font-style: normal; font-variant-numeric: tabular-nums; }
 
 .report-kpis strong { margin-top: 14px; font-size: 14px; letter-spacing: 0; }.report-kpis strong small { display: inline; color: #9aa3b2; font-size: 14px; }.report-kpis > article > small { margin-top: 8px; color: #a7afbc; font-size: 14px; }
 .report-content-grid { display: grid; grid-template-columns: 1fr; gap: var(--card-gap); }.report-summary-card { overflow: hidden; }
@@ -570,7 +574,7 @@ button:focus-visible, select:focus-visible { outline: 3px solid rgba(79, 124, 24
 .inspection-field input::placeholder { color: #9aa4b4; font-weight: 500; }
 .inspection-field input:focus, .inspection-field select:focus { border-color: #7d9cf3; background: #fff; box-shadow: 0 0 0 3px rgba(79,124,247,.1); }
 .inspection-field input[readonly] { color: #7f8999; background: #f1f4f8; cursor: default; }
-.inspection-setup-actions { grid-column: 1 / -1; margin-top: 5px; padding-top: 20px; display: grid; grid-template-columns: 1fr 1.2fr; gap: 14px; border-top: 1px solid #edf0f5; }
+.inspection-setup-actions { grid-column: 1 / -1; margin-top: 5px; padding-top: 20px; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; border-top: 1px solid #edf0f5; }
 /* 점검 시작 모달과 종료 팝업이 같은 버튼을 쓴다. 예전에는 종료 팝업이 색만
    빌려 쓰고 크기·모서리·hover 는 브라우저 기본값이라 두 팝업의 버튼이 달라 보였다. */
 .inspection-setup-actions button,
@@ -578,7 +582,10 @@ button:focus-visible, select:focus-visible { outline: 3px solid rgba(79, 124, 24
 .inspection-setup-actions button:hover:not(:disabled),
 .inspection-result-actions button:hover:not(:disabled) { transform: translateY(-1px); }
 .inspection-cancel { border: 1px solid #d5dbe7; color: #596477; background: #fff; }
-.inspection-submit { color: #fff; background: linear-gradient(135deg, #5b86f7, #416fe8); box-shadow: 0 8px 20px rgba(79,124,247,.2); }
+/* 두 버튼은 이제 같은 크기(border-box 라 1px 테두리가 바깥으로 나가지 않습니다)인데,
+   퍼진 그림자가 파란 버튼의 윤곽을 부풀려 더 커 보였습니다. 번짐을 20 → 12px 로
+   줄여 실루엣을 테두리 버튼과 맞춥니다. 눌린 느낌은 그대로 남습니다. */
+.inspection-submit { color: #fff; background: linear-gradient(135deg, #5b86f7, #416fe8); box-shadow: 0 4px 12px rgba(79,124,247,.16); }
 .inspection-submit:disabled { opacity: .38; cursor: not-allowed; box-shadow: none; }
 .emergency-alert-backdrop { position: fixed; inset: 0; z-index: 130; padding: 20px; display: grid; place-items: center; background: rgba(12,18,29,.52); backdrop-filter: blur(4px); }
 .emergency-alert-modal { width: min(420px, 100%); padding: 34px 30px 28px; border: 1px solid #f2cbc6; border-radius: 20px; background: #fff; box-shadow: 0 24px 70px rgba(27,36,57,.28); text-align: center; }
@@ -592,9 +599,17 @@ button:focus-visible, select:focus-visible { outline: 3px solid rgba(79, 124, 24
 .inspection-result-icon { width: 62px; height: 62px; margin: 0 auto 18px; display: grid; place-items: center; border-radius: 50%; color: #1f8a53; background: #eaf8f0; }
 .inspection-result-modal h2 { margin: 0; color: #111722; font-size: 22px; font-weight: 800; }
 .inspection-result-summary { margin: 12px 0 24px; color: #4e596d; font-size: 14px; font-weight: 600; line-height: 1.65; }
-/* 열 비율·간격도 점검 시작 모달과 같게 둡니다 — 주 동작(보고서 생성)이 더 넓습니다. */
-.inspection-result-actions { display: grid; grid-template-columns: 1fr 1.2fr; gap: 14px; }
+/* 두 버튼은 같은 너비로 둡니다. 점검 시작 모달은 「취소 / 시작」이라 주 동작을 넓혔지만,
+   여기는 「새로운 점검 / 보고서 생성」으로 둘 다 정당한 다음 행동이라 우열이 없습니다. */
+.inspection-result-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
 .inspection-result-actions button:disabled { opacity: .38; cursor: not-allowed; box-shadow: none; }
+/* 확인 코드 팝업. 종료 팝업(inspection-result-modal)의 상자를 그대로 쓰고
+   입력칸만 얹습니다 — 두 팝업이 같은 층에서 같은 느낌으로 떠야 합니다. */
+.operator-code-modal h2 { margin-bottom: 4px; }
+.operator-code-input { width: 100%; min-height: 48px; margin: 0 0 14px; padding: 0 14px; border: 1px solid #d5dbe7; border-radius: 11px; color: #111722; background: #f7f9fc; font-size: 16px; font-weight: 700; letter-spacing: .18em; text-align: center; }
+.operator-code-input:focus { border-color: #7d9cf3; background: #fff; outline: none; box-shadow: 0 0 0 3px rgba(79,124,247,.1); }
+.operator-code-modal .report-picker-error { margin: -6px 0 12px; }
+
 .toast { position: fixed; z-index: 100; right: 24px; bottom: 24px; padding: 12px 15px; display: flex; align-items: center; gap: 9px; border: 1px solid #dcefe4; border-radius: 11px; color: #218a4d; background: white; box-shadow: 0 14px 35px rgba(24,37,65,.16); font-size: 9px; font-weight: 750; animation: toastIn .25s ease both; }.toast.danger { border-color: #f7d5d1; color: #d94334; }
 .toast.notice-toast { color: #111722; }
 

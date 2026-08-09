@@ -131,6 +131,8 @@ interface InspectionSetupValues {
   section: string;
   robotId: string;
   operatorId: string;
+  /** 승인 운영자 확인 코드. 시연 중 남이 임의로 점검을 걸지 못하게 막는다. */
+  operatorCode: string;
   direction: string;
   configuredAt: string;
   districtId?: number;
@@ -147,9 +149,13 @@ const createInspectionSetupValues = (): InspectionSetupValues => ({
   section: '',
   robotId: '',
   operatorId: '',
+  operatorCode: '',
   direction: '',
   configuredAt: new Date().toISOString(),
 });
+
+// 로봇을 실제로 쓸 수 있는 상태. 대장에 여러 대가 있어도 지금 굴러가는 건 READY 뿐이다.
+const ROBOT_READY_STATUS = 'READY';
 
 const inspectionDirectionLabel = (direction?: string) => {
   if (!direction) return undefined;
@@ -762,6 +768,7 @@ function InspectionSetupModal({
     && values.section
     && values.robotId
     && values.operatorId
+    && values.operatorCode
     && values.direction
     && values.districtId !== undefined
   );
@@ -810,6 +817,19 @@ function InspectionSetupModal({
             </select>
           </label>
 
+          {/* 운영자를 고르기 전에는 어느 코드를 넣어야 할지 알 수 없으므로 잠가 둔다. */}
+          <label className="inspection-field">
+            <span>확인 코드</span>
+            <input
+              type="password"
+              value={values.operatorCode}
+              onChange={(event) => onChange('operatorCode', event.target.value)}
+              placeholder={values.operatorId ? '운영자 확인 코드' : '운영자를 먼저 선택하세요'}
+              disabled={!values.operatorId}
+              autoComplete="off"
+            />
+          </label>
+
           <label className="inspection-field">
             <span>점검 방향</span>
             <select value={values.direction} onChange={(event) => onChange('direction', event.target.value)}>
@@ -833,6 +853,66 @@ function InspectionSetupModal({
             <button type="button" className="inspection-cancel" onClick={onClose}>취소</button>
             <button type="submit" className="inspection-submit" disabled={!isComplete}>점검 시작</button>
           </footer>
+        </form>
+      </section>
+    </div>
+  );
+}
+
+// 로봇을 움직이는 조작 앞에 세우는 확인 코드 팝업. 코드가 맞는지는 **서버가**
+// 판단한다(`POST /operators/:id/verify-code`). 화면에서 비교하면 개발자 도구로 값을
+// 읽어 갈 수 있다. 통과하면 그때 실제 명령이 나간다.
+function OperatorCodePrompt({ title, operator, onCancel, onVerified }: { title: string; operator: CloudOperator | null; onCancel: () => void; onVerified: () => void }) {
+  const [code, setCode] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const [checking, setChecking] = useState(false);
+
+  const submit = async () => {
+    if (!code || checking) return;
+    if (operator?.id === undefined) {
+      setError('승인 운영자를 알 수 없습니다. 점검을 다시 시작하세요.');
+      return;
+    }
+    setChecking(true);
+    setError(null);
+    try {
+      const response = await fetch(`${API_BASE_URL}/operators/${String(operator.id)}/verify-code`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code }),
+      });
+      if (!response.ok) {
+        const detail = asRecord(await response.json().catch(() => ({}))).detail;
+        throw new Error(typeof detail === 'string' && detail ? detail : '확인 코드가 올바르지 않습니다.');
+      }
+      onVerified();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : '확인 코드가 올바르지 않습니다.');
+    } finally {
+      setChecking(false);
+    }
+  };
+
+  return (
+    <div className="inspection-setup-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onCancel(); }}>
+      <section className="inspection-result-modal operator-code-modal" role="dialog" aria-modal="true" aria-labelledby="operator-code-title">
+        <h2 id="operator-code-title">{title}</h2>
+        <p className="inspection-result-summary">{operator?.name ? `${operator.name} 운영자의 확인 코드를 입력하세요.` : '승인 운영자의 확인 코드를 입력하세요.'}</p>
+        <form onSubmit={(event) => { event.preventDefault(); void submit(); }}>
+          <input
+            className="operator-code-input"
+            type="password"
+            value={code}
+            onChange={(event) => { setCode(event.target.value); setError(null); }}
+            placeholder="확인 코드"
+            autoComplete="off"
+            autoFocus
+          />
+          {error && <p className="report-picker-error" role="alert">{error}</p>}
+          <div className="inspection-result-actions">
+            <button type="button" className="inspection-cancel" onClick={onCancel}>취소</button>
+            <button type="submit" className="inspection-submit" disabled={!code || checking}>{checking ? '확인 중…' : '확인'}</button>
+          </div>
         </form>
       </section>
     </div>
@@ -920,11 +1000,20 @@ function DashboardPage({ defects, robotState, onRobotAction, setPage, live, agen
     missionState
     && ['PREPARING', 'RUNNING', 'PAUSED', 'BLOCKED', 'STOPPING', 'RETURNING', 'DRIVING'].includes(missionState),
   );
+  // 점검 중이 아니면 지난 점검의 결함을 남기지 않는다. 폴링이 서버에서 가장 최근
+  // 세션과 그 결함을 다시 실어 오기 때문에, 걸러 주지 않으면 점검을 끝낸 뒤에도
+  // 통계가 살아 있어 아직 점검 중인 것처럼 보인다. 모니터링 탭은 이미 같은 방식으로
+  // 비우고 있어서 두 탭이 서로 달라 보이기까지 했다.
+  const visibleDefects = inspectionActive ? defects : [];
+  // 카메라는 **일부러** 점검 여부와 무관하게 계속 띄운다. 로봇·Agent 연결을 눈으로
+  // 확인할 수 있어야 디버깅이 되기 때문이다. 시연에서는 점검 중이 아닐 때 끌 예정이라,
+  // 그때는 아래를 `agentConnected && inspectionActive` 로 바꾸면 된다.
+  const cameraReady = agentConnected;
   return (
     <>
-      <DefectStatistics defects={defects} />
+      <DefectStatistics defects={visibleDefects} />
       <section className="dashboard-grid">
-        <CameraFeed live={live} sessionId={inspection?.sessionId ?? agentIdentity.sessionId} operationId={inspection?.operationId ?? agentIdentity.operationId} frameReady={agentConnected} onOpenMonitoring={() => setPage('monitoring')} />
+        <CameraFeed live={live} sessionId={inspection?.sessionId ?? agentIdentity.sessionId} operationId={inspection?.operationId ?? agentIdentity.operationId} frameReady={cameraReady} onOpenMonitoring={() => setPage('monitoring')} />
         <div className="dashboard-side">
           <DetectionSummary summary={aiSummary} inspectionActive={inspectionActive} />
           <ControlPanel state={robotState} onAction={onRobotAction} onEndInspection={onEndInspection} ending={ending} />
@@ -1463,7 +1552,6 @@ export default function App() {
   // 점검 종료 후 뜨는 결과 팝업. 여기서만 보고서 생성과 새 점검으로 갈라진다.
   const [inspectionResultOpen, setInspectionResultOpen] = useState(false);
   const [endingInspection, setEndingInspection] = useState(false);
-  const [creatingReport, setCreatingReport] = useState(false);
   const [serverLive, setServerLive] = useState<LiveData>({});
   const [agentLive, setAgentLive] = useState<LiveData>({});
   const [agentConnected, setAgentConnected] = useState(false);
@@ -2004,47 +2092,50 @@ export default function App() {
     }
   }, [handleResetMission]);
 
+  // 「보고서 생성」은 **팝업을 먼저 닫고** 나머지를 뒤에서 돌린다. 생성 요청과 이어지는
+  // 요약(LLM)은 합쳐서 수십 초가 걸리는데, 그동안 팝업이 떠 있으면 화면이 잡혀 있다.
+  // 세션 번호만 미리 붙잡아 두면 초기화가 먼저 일어나도 서버 요청에는 지장이 없다.
   const handleCreateReportAndReset = useCallback(async () => {
     if (session?.id === undefined) {
       setNotice('보고서를 만들 점검 세션이 없습니다.');
       return;
     }
-    setCreatingReport(true);
+    const sessionId = String(session.id);
+    setInspectionResultOpen(false);
+    setNotice('보고서를 만들고 있습니다 — 완료되면 보고서 탭에서 열 수 있습니다.');
+
+    void (async () => {
+      try {
+        const response = await fetch(`${API_BASE_URL}/sessions/${sessionId}/reports`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+        });
+        if (!response.ok) {
+          const detail = await response.json().catch(() => null);
+          throw new Error(detail?.detail || '보고서 생성에 실패했습니다.');
+        }
+        const created = asRecord(await response.json().catch(() => ({})));
+        const createdId = created.id;
+
+        // 요약(LLM)은 **기다리지 않는다.** 서버가 저장해 두면 보고서 탭에서 열 때
+        // 즉시 나온다. 실패해도 그쪽이 다시 생성하므로 결과적으로는 채워진다.
+        if (createdId !== undefined) {
+          void fetch(`${API_BASE_URL}/reports/${String(createdId)}/document?refresh=true`)
+            .catch(() => undefined);
+        }
+        setNotice('보고서를 만들었습니다 — 보고서 탭에서 열 수 있습니다.');
+      } catch (error) {
+        // 팝업은 이미 닫혔다. 다시 만들려면 보고서 탭에서 「요약 재생성」을 쓴다.
+        setNotice(`보고서 생성 실패: ${error instanceof Error ? error.message : '응답 없음'}`);
+      }
+    })();
+
     try {
-      const response = await fetch(`${API_BASE_URL}/sessions/${String(session.id)}/reports`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-      });
-      if (!response.ok) {
-        const detail = await response.json().catch(() => null);
-        throw new Error(detail?.detail || '보고서 생성에 실패했습니다.');
-      }
-      const created = asRecord(await response.json().catch(() => ({})));
-      const createdId = created.id;
-
-      // 요약(LLM)은 **기다리지 않는다.** 결함 3건 기준 20~35초가 걸리는데, 그동안
-      // 화면을 잡아 두면 다른 탭으로 넘어갈 수 없다. 서버가 요약을 저장해 두면
-      // 보고서 탭에서 열 때 즉시 나온다.
-      //
-      // 응답을 안 기다리므로 실패해도 여기서는 알 수 없다. 보고서 탭에서 열 때
-      // 요약이 비어 있으면 그쪽이 다시 생성하므로 결과적으로는 채워진다.
-      if (createdId !== undefined) {
-        void fetch(`${API_BASE_URL}/reports/${String(createdId)}/document?refresh=true`)
-          .catch(() => undefined);
-      }
-
-      // 보고서를 만든 뒤에 초기화한다. 순서를 바꾸면 세션이 정리된 뒤라 보고서에
-      // 담을 점검 정보를 찾지 못한다. 초기화가 팝업도 닫아 준다.
-      //
       // 화면을 옮기지 않는다. 요약이 서버에서 도는 동안 사용자가 원하는 탭으로
       // 자유롭게 이동할 수 있어야 한다.
       await handleResetMission();
-      setNotice('보고서 생성을 시작했습니다 — 완료되면 보고서 탭에서 열 수 있습니다.');
     } catch (error) {
-      // 실패하면 화면을 옮기지 않는다. 팝업이 그대로 남아 다시 시도할 수 있다.
-      setNotice(`보고서 생성 실패: ${error instanceof Error ? error.message : '응답 없음'}`);
-    } finally {
-      setCreatingReport(false);
+      setNotice(`점검 상태 초기화 실패: ${error instanceof Error ? error.message : '응답 없음'}`);
     }
   }, [handleResetMission, session?.id]);
 
@@ -2060,15 +2151,38 @@ export default function App() {
     setInspectionSetupOpen(true);
   }, []);
 
+  // 로봇을 움직이는 조작은 확인 코드를 받고 나서 실행한다. 코드가 맞는지는 서버가 본다.
+  const [operatorCodePrompt, setOperatorCodePrompt] = useState<{ title: string; run: () => void } | null>(null);
+  const requireOperatorCode = useCallback((title: string, run: () => void) => {
+    setOperatorCodePrompt({ title, run });
+  }, []);
+
   const updateInspectionSetup = useCallback((field: keyof InspectionSetupValues, value: string) => {
-    setInspectionSetup((current) => ({ ...current, [field]: value }));
+    // 운영자를 바꾸면 코드도 비운다. 앞 사람이 넣어 둔 코드가 남아 있으면
+    // 다른 운영자 이름 아래에서 그대로 제출돼 무슨 검사를 통과한 건지 흐려진다.
+    setInspectionSetup((current) => field === 'operatorId'
+      ? { ...current, operatorId: value, operatorCode: '' }
+      : { ...current, [field]: value });
   }, []);
 
   const submitInspectionSetup = useCallback(async () => {
     const submittedInspection = inspectionSetup;
+
+    // 시작해도 되는지는 **서버가 판단한다** (`POST /sessions` 의 guard_inspection_start).
+    // 여기서 미리 걸러 주는 것은 즉시 알려 주기 위한 편의일 뿐이고, 화면 검사만 있으면
+    // 개발자 도구로 API 를 직접 불러 지나갈 수 있다. 그래서 이 검사를 통과해도
+    // 서버가 다시 본다. 로봇 상태는 폴링으로 받아 둔 값이라 여기서만 본다.
+    const robot = availableRobots.find((item) => String(item.id) === submittedInspection.robotId);
+    if (robot && String(robot.status ?? '').toUpperCase() !== ROBOT_READY_STATUS) {
+      setNotice('로봇과 연결되지 않았습니다.');
+      return;
+    }
+
     const operationId = crypto.randomUUID();
     const configuredAt = new Date().toISOString();
-    const provisionalInspection = { ...submittedInspection, operationId, configuredAt };
+    // 확인 코드는 여기서 버린다. `configuredInspection` 은 sessionStorage 에 남는데,
+    // 검사에 이미 통과한 값을 저장소까지 끌고 갈 이유가 없다.
+    const provisionalInspection = { ...submittedInspection, operatorCode: '', operationId, configuredAt };
     setConfiguredInspection(provisionalInspection);
     setDefects([]);
     setSession(null);
@@ -2091,6 +2205,8 @@ export default function App() {
           district_id: submittedInspection.districtId,
           robot_id: Number(submittedInspection.robotId),
           approved_by: Number(submittedInspection.operatorId),
+          // 확인 코드는 서버가 검증한다. 화면은 사용자가 친 값을 그대로 넘길 뿐이다.
+          operator_code: submittedInspection.operatorCode,
           mode: 'AUTO',
           // 「점검 시작」을 누른 그 시각. 서버가 자기 시계로 찍으면 요청이 도착한
           // 순간이 되는데, 화면에 보여 준 시각과 다른 값이 기록될 수 있다.
@@ -2102,7 +2218,11 @@ export default function App() {
           },
         }),
       });
-      if (!response.ok) throw new Error('Cloud session 생성 실패');
+      if (!response.ok) {
+        // 서버가 왜 막았는지(확인 코드·로봇 상태·점검 중) 그대로 보여 준다.
+        const detail = asRecord(await response.json().catch(() => ({}))).detail;
+        throw new Error(typeof detail === 'string' && detail ? detail : 'Cloud session 생성 실패');
+      }
       const createdSession = asRecord(await response.json());
       createdSessionId = createdSession.id;
       if (createdSessionId === undefined) throw new Error('Cloud session ID 누락');
@@ -2177,7 +2297,7 @@ export default function App() {
       setConfiguredInspection(null);
       setNotice(`점검 시작 실패: ${error instanceof Error ? error.message : '응답 없음'}`);
     }
-  }, [handleRobotAction, inspectionSetup, loadCloudData, sendRemoteHermesCommand, setPage]);
+  }, [availableRobots, handleRobotAction, inspectionSetup, loadCloudData, sendRemoteHermesCommand, setConfiguredInspection, setPage]);
 
   // 고른 점검 위치·구간을 세션에 심는다. 보고서가 세션의 survey 에서 이 값을 읽어
   // 「점검 위치」·「점검 구간」 칸을 채우므로, 심지 않으면 보고서에 기본값이 나온다.
@@ -2208,13 +2328,13 @@ export default function App() {
 
   useEffect(() => { if (!notice) return; const timer = window.setTimeout(() => setNotice(null), 2800); return () => window.clearTimeout(timer); }, [notice]);
   const pageContent = useMemo(() => {
-    if (page === 'monitoring') return <MonitoringPage defects={defects} live={live} agentConnected={agentConnected} events={events} session={session} inspection={configuredInspection} robotState={robotState} setPage={setPage} onForceStop={() => { void handleInspectionControl('paused').then((stopped) => { if (stopped) setPage('dashboard'); }); }} />;
+    if (page === 'monitoring') return <MonitoringPage defects={defects} live={live} agentConnected={agentConnected} events={events} session={session} inspection={configuredInspection} robotState={robotState} setPage={setPage} onForceStop={() => requireOperatorCode('긴급 정지', () => { void handleInspectionControl('paused').then((stopped) => { if (stopped) setPage('dashboard'); }); })} />;
     if (page === 'report') return <ReportPage session={session} report={report} reports={reports} />;
     if (page === 'threeD') return <ThreeDPage session={session} report={report} reports={reports} />;
     if (page === 'priority') return <PriorityMap active onStartInspection={openInspectionSetup} />;
-    return <DashboardPage defects={defects} robotState={robotState} onRobotAction={handleInspectionControl} setPage={setPage} live={live} agentConnected={agentConnected} agentIdentity={agentIdentity} aiSummary={aiSummary} session={session} inspection={configuredInspection} onEndInspection={() => { void handleEndInspection(); }} ending={endingInspection} />;
-  }, [page, defects, robotState, live, agentConnected, agentIdentity, events, session, report, reports, aiSummary, configuredInspection, handleInspectionControl, openInspectionSetup, handleEndInspection, endingInspection]);
+    return <DashboardPage defects={defects} robotState={robotState} onRobotAction={(next) => requireOperatorCode(next === 'paused' ? '일시 정지' : '다시 시작', () => { void handleInspectionControl(next); })} setPage={setPage} live={live} agentConnected={agentConnected} agentIdentity={agentIdentity} aiSummary={aiSummary} session={session} inspection={configuredInspection} onEndInspection={() => requireOperatorCode('점검 종료', () => { void handleEndInspection(); })} ending={endingInspection} />;
+  }, [page, defects, robotState, live, agentConnected, agentIdentity, events, session, report, reports, aiSummary, configuredInspection, handleInspectionControl, openInspectionSetup, handleEndInspection, endingInspection, requireOperatorCode]);
   const selectedRobot = availableRobots.find((item) => String(item.id) === configuredInspection?.robotId) ?? robot;
   const selectedOperator = availableOperators.find((item) => String(item.id) === configuredInspection?.operatorId) ?? operator;
-  return <div className="app-shell"><Sidebar page={page} setPage={setPage} open={sidebarOpen} setOpen={setSidebarOpen} live={live} robotName={selectedRobot?.name} /><div className="app-main"><Header page={page} onMenu={() => setSidebarOpen(true)} operator={selectedOperator} /><main className={`page-content page-${page} ${page === 'priority' ? 'priority-page-content' : ''}`}>{pageContent}</main></div>{inspectionSetupOpen && <InspectionSetupModal values={inspectionSetup} robots={availableRobots} operators={availableOperators} onChange={updateInspectionSetup} onClose={() => setInspectionSetupOpen(false)} onSubmit={submitInspectionSetup} />}{inspectionResultOpen && <div className="inspection-setup-backdrop"><section className="inspection-result-modal" role="dialog" aria-modal="true" aria-labelledby="inspection-result-title"><span className="inspection-result-icon"><CircleCheck size={34} /></span><h2 id="inspection-result-title">점검이 종료되었습니다</h2><p className="inspection-result-summary">{configuredInspection?.section ?? configuredInspection?.sectionName ?? '점검 구간 미지정'} · 결함 {defects.length}건</p><div className="inspection-result-actions"><button type="button" className="inspection-cancel" disabled={creatingReport} onClick={() => { void handleNewInspection(); }}>새로운 점검</button><button type="button" className="inspection-submit" disabled={creatingReport} onClick={() => { void handleCreateReportAndReset(); }}>{creatingReport ? '보고서 생성 중…' : '보고서 생성'}</button></div></section></div>}{emergencyAlertOpen && <div className="emergency-alert-backdrop"><section className="emergency-alert-modal" role="alertdialog" aria-modal="true" aria-labelledby="emergency-alert-title" aria-describedby="emergency-alert-message"><span className="emergency-alert-icon"><CircleStop size={34} /></span><h2 id="emergency-alert-title">서버 오류 발생</h2><p id="emergency-alert-message">로봇 자세 이상이 감지되어 긴급 정지를 시행했습니다.</p><button type="button" onClick={() => setEmergencyAlertOpen(false)}>확인</button></section></div>}{backendDown && <div className="toast danger"><ShieldCheck size={18} />백엔드에 연결하지 못했습니다 — cloud_api 와 MongoDB 를 확인하세요</div>}{notice && <div className={`toast notice-toast ${robotState === 'emergency' ? 'danger' : ''}`}>{notice}</div>}</div>;
+  return <div className="app-shell"><Sidebar page={page} setPage={setPage} open={sidebarOpen} setOpen={setSidebarOpen} live={live} robotName={selectedRobot?.name} /><div className="app-main"><Header page={page} onMenu={() => setSidebarOpen(true)} operator={selectedOperator} /><main className={`page-content page-${page} ${page === 'priority' ? 'priority-page-content' : ''}`}>{pageContent}</main></div>{inspectionSetupOpen && <InspectionSetupModal values={inspectionSetup} robots={availableRobots} operators={availableOperators} onChange={updateInspectionSetup} onClose={() => setInspectionSetupOpen(false)} onSubmit={submitInspectionSetup} />}{inspectionResultOpen && <div className="inspection-setup-backdrop"><section className="inspection-result-modal" role="dialog" aria-modal="true" aria-labelledby="inspection-result-title"><span className="inspection-result-icon"><CircleCheck size={34} /></span><h2 id="inspection-result-title">점검이 종료되었습니다</h2><p className="inspection-result-summary">{configuredInspection?.section ?? configuredInspection?.sectionName ?? '점검 구간 미지정'} · 결함 {defects.length}건</p><div className="inspection-result-actions"><button type="button" className="inspection-cancel" onClick={() => { void handleNewInspection(); }}>새로운 점검</button><button type="button" className="inspection-submit" onClick={() => { void handleCreateReportAndReset(); }}>보고서 생성</button></div></section></div>}{emergencyAlertOpen && <div className="emergency-alert-backdrop"><section className="emergency-alert-modal" role="alertdialog" aria-modal="true" aria-labelledby="emergency-alert-title" aria-describedby="emergency-alert-message"><span className="emergency-alert-icon"><CircleStop size={34} /></span><h2 id="emergency-alert-title">서버 오류 발생</h2><p id="emergency-alert-message">로봇 자세 이상이 감지되어 긴급 정지를 시행했습니다.</p><button type="button" onClick={() => setEmergencyAlertOpen(false)}>확인</button></section></div>}{operatorCodePrompt && <OperatorCodePrompt title={operatorCodePrompt.title} operator={selectedOperator} onCancel={() => setOperatorCodePrompt(null)} onVerified={() => { const { run } = operatorCodePrompt; setOperatorCodePrompt(null); run(); }} />}{backendDown && <div className="toast danger"><ShieldCheck size={18} />백엔드에 연결하지 못했습니다 — cloud_api 와 MongoDB 를 확인하세요</div>}{notice && <div className={`toast notice-toast ${robotState === 'emergency' ? 'danger' : ''}`}>{notice}</div>}</div>;
 }

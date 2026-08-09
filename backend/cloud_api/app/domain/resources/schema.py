@@ -1,4 +1,4 @@
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class RobotResponse(BaseModel):
@@ -12,3 +12,7 @@ class OperatorResponse(BaseModel):
     id: int
     name: str
     role: str
+
+
+class OperatorCodeRequest(BaseModel):
+    code: str = Field(max_length=128)

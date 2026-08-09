@@ -55,6 +55,9 @@ class SessionCreateRequest(BaseModel):
     robot_id: int
     approved_by: int | None = None
     mode: SessionMode
+    # 승인 운영자의 확인 코드. **서버가 검증한다.** 화면에서만 확인하면 개발자 도구로
+    # 곧장 이 API 를 부르는 것을 못 막는다.
+    operator_code: str | None = Field(default=None, max_length=128)
     # 운영자가 「점검 시작」을 누른 시각. 화면이 보여 준 시각과 기록이 어긋나지
     # 않도록 클라이언트가 보낸다. 안 보내면 서버 시계를 쓴다.
     #

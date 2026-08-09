@@ -4,6 +4,7 @@ from datetime import datetime, timedelta, timezone
 from fastapi import APIRouter, HTTPException, Request, status
 from pymongo import DESCENDING, ReturnDocument
 
+from app.core.operator_auth import OperatorCodeError, verify_operator_passcode
 from app.db.sequence import get_next_sequence
 from app.domain.sessions.schema import (
     DefectSummary,
@@ -34,6 +35,9 @@ def convert_session(document: dict) -> SessionResponse:
 # 어긋나는 것은 흔하므로 넉넉히 두되, 분 단위로 틀어진 값은 받지 않는다.
 MAX_CLIENT_CLOCK_SKEW = timedelta(minutes=5)
 
+# 로봇 대장에 실려 있어도 이 상태일 때만 점검에 투입할 수 있다.
+ROBOT_READY_STATUS = "READY"
+
 
 def resolve_started_at(requested: datetime | None) -> datetime:
     """운영자가 「점검 시작」을 누른 시각. 못 믿을 값이면 서버 시계로 갈음한다.
@@ -55,6 +59,51 @@ def resolve_started_at(requested: datetime | None) -> datetime:
         )
         return now
     return moment
+
+
+async def guard_inspection_start(
+    database,
+    *,
+    operator_id: int | None,
+    operator_code: str | None,
+    robot_id: int,
+) -> None:
+    """점검을 시작해도 되는지 서버가 판단한다. 안 되면 403 으로 끊는다.
+
+    같은 검사를 화면에서도 하지만 그건 즉시 알려 주기 위한 것이고, **판단의 근거는
+    여기다.** 화면 검사만 있으면 개발자 도구로 이 API 를 직접 불러 지나갈 수 있다.
+
+    세 가지를 본다.
+
+      1. 승인 운영자의 확인 코드 — 시연 중 남이 임의로 점검을 거는 것을 막는다.
+      2. 로봇이 쓸 수 있는 상태인가 — 대장에 있어도 정비 중이면 못 쓴다.
+      3. 그 로봇이 이미 점검 중인가 — 한 로봇에 세션이 둘이면 텔레메트리와 결함이
+         어느 점검 것인지 갈리지 않는다.
+    """
+    try:
+        await verify_operator_passcode(
+            database, operator_id=operator_id, code=operator_code
+        )
+    except OperatorCodeError as error:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN, detail=str(error)
+        ) from error
+
+    robot = await database.robots.find_one({"id": robot_id})
+    if robot is None or str(robot.get("status") or "").upper() != ROBOT_READY_STATUS:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="로봇과 연결되지 않았습니다.",
+        )
+
+    running = await database.sessions.find_one(
+        {"robot_id": robot_id, "status": SessionStatus.RUNNING.value}
+    )
+    if running is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="지금 점검중인 로봇입니다.",
+        )
 
 
 def derive_undriven_distance(pipe: dict, survey: dict) -> dict:
@@ -84,6 +133,14 @@ async def create_session(
     request: Request,
 ) -> SessionResponse:
     database = request.app.state.database
+
+    # 번호를 뽑기 전에 막는다. 통과 못 할 요청에 발번을 써 버리면 세션 번호에 구멍이 난다.
+    await guard_inspection_start(
+        database,
+        operator_id=payload.approved_by,
+        operator_code=payload.operator_code,
+        robot_id=payload.robot_id,
+    )
 
     session_id = await get_next_sequence(
         database=database,
