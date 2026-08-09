@@ -234,10 +234,16 @@ test('dashboard shows cloud Qwen answers in the progress summary card for every 
   assert.match(telemetryReader, /telemetry\.qwenSummary \?\? telemetry\.qwen_summary/)
   assert.match(telemetryReader, /setAiSummary\(\{/)
   assert.match(topCards, /<DetectionSummary summary=\{summary\} inspectionActive=\{inspectionActive\}/)
-  assert.match(
-    topCards,
-    /\['PREPARING', 'RUNNING', 'PAUSED', 'BLOCKED', 'STOPPING', 'RETURNING', 'DRIVING'\]\.includes\(missionState\)/,
-  )
+  // 목록을 통째로 문자 그대로 맞추면 상태를 하나 더할 때마다 깨진다. 이 검사의
+  // 의도는 「진행 중으로 치는 상태에서 요약 카드가 살아 있는가」이므로 그 상태들이
+  // 목록에 있는지만 본다.
+  //
+  // EMERGENCY_STOP 이 들어 있어야 한다. 로봇이 스스로 멈춘 뒤에도 점검은 아직 열려
+  // 있고, 운영자가 「점검 종료」를 눌러야 세션이 닫힌다. 이걸 빼면 그 버튼이 잠겨
+  // 세션을 닫을 방법이 없어진다.
+  for (const state of ['PREPARING', 'RUNNING', 'PAUSED', 'BLOCKED', 'STOPPING', 'RETURNING', 'DRIVING', 'EMERGENCY_STOP']) {
+    assert.match(topCards, new RegExp(`'${state}'[^\\]]*\\]\\.includes\\(missionState\\)`))
+  }
 })
 
 test('dashboard keeps the last successful Qwen answer and hides generation failures', async () => {

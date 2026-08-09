@@ -307,6 +307,14 @@ const severityStyle: Record<Severity, string> = {
   Normal: 'badge badge-normal',
 };
 
+// 「요약 재생성」을 열어 둘지. 시연장에서는 잠근다 — 누구나 누를 수 있는 자리에
+// 있는데 한 번 누를 때마다 LLM 호출이 나가고 수십 초가 걸려, 여러 사람이 연달아
+// 누르면 게이트웨이가 밀려 정작 필요한 보고서 생성이 늦어진다.
+//
+// 시연이 끝나면 이 값만 true 로 되돌리면 버튼이 살아난다. 재생성 로직 자체는
+// 그대로 두었으므로 지우거나 되살릴 코드가 없다.
+const SUMMARY_REGENERATION_ENABLED = false;
+
 // 요약 재생성·PDF 렌더링은 LLM 게이트웨이를 타서 길면 1분이 넘는다. 그래도 상한이
 // 없으면 게이트웨이가 응답을 끊었을 때 요청이 영영 매달려 버튼이 잠긴 채로 남는다.
 // 3분은 관측된 최장(사진 5장 PDF 약 58초)의 세 배로, 정상 작업을 자르지 않는다.
@@ -536,7 +544,7 @@ function TopCards({ live, session, inspection, agentConnected, summary, onOpenDa
   const missionState = textValue(live.missionState, inspection ? session?.status : undefined)?.toUpperCase();
   const inspectionActive = Boolean(
     missionState
-    && ['PREPARING', 'RUNNING', 'PAUSED', 'BLOCKED', 'STOPPING', 'RETURNING', 'DRIVING'].includes(missionState),
+    && ['PREPARING', 'RUNNING', 'PAUSED', 'BLOCKED', 'STOPPING', 'RETURNING', 'DRIVING', 'EMERGENCY_STOP'].includes(missionState),
   );
   useEffect(() => {
     if (!inspectionActive) return;
@@ -924,7 +932,12 @@ function OperatorCodePrompt({ title, operator, onCancel, onVerified }: { title: 
 function ControlPanel({ state, onAction, onEndInspection, ending }: { state: RobotState; onAction: (state: RobotState) => void; onEndInspection: () => void; ending: boolean }) {
   const running = state === 'running';
   const paused = state === 'paused';
+  // 로봇이 스스로 안전 정지한 상태. 주행은 멈췄지만 **점검은 아직 안 끝났다** —
+  // 세션이 열려 있고 운영자가 종료를 눌러야 닫힌다. 예전에는 이 상태를 「점검 중이
+  // 아님」으로 봐서 「점검 종료」까지 잠겼고, 그래서 세션을 닫을 방법이 없었다.
+  const emergency = state === 'emergency';
   const inspectionActive = running || paused;
+  const canEnd = inspectionActive || emergency;
   // 한 버튼이 「일시 정지」와 「다시 시작」을 오간다. 두 개를 나란히 두면 지금 어느
   // 쪽이 유효한지 매번 읽어야 하고, 멈춘 상태에서 또 멈추는 일이 생긴다.
   //
@@ -943,7 +956,7 @@ function ControlPanel({ state, onAction, onEndInspection, ending }: { state: Rob
             ? <><Play size={18} /><span>다시 시작</span></>
             : <><i className="control-stop-shape" /><span>일시 정지</span></>}
         </button>
-        <button className="control-btn finish" disabled={!inspectionActive || ending} onClick={onEndInspection}><CircleStop size={20} /><span>{ending ? '종료 처리 중…' : '점검 종료'}</span></button>
+        <button className="control-btn finish" disabled={!canEnd || ending} onClick={onEndInspection}><CircleStop size={20} /><span>{ending ? '종료 처리 중…' : '점검 종료'}</span></button>
       </div>
       <div className="direction-control" aria-label="로봇 방향 제어">
         <div className="direction-pad">
@@ -1000,7 +1013,7 @@ function DashboardPage({ defects, robotState, onRobotAction, setPage, live, agen
   const missionState = textValue(live.missionState, inspection ? session?.status : undefined)?.toUpperCase();
   const inspectionActive = Boolean(
     missionState
-    && ['PREPARING', 'RUNNING', 'PAUSED', 'BLOCKED', 'STOPPING', 'RETURNING', 'DRIVING'].includes(missionState),
+    && ['PREPARING', 'RUNNING', 'PAUSED', 'BLOCKED', 'STOPPING', 'RETURNING', 'DRIVING', 'EMERGENCY_STOP'].includes(missionState),
   );
   // 점검 중이 아니면 지난 점검의 결함을 남기지 않는다. 폴링이 서버에서 가장 최근
   // 세션과 그 결함을 다시 실어 오기 때문에, 걸러 주지 않으면 점검을 끝낸 뒤에도
@@ -1520,7 +1533,10 @@ function ReportPage({ session, report: initialReport, reports }: { session: Clou
             두 버튼을 한 줄에 나란히 두어 남는 세로를 보고서 목록에 넘긴다. */}
         <div className="report-picker-actions">
           <button className="primary-button three-d-generate" disabled={!report || regenerating || renderingPdf} onClick={() => void openReport()}>{renderingPdf ? 'PDF 렌더링 중…' : '보고서 열기'}</button>
-          <button type="button" className="outline-button three-d-generate" disabled={!report || regenerating || renderingPdf} onClick={() => void regenerateSummary()}>{regenerating ? '재생성 중…' : '요약 재생성'}</button>
+          {/* 시연 중에는 잠가 둔다. 누구든 누를 수 있는데 한 번에 LLM 호출이 나가고
+              수십 초가 걸려, 여러 사람이 연달아 누르면 게이트웨이가 밀린다.
+              시연이 끝나면 SUMMARY_REGENERATION_ENABLED 만 true 로 돌리면 된다. */}
+          <button type="button" className="outline-button three-d-generate" disabled={!SUMMARY_REGENERATION_ENABLED || !report || regenerating || renderingPdf} title={SUMMARY_REGENERATION_ENABLED ? undefined : '시연 중에는 사용할 수 없습니다.'} onClick={() => void regenerateSummary()}>{regenerating ? '재생성 중…' : '요약 재생성'}</button>
         </div>
         {regenerated && <p className="three-d-generate-hint" role="status">요약을 새로 만들었습니다. 「보고서 열기」로 확인하세요.</p>}
         {pdfError && <p className="report-picker-error" role="alert">{pdfError}</p>}
@@ -1990,21 +2006,52 @@ export default function App() {
     return response.json().catch(() => ({}));
   }, []);
 
+  // 로봇 정지와 세션 종료를 **따로** 처리한다.
+  //
+  // 예전에는 `if (!stopped) throw` 로 정지에 실패하면 그 자리에서 빠져나갔다. 그래서
+  // Agent 가 STOP 을 확인해 주지 못하면 세션이 `RUNNING` 인 채로 남았고, 그 세션이
+  // 로봇을 잠가 다음 점검을 못 걸었다. 「안전 중지」 안내가 뜬 뒤 종료가 안 되던
+  // 것이 이것이다.
+  //
+  // 운영자가 「점검 종료」를 눌렀으면 그 점검은 끝난 것이다. 로봇이 멈췄는지는 별개
+  // 문제이므로 따로 알리고, 기록은 어느 쪽이든 닫는다.
+  //
+  // 모니터링의 긴급 정지(STOP)도 이 함수를 쓴다. 되돌릴 수 없는 조작이라 세션을
+  // 열어 둘 이유가 없다 — 예전에는 일시정지와 같은 경로여서 세션이 RUNNING 으로
+  // 남았고, 그 로봇으로 다음 점검을 걸 수 없었다.
   const handleEndInspection = useCallback(async () => {
     setEndingInspection(true);
     try {
       const stopped = await stopHermesInspection();
-      if (!stopped) throw new Error('STOP 확인 실패');
       if (session?.id === undefined) throw new Error('현재 점검 session 없음');
-      const response = await fetch(`${API_BASE_URL}/sessions/${String(session.id)}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ status: 'COMPLETED' }),
-      });
-      if (!response.ok) throw new Error('Cloud session 종료 기록 실패');
-      setSession(asRecord(await response.json()) as CloudSession);
+
+      // 종료 기록은 한 번 실패했다고 포기하면 세션이 영영 열린 채로 남는다.
+      // 자동 완료 경로와 같은 방식으로 세 번까지 다시 건다.
+      let closed: CloudSession | null = null;
+      let lastError: Error | null = null;
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        try {
+          const response = await fetch(`${API_BASE_URL}/sessions/${String(session.id)}`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ status: 'COMPLETED' }),
+          });
+          if (!response.ok) throw new Error(`Cloud session 종료 기록 실패 (${response.status})`);
+          closed = asRecord(await response.json()) as CloudSession;
+          break;
+        } catch (error) {
+          lastError = error instanceof Error ? error : new Error('Cloud session 종료 기록 실패');
+          if (attempt < 2) await new Promise((resolve) => window.setTimeout(resolve, 500 * (attempt + 1)));
+        }
+      }
+      if (!closed) throw lastError ?? new Error('Cloud session 종료 기록 실패');
+
+      setSession(closed);
       void loadAgentData();
       setInspectionResultOpen(true);
+      if (!stopped) {
+        setNotice('점검은 종료 처리했지만 로봇 정지 확인에 실패했습니다. 로봇 상태를 확인하세요.');
+      }
     } catch (error) {
       setNotice(`점검 종료 실패: ${error instanceof Error ? error.message : '응답 없음'}`);
     } finally {
@@ -2330,7 +2377,7 @@ export default function App() {
 
   useEffect(() => { if (!notice) return; const timer = window.setTimeout(() => setNotice(null), 2800); return () => window.clearTimeout(timer); }, [notice]);
   const pageContent = useMemo(() => {
-    if (page === 'monitoring') return <MonitoringPage defects={defects} live={live} agentConnected={agentConnected} events={events} session={session} inspection={configuredInspection} robotState={robotState} setPage={setPage} onForceStop={() => requireOperatorCode('긴급 정지', () => { void handleInspectionControl('paused').then((stopped) => { if (stopped) setPage('dashboard'); }); })} />;
+    if (page === 'monitoring') return <MonitoringPage defects={defects} live={live} agentConnected={agentConnected} events={events} session={session} inspection={configuredInspection} robotState={robotState} setPage={setPage} onForceStop={() => requireOperatorCode('긴급 정지', () => { void handleEndInspection().then(() => setPage('dashboard')); })} />;
     if (page === 'report') return <ReportPage session={session} report={report} reports={reports} />;
     if (page === 'threeD') return <ThreeDPage session={session} report={report} reports={reports} />;
     if (page === 'priority') return <PriorityMap active onStartInspection={openInspectionSetup} />;
