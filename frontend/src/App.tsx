@@ -2117,8 +2117,15 @@ export default function App() {
   // 점검을 끝낸 뒤에도 대시보드의 결함 통계와 로봇 로그에 지난 점검 값이 남아
   // 있었다 — 다음 점검을 시작해야 비로소 지워졌다. 지우는 항목은
   // `submitInspectionSetup` 이 점검 시작 때 비우는 것과 같게 맞춘다.
+  // 화면부터 비우고 Agent 초기화는 그 뒤에 건다.
+  //
+  // 예전에는 `await postMission('reset')` 이 맨 앞이라, Agent 가 응답하지 않으면
+  // 그 아래가 통째로 건너뛰어져 **팝업이 닫히지 않았다.** 운영자가 「새로운 점검」을
+  // 눌렀는데 화면이 그대로 잡혀 있으면 아무것도 할 수 없다.
+  //
+  // Agent 초기화 실패는 따로 알린다. 다음 점검은 어차피 새 세션·새 operation 으로
+  // 시작하고, 남은 미션은 서버의 버려진 세션 정리가 받아 준다.
   const handleResetMission = useCallback(async () => {
-    await postMission('reset');
     setConfiguredInspection(null);
     setInspectionResultOpen(false);
     setDefects([]);
@@ -2129,6 +2136,11 @@ export default function App() {
     setAiSummary(idleAiSummary());
     setServerEvents([]);
     previousMissionStateRef.current = undefined;
+    try {
+      await postMission('reset');
+    } catch (error) {
+      setNotice(`Agent 초기화에 실패했습니다: ${error instanceof Error ? error.message : '응답 없음'}`);
+    }
     void loadAgentData();
   }, [loadAgentData, postMission, setConfiguredInspection]);
 
