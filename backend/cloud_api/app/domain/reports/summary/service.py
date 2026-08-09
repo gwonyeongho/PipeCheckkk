@@ -52,6 +52,10 @@ DEFAULT_MAX_VISION_DEFECTS = 8
 # 더 늘려 봐야 보고서만 느려진다.
 PHOTO_READ_ATTEMPTS = 2
 
+# 종합 평가 문단을 몇 번까지 써 보게 할지. 사진과 달리 문단은 하나뿐이라, 한 번
+# 걸렸다고 떨구면 보고서 첫 장이 통째로 규칙 기반 문장이 된다.
+NARRATIVE_ATTEMPTS = 2
+
 # 2회까지 다시 걸어도 안 되면 **그 사진 한 장의 문제**로 본다 — 응답이 계속 잘렸거나,
 # 검증기가 되돌렸거나, 파일을 못 읽었다. 이런 건은 보고서에서 뺀다. 읽지도 못한 사진에
 # 「판독 미수행」만 달아 싣는 것은 검토자에게 줄 게 없다.
@@ -249,25 +253,32 @@ class ReportSummaryService:
             return render_fallback_narrative(facts, grades), 0.0, "fallback", "rule-based"
 
         started = time.perf_counter()
-        try:
-            response = self.provider.complete(
-                system_prompt=NARRATIVE_SYSTEM_PROMPT,
-                user_payload=build_narrative_payload(facts, grades),
-                # 사진 판독과 같은 이유로 넉넉히 준다. 추론 모델은 이 한도를
-                # 추론 토큰과 나눠 쓰기 때문에 빠듯하면 본문이 잘려 온다.
-                max_tokens=2000,
-            )
-            narrative = parse_narrative_text(response, facts=facts, grades=grades)
-        except Exception as error:
-            logger.warning(
-                "report %s: 규칙 기반 요약으로 강등 (%s)",
-                facts.report_id,
-                error,
-            )
-            return render_fallback_narrative(facts, grades), 0.0, "fallback", "rule-based"
+        # 검증기(위치 환각·문체)에 한 번 걸렸다고 문단 전체를 규칙 기반으로 떨구면
+        # 손해가 크다 — 한 번 더 걸면 대개 통과한다. 실패할 때만 드는 비용이다.
+        for attempt in range(1, NARRATIVE_ATTEMPTS + 1):
+            try:
+                response = self.provider.complete(
+                    system_prompt=NARRATIVE_SYSTEM_PROMPT,
+                    user_payload=build_narrative_payload(facts, grades),
+                    # 사진 판독과 같은 이유로 넉넉히 준다. 추론 모델은 이 한도를
+                    # 추론 토큰과 나눠 쓰기 때문에 빠듯하면 본문이 잘려 온다.
+                    max_tokens=2000,
+                )
+                narrative = parse_narrative_text(response, facts=facts, grades=grades)
+            except Exception as error:
+                logger.warning(
+                    "report %s: 서술형 요약 %d회차 실패 (%s)",
+                    facts.report_id,
+                    attempt,
+                    error,
+                )
+                continue
 
-        latency_ms = (time.perf_counter() - started) * 1000.0
-        return narrative, latency_ms, "ready", self.provider.name
+            latency_ms = (time.perf_counter() - started) * 1000.0
+            return narrative, latency_ms, "ready", self.provider.name
+
+        logger.warning("report %s: 규칙 기반 요약으로 강등", facts.report_id)
+        return render_fallback_narrative(facts, grades), 0.0, "fallback", "rule-based"
 
     def _observe(
         self, facts: SessionFacts
