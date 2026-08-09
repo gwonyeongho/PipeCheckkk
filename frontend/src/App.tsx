@@ -85,6 +85,13 @@ interface CloudSession {
   start_point?: string;
   startPoint?: string;
   manhole?: string;
+  // 점검 시작 팝업에서 고른 값이 여기 실려 온다. 점검을 시작하지 않은 화면도
+  // 이걸 읽어야 같은 구간·방향을 보여 줄 수 있다.
+  survey?: {
+    survey_location?: string;
+    inspection_section?: string;
+    inspection_direction?: string;
+  };
   defect_summary?: {
     total?: number;
     critical?: number;
@@ -412,9 +419,14 @@ const sanitizeRobotLogSource = (value?: string) => sanitizeRobotLogText(value ??
 
 const mapDriveLogRows = (payload: unknown): RobotEvent[] => asArray(payload).map((log, index) => {
   const timestamp = textValue(log.logged_at, log.timestamp);
+  // `new Date()` 로 바로 읽으면 안 된다. 주행로그의 `logged_at` 은 시간대 표기가 없는
+  // UTC 인데, 표준상 시간대가 없으면 **로컬시각으로** 해석되어 KST 기준 9시간 이른
+  // 시각이 찍혔다(19:58 로그가 10:58 로 보임). `parseUtcTimestamp` 가 없는 Z 를
+  // 붙여 주므로 결함 목록·검사 시간과 같은 기준이 된다.
+  const loggedAtMs = parseUtcTimestamp(timestamp);
   return {
     id: String(log.id ?? `drive-log-${index}`),
-    time: timestamp ? new Date(timestamp).toLocaleTimeString('en-GB', { hour12: false }) : '--',
+    time: Number.isFinite(loggedAtMs) ? new Date(loggedAtMs).toLocaleTimeString('en-GB', { hour12: false }) : '--',
     category: sanitizeRobotLogSource(textValue(log.command_source)),
     message: sanitizeRobotLogText(textValue(log.note, log.command, log.agent_state)),
     level: textValue(log.level, log.severity) ?? 'info',
@@ -553,8 +565,13 @@ function TopCards({ live, session, inspection, agentConnected, summary, onOpenDa
   }, [inspectionActive]);
   const startedAt = inspectionActive ? textValue(inspection?.configuredAt, session?.started_at) : undefined;
   const allDetails = [
-    ['점검 구간', inspectionActive ? textValue(inspection?.section, inspection?.sectionName, live.section, session?.area, session?.region, session?.district_id === undefined ? undefined : `검사 구역 ${session.district_id}`) : undefined],
-    ['점검 방향', inspectionActive ? inspectionDirectionLabel(textValue(inspection?.direction, session?.direction, session?.inspection_direction)) : undefined],
+    // 「구간」 자리에는 구간이 와야 한다. 예전에는 세션에 실린 구간을 못 읽어
+    // `live.section`(Agent 의 mission.area = 점검 **위치**)으로 떨어졌고, 그래서
+    // 「서울…역삼1동 구간1」로 시작한 점검이 「광주…하남동」으로 보였다.
+    // 세션의 survey 를 화면 값 바로 다음에 두어, 점검을 시작하지 않은 화면도
+    // 같은 값을 읽게 한다.
+    ['점검 구간', inspectionActive ? textValue(inspection?.section, session?.survey?.inspection_section, inspection?.sectionName, session?.survey?.survey_location, live.section, session?.area, session?.region, session?.district_id === undefined ? undefined : `검사 구역 ${session.district_id}`) : undefined],
+    ['점검 방향', inspectionActive ? inspectionDirectionLabel(textValue(inspection?.direction, session?.survey?.inspection_direction, session?.direction, session?.inspection_direction)) : undefined],
     // 시작 시각을 먼저 두고 경과를 뒤에 둔다 — 「언제 시작해서 얼마나 됐다」 순서다.
     ['점검 시작', inspectionDateTimeLabel(startedAt)],
     ['실행 시간', inspectionActive ? inspectionElapsedLabel(startedAt) : undefined],
@@ -2021,6 +2038,9 @@ export default function App() {
   // 남았고, 그 로봇으로 다음 점검을 걸 수 없었다.
   const handleEndInspection = useCallback(async () => {
     setEndingInspection(true);
+    // PATCH 를 보내기 **전에** 표시한다. 완료가 기록된 뒤에 표시하면 그 사이에 폴링이
+    // 먼저 눈치채, 끝낸 화면이 스스로를 구경꾼으로 오해한다.
+    endedByThisBrowserRef.current = true;
     try {
       const stopped = await stopHermesInspection();
       if (session?.id === undefined) throw new Error('현재 점검 session 없음');
@@ -2069,6 +2089,9 @@ export default function App() {
   // 팝업을 닫을 수 없다. 그래서 직전 상태를 기억한다.
   const previousMissionStateRef = useRef<string | undefined>(undefined);
   const autonomousCompletionInFlightRef = useRef(false);
+  // 이 화면에서 점검을 끝냈는지. 「끝났다」는 사실은 모든 화면에 똑같이 도착하지만
+  // 결과 팝업은 **끝낸 사람에게만** 떠야 한다.
+  const endedByThisBrowserRef = useRef(false);
   useEffect(() => {
     const current = live.missionState?.toUpperCase();
     previousMissionStateRef.current = current;
@@ -2076,7 +2099,17 @@ export default function App() {
     // Cloud session을 완료 상태로 복구해야 한다.
     if (!configuredInspection || current !== 'COMPLETED') return;
     if (session?.status?.toUpperCase() === 'COMPLETED') {
-      setInspectionResultOpen(true);
+      // 이 화면에서 끝냈다면 팝업은 `handleEndInspection` 이 이미 띄웠다. 여기서는
+      // 아무것도 하지 않는다 — `configuredInspection` 을 지우면 팝업의 구간명이
+      // 사라진다.
+      if (endedByThisBrowserRef.current) return;
+      // 우리가 알아채기 **전에 이미** 완료로 기록돼 있었다면 끝낸 사람은 다른 화면이다.
+      // 그쪽에 이미 팝업이 떠 있는데 여기서 또 띄우면 보던 화면을 가로챈다.
+      // 이 탭은 조용히 손을 뗀다 — 대기 상태로 돌아간다.
+      //
+      // 같은 브라우저에서 탭을 복제하면 sessionStorage 가 함께 복사되어, 한 점검을
+      // 두 탭이 자기 것으로 여기는 상황이 실제로 생긴다.
+      setConfiguredInspection(null);
       return;
     }
     if (session?.id === undefined || autonomousCompletionInFlightRef.current) return;
@@ -2109,7 +2142,7 @@ export default function App() {
         autonomousCompletionInFlightRef.current = false;
       }
     })();
-  }, [live.missionState, configuredInspection, session?.id, session?.status]);
+  }, [live.missionState, configuredInspection, session?.id, session?.status, setConfiguredInspection]);
 
   // 미션 초기화. 성공하면 이번 점검 상태를 비워 다음 점검이 깨끗하게 시작되게 한다.
   //
@@ -2117,8 +2150,15 @@ export default function App() {
   // 점검을 끝낸 뒤에도 대시보드의 결함 통계와 로봇 로그에 지난 점검 값이 남아
   // 있었다 — 다음 점검을 시작해야 비로소 지워졌다. 지우는 항목은
   // `submitInspectionSetup` 이 점검 시작 때 비우는 것과 같게 맞춘다.
+  // 화면부터 비우고 Agent 초기화는 그 뒤에 건다.
+  //
+  // 예전에는 `await postMission('reset')` 이 맨 앞이라, Agent 가 응답하지 않으면
+  // 그 아래가 통째로 건너뛰어져 **팝업이 닫히지 않았다.** 운영자가 「새로운 점검」을
+  // 눌렀는데 화면이 그대로 잡혀 있으면 아무것도 할 수 없다.
+  //
+  // Agent 초기화 실패는 따로 알린다. 다음 점검은 어차피 새 세션·새 operation 으로
+  // 시작하고, 남은 미션은 서버의 버려진 세션 정리가 받아 준다.
   const handleResetMission = useCallback(async () => {
-    await postMission('reset');
     setConfiguredInspection(null);
     setInspectionResultOpen(false);
     setDefects([]);
@@ -2129,6 +2169,12 @@ export default function App() {
     setAiSummary(idleAiSummary());
     setServerEvents([]);
     previousMissionStateRef.current = undefined;
+    endedByThisBrowserRef.current = false;
+    try {
+      await postMission('reset');
+    } catch (error) {
+      setNotice(`Agent 초기화에 실패했습니다: ${error instanceof Error ? error.message : '응답 없음'}`);
+    }
     void loadAgentData();
   }, [loadAgentData, postMission, setConfiguredInspection]);
 
@@ -2241,6 +2287,7 @@ export default function App() {
     setAiSummary(idleAiSummary());
     setServerEvents([]);
     previousMissionStateRef.current = undefined;
+    endedByThisBrowserRef.current = false;
 
     let createdSessionId: string | number | undefined;
     let createdSessionRecord: CloudSession | null = null;
@@ -2366,6 +2413,7 @@ export default function App() {
         survey: {
           survey_location: configuredInspection.sectionName,
           inspection_section: configuredInspection.section,
+          inspection_direction: configuredInspection.direction,
         },
       }),
     }).catch(() => {

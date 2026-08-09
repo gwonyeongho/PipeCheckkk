@@ -45,6 +45,11 @@ class SurveyRun(BaseModel):
     # 그 동 안에서 실제로 점검한 구간. 「광주광역시 광산구 하남동 구간2」
     # 프론트의 「점검 기본 설정」에서 고른 값이 여기로 들어와 보고서에 실린다.
     inspection_section: str | None = Field(default=None, max_length=256)  # 점검 구간
+    # 점검 방향(FORWARD/REVERSE/BOTH). 점검 시작 팝업에서 고른 값이다.
+    #
+    # 예전에는 브라우저 안에만 있어서, 점검을 시작하지 않은 화면(다른 PC, 새로 연 탭)
+    # 에서는 「점검 방향 --」으로 보였다. 세션에 실어야 누가 보든 같은 값이 나온다.
+    inspection_direction: str | None = Field(default=None, max_length=16)  # 점검 방향
     total_distance_m: float | None = Field(default=None, ge=0, le=100000)  # 총주행거리
     undriven_distance_m: float | None = Field(default=None, ge=0, le=100000)  # 미주행거리
 
