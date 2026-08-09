@@ -371,15 +371,16 @@
     <div class="spacer"></div>
 
     <table>
+      {#- 총주행거리·미주행거리는 로봇에 주행계가 없어 실측되지 않는다. 빈 칸이나
+          0m 로 채우면 「끝까지 주행했다」로 읽혀 사실과 다른 기록이 남는다. #}
       <colgroup>
-        <col style="width:15%" /><col style="width:9%" /><col style="width:16%" />
-        <col style="width:11%" /><col style="width:12%" /><col style="width:12%" />
-        <col style="width:12.5%" /><col style="width:12.5%" />
+        <col style="width:19%" /><col style="width:11%" /><col style="width:20%" />
+        <col style="width:14%" /><col style="width:18%" /><col style="width:18%" />
       </colgroup>
       <thead>
         <tr>
           <th>관로번호</th><th>구분</th><th>관종</th><th>규격</th>
-          <th>배수방식</th><th>연장</th><th>총주행거리</th><th>미주행거리</th>
+          <th>배수방식</th><th>연장</th>
         </tr>
       </thead>
       <tbody>
@@ -390,8 +391,6 @@
           {{ cell(report.diameter_mm) }}
           {{ cell(report.drainage_type) }}
           {{ cell(report.pipe_length_m, "m") }}
-          {{ cell(report.total_distance_m, "m") }}
-          {{ cell(report.undriven_distance_m, "m") }}
         </tr>
       </tbody>
     </table>
@@ -451,27 +450,6 @@
     </p>
     {%- endif %}
 
-    {%- if show_undriven %}
-    <h2>미주행 구간</h2>
-    <table>
-      <colgroup>
-        <col style="width:16%" /><col style="width:14%" />
-        <col style="width:22%" /><col style="width:48%" />
-      </colgroup>
-      <thead>
-        <tr><th>미주행방향</th><th>발생지점</th><th>미주행사유</th><th>설명 및 비고</th></tr>
-      </thead>
-      <tbody>
-        <tr>
-          <th scope="row">상류→하류</th>
-          <td class="num">{{ report.total_distance_m }}m</td>
-          <td><span class="empty">미입력</span></td>
-          <td class="text"><span class="empty">미입력</span></td>
-        </tr>
-      </tbody>
-    </table>
-    {%- endif %}
-
     <h2>조사 결과 요약</h2>
 
     <div class="stat-row">
@@ -516,20 +494,20 @@
       <div class="defect-row">
         <figure class="shot">
           {%- if row.image_path %}
-          <img src="{{ row.image_path }}" alt="{{ row.position_label }} {{ row.type_label }}" />
+          <img src="{{ row.image_path }}" alt="{{ row.type_label }}" />
           {%- else %}
           <div class="no-image">결함 사진 없음</div>
           {%- endif %}
           <figcaption>
             (상태){{ row.type_label }}
             <span class="sev-{{ row.severity_class }}">({{ row.severity_label }})</span>
-            [{{ row.position_label }}]
+            {%- if row.position_label %} [{{ row.position_label }}]{% endif %}
           </figcaption>
         </figure>
 
         <div class="reading">
           <div class="reading-head">
-            <span class="pos">{{ row.position_label }}</span>
+            {%- if row.position_label %}<span class="pos">{{ row.position_label }}</span>{% endif %}
             <span class="kind">{{ row.type_label }}</span>
             <span class="src src-{{ row.source }}">{{ row.source }}</span>
           </div>

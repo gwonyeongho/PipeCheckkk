@@ -119,10 +119,15 @@ def build_rows(
         if failure_code:
             failure_note = f"{failure_code} · {FAILURE_LABELS.get(failure_code, '판독 미수행')}"
 
+        # 로봇에 주행계가 없어 위치가 늘 0m 로 온다. 0m 를 그대로 실으면 「입구에서
+        # 발견」이라는 없는 사실이 기록되므로, 실측값이 있을 때만 위치를 쓴다.
+        has_position = float(position) > 0
+
         description = observation.get("description")
         if not description:
+            where = f"{position:g}m 지점에서 " if has_position else ""
             description = (
-                f"{position:g}m 지점에서 "
+                f"{where}"
                 f"{DEFECT_TYPE_LABELS.get(defect_type, '기타 결함')} 탐지됨. "
                 "판독 소견 미생성."
             )
@@ -136,7 +141,7 @@ def build_rows(
 
         rows.append(
             {
-                "position_label": f"{float(position):g}m",
+                "position_label": f"{float(position):g}m" if has_position else "",
                 "type_label": DEFECT_TYPE_LABELS.get(defect_type, "기타 결함"),
                 "severity_label": SEVERITY_LABELS.get(severity, "경미"),
                 "severity_class": SEVERITY_CLASSES.get(severity, "normal"),
@@ -196,10 +201,6 @@ def render_report_document(
 
     photo_pages = max(1, math.ceil(len(rows) / DEFECTS_PER_PAGE))
 
-    # 총주행거리가 연장에 못 미친 구간이 있을 때만 미주행 표를 낸다.
-    undriven = report.get("undriven_distance_m")
-    show_undriven = isinstance(undriven, (int, float)) and float(undriven) > 0
-
     template = _environment.get_template("report_document.html")
     return template.render(
         report=report,
@@ -207,7 +208,6 @@ def render_report_document(
         defects_per_page=DEFECTS_PER_PAGE,
         page_no=1,
         page_total=1 + photo_pages,
-        show_undriven=show_undriven,
         vision_count=sum(1 for row in rows if row["source"] == "vision"),
     )
 
