@@ -920,16 +920,20 @@ function DashboardPage({ defects, robotState, onRobotAction, setPage, live, agen
     missionState
     && ['PREPARING', 'RUNNING', 'PAUSED', 'BLOCKED', 'STOPPING', 'RETURNING', 'DRIVING'].includes(missionState),
   );
-  // 점검 중이 아니면 지난 점검의 값을 남기지 않는다. 폴링이 서버에서 가장 최근
+  // 점검 중이 아니면 지난 점검의 결함을 남기지 않는다. 폴링이 서버에서 가장 최근
   // 세션과 그 결함을 다시 실어 오기 때문에, 걸러 주지 않으면 점검을 끝낸 뒤에도
-  // 결함 통계와 카메라가 살아 있어 아직 점검 중인 것처럼 보인다. 모니터링 탭은
-  // 이미 같은 방식으로 비우고 있어서 두 탭이 서로 달라 보이기까지 했다.
+  // 통계가 살아 있어 아직 점검 중인 것처럼 보인다. 모니터링 탭은 이미 같은 방식으로
+  // 비우고 있어서 두 탭이 서로 달라 보이기까지 했다.
   const visibleDefects = inspectionActive ? defects : [];
+  // 카메라는 **일부러** 점검 여부와 무관하게 계속 띄운다. 로봇·Agent 연결을 눈으로
+  // 확인할 수 있어야 디버깅이 되기 때문이다. 시연에서는 점검 중이 아닐 때 끌 예정이라,
+  // 그때는 아래를 `agentConnected && inspectionActive` 로 바꾸면 된다.
+  const cameraReady = agentConnected;
   return (
     <>
       <DefectStatistics defects={visibleDefects} />
       <section className="dashboard-grid">
-        <CameraFeed live={live} sessionId={inspection?.sessionId ?? agentIdentity.sessionId} operationId={inspection?.operationId ?? agentIdentity.operationId} frameReady={agentConnected && inspectionActive} onOpenMonitoring={() => setPage('monitoring')} />
+        <CameraFeed live={live} sessionId={inspection?.sessionId ?? agentIdentity.sessionId} operationId={inspection?.operationId ?? agentIdentity.operationId} frameReady={cameraReady} onOpenMonitoring={() => setPage('monitoring')} />
         <div className="dashboard-side">
           <DetectionSummary summary={aiSummary} inspectionActive={inspectionActive} />
           <ControlPanel state={robotState} onAction={onRobotAction} onEndInspection={onEndInspection} ending={ending} />
