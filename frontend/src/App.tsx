@@ -1443,6 +1443,8 @@ function ReportPage({ session, report: initialReport, reports }: { session: Clou
   );
 }
 
+class RemoteCommandRejectedError extends Error {}
+
 export default function App() {
   const [page, setPage] = useSessionState<Page>('pipecheck.current-page', 'priority');
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -1816,14 +1818,14 @@ export default function App() {
       if (!statusResponse.ok) throw new Error(statusPayload?.detail || `원격 ${commandType} 상태 확인 실패`);
       if (statusPayload?.status === 'SUCCEEDED') return true;
       if (statusPayload?.status === 'FAILED') {
-        throw new Error(statusPayload?.message || `노트북 Agent가 ${commandType}를 거부했습니다.`);
+        throw new RemoteCommandRejectedError(statusPayload?.message || `노트북 Agent가 ${commandType}를 거부했습니다.`);
       }
       await new Promise((resolve) => window.setTimeout(resolve, 500));
     }
     throw new Error(`노트북 Agent의 ${commandType} 확인 시간이 초과되었습니다.`);
   }, [session?.area, session?.region]);
 
-  const handleRobotAction = useCallback(async (requestedState: RobotState, inspectionArea?: string, sessionId?: string | number, operationId?: string) => {
+  const handleRobotAction = useCallback(async (requestedState: RobotState, inspectionArea?: string, sessionId?: string | number, operationId?: string, propagateFailure = false) => {
     if (requestedState !== 'running') {
       setNotice('현재 AI Agent API에서 지원하지 않는 명령입니다.');
       return false;
@@ -1834,6 +1836,7 @@ export default function App() {
       return true;
     } catch (error) {
       setNotice(error instanceof Error ? error.message : '검사 시작 요청에 실패했습니다.');
+      if (propagateFailure) throw error;
       return false;
     }
   }, [sendRemoteHermesCommand]);
@@ -2079,6 +2082,7 @@ export default function App() {
     let createdSessionId: string | number | undefined;
     let createdSessionRecord: CloudSession | null = null;
     let agentStartAttempted = false;
+    let startWasDefinitivelyRejected = false;
     try {
       const response = await fetch(`${API_BASE_URL}/sessions`, {
         method: 'POST',
@@ -2110,6 +2114,7 @@ export default function App() {
         submittedInspection.sectionName,
         createdSessionId,
         operationId,
+        true,
       );
       if (!started) throw new Error('Hermes 점검 시작 실패');
 
@@ -2119,7 +2124,8 @@ export default function App() {
       setPage('dashboard');
       void loadCloudData();
     } catch (error) {
-      if (agentStartAttempted && createdSessionId !== undefined) {
+      startWasDefinitivelyRejected = error instanceof RemoteCommandRejectedError;
+      if (agentStartAttempted && !startWasDefinitivelyRejected && createdSessionId !== undefined) {
         try {
           await sendRemoteHermesCommand(
             'STOP',
@@ -2142,17 +2148,29 @@ export default function App() {
         }
       }
       if (createdSessionId !== undefined) {
-        const abortResponse = await fetch(`${API_BASE_URL}/sessions/${String(createdSessionId)}`, {
-          method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ status: 'ABORTED' }),
-        });
+        let abortResponse: Response;
+        try {
+          abortResponse = await fetch(`${API_BASE_URL}/sessions/${String(createdSessionId)}`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ status: 'ABORTED' }),
+          });
+        } catch (abortError) {
+          setConfiguredInspection(null);
+          setSession(null);
+          setNotice(
+            `점검은 시작되지 않았지만 Cloud session 정리 요청에 실패했습니다: ${abortError instanceof Error ? abortError.message : '응답 없음'}`,
+          );
+          return;
+        }
         if (!abortResponse.ok) {
-          setConfiguredInspection({ ...provisionalInspection, sessionId: createdSessionId });
-          if (createdSessionRecord) setSession(createdSessionRecord);
-          setInspectionSetupOpen(false);
-          setPage('dashboard');
-          setNotice(`Agent는 안전 중지됐지만 Cloud session 정리에 실패했습니다 (${abortResponse.status}).`);
+          setConfiguredInspection(null);
+          setSession(null);
+          setNotice(
+            startWasDefinitivelyRejected
+              ? `점검 시작은 거부됐지만 Cloud session 정리에 실패했습니다 (${abortResponse.status}).`
+              : `Agent는 안전 중지됐지만 Cloud session 정리에 실패했습니다 (${abortResponse.status}).`,
+          );
           return;
         }
       }

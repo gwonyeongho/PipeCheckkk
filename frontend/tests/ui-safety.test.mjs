@@ -84,6 +84,21 @@ test('inspection command is unauthenticated same-origin and waits for laptop Age
   assert.doesNotMatch(command, /Operator-Control-Key|prompt\(|AGENT_API_URL|\/api\/hermes\/start/)
 })
 
+test('a definitive Agent START rejection aborts the Cloud session without rollback STOP', async () => {
+  const app = await source('src/App.tsx')
+  const command = app.slice(app.indexOf('const sendRemoteHermesCommand'), app.indexOf('const handleRobotAction'))
+  const submit = app.slice(app.indexOf('const submitInspectionSetup'), app.indexOf('// 고른 점검 위치'))
+
+  assert.match(command, /throw new RemoteCommandRejectedError\(/)
+  assert.match(submit, /startWasDefinitivelyRejected = error instanceof RemoteCommandRejectedError/)
+  assert.match(submit, /if \(agentStartAttempted && !startWasDefinitivelyRejected && createdSessionId !== undefined\)/)
+  assert.match(submit, /createdSessionId,[\s\S]{0,80}operationId,[\s\S]{0,40}true,/)
+  assert.match(submit, /body: JSON\.stringify\(\{ status: 'ABORTED' \}\)/)
+  assert.match(submit, /catch \(abortError\)[\s\S]{0,180}setConfiguredInspection\(null\);[\s\S]{0,80}setSession\(null\);/)
+  const abortFailure = submit.slice(submit.indexOf('if (!abortResponse.ok)'), submit.indexOf('setConfiguredInspection(null);', submit.indexOf('if (!abortResponse.ok)')) + 30)
+  assert.doesNotMatch(abortFailure, /setPage\('dashboard'\)|setConfiguredInspection\(\{/)
+})
+
 test('robot logs use AIagent and hide internal replay names', async () => {
   const app = await source('src/App.tsx')
   assert.match(app, /const sanitizeRobotLogText/)
