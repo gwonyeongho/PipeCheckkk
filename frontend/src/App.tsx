@@ -2242,9 +2242,26 @@ export default function App() {
     // 구간은 첫 번째를 미리 골라 둔다. 동을 정한 순간 구간 목록이 확정되므로
     // 빈 값으로 두면 사용자가 한 번 더 눌러야 하고, 안 누르면 시작이 막힌다.
     const [firstSection = ''] = sectionOptionsFor(sectionName);
-    setInspectionSetup({ ...createInspectionSetupValues(), sectionName, section: firstSection, districtId });
+    // 로봇·운영자·방향도 미리 골라 둔다. 어차피 쓸 수 있는 로봇은 한 대뿐이고
+    // 매번 같은 값을 세 번 고르는 일이 된다. 목록은 그대로 두어 바꿀 수 있다.
+    //
+    // 번호를 박지 않고 **목록에서 고른다** — 로봇은 지금 투입 가능한(READY) 첫 대를
+    // 잡으므로, 나중에 2호기가 들어오고 1호기가 정비에 들어가도 알아서 따라간다.
+    const defaultRobot = availableRobots.find(
+      (item) => String(item.status ?? '').toUpperCase() === ROBOT_READY_STATUS,
+    ) ?? availableRobots[0];
+    const [defaultOperator] = availableOperators;
+    setInspectionSetup({
+      ...createInspectionSetupValues(),
+      sectionName,
+      section: firstSection,
+      districtId,
+      robotId: defaultRobot ? String(defaultRobot.id) : '',
+      operatorId: defaultOperator ? String(defaultOperator.id) : '',
+      direction: 'FORWARD',
+    });
     setInspectionSetupOpen(true);
-  }, []);
+  }, [availableOperators, availableRobots]);
 
   // 로봇을 움직이는 조작은 확인 코드를 받고 나서 실행한다. 코드가 맞는지는 서버가 본다.
   const [operatorCodePrompt, setOperatorCodePrompt] = useState<{ title: string; run: () => void } | null>(null);
