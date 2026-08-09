@@ -1197,14 +1197,13 @@ function ThreeDPage({ session, report: initialReport, reports }: { session: Clou
         sharedMemoryForWorkers: false,
         // 각도에 따른 색 변화(SH)를 살린다. ksplat 변환도 2차까지 담아서 내보냈다.
         sphericalHarmonicsDegree: 2,
-        // p3_w3 씬의 첫 촬영 프레임 시점 (gsplat Parser 의 normalize 를 적용한
+        // p5_w3 씬의 첫 촬영 프레임 시점 (gsplat Parser 의 normalize 를 적용한
         // colmap 포즈에서 추출 — 학습 좌표계 기준이라 PLY/ksplat 과 같은 공간).
-        // 파이프는 +X 방향으로 뻗어 있고 월드 업은 -Z 에 가깝다.
         // lookAt 은 파이프 중심부(씬 포인트 중앙값). 휠 줌 이동량이 목표점까지의
         // 거리에 비례하므로 목표점이 가까우면 줌이 답답해진다.
-        cameraUp: [0.064, -0.023, -0.998],
-        initialCameraPosition: [-6.365, 0.221, 0.284],
-        initialCameraLookAt: [-0.115, -0.065, 0.176],
+        cameraUp: [-0.246, -0.927, -0.282],
+        initialCameraPosition: [3.793, -0.547, -0.082],
+        initialCameraLookAt: [0.009, -0.032, -0.008],
       });
       splatViewerRef.current = viewer;
       await viewer.addSplatScene(`/splats/${SPLAT_SCENE}.ksplat`, {
