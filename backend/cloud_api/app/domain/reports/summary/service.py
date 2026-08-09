@@ -282,6 +282,23 @@ class ReportSummaryService:
                     )
                 )
 
+            # 점검 중에 미리 읽어 둔 판독이 있으면 그대로 쓴다. 이게 보고서를
+            # 「끝나자마자」 낼 수 있게 하는 지점이다 — 판독 한 건이 11.7초라
+            # 여기서 다시 부르면 결함 수만큼 그대로 기다려야 한다.
+            if defect.photo_description:
+                observations.append(
+                    DefectObservation(
+                        defect_id=defect.defect_id,
+                        position_m=defect.position_m,
+                        defect_type=defect.defect_type,
+                        severity=defect.severity,
+                        description=render_detection_description(defect),
+                        photo_description=defect.photo_description,
+                        source="vision",
+                    )
+                )
+                continue
+
             if defect.snapshot_path is None:
                 degrade(ObservationFailure.NO_SNAPSHOT)
                 continue

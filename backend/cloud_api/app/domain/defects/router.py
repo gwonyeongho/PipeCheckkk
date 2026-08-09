@@ -10,7 +10,10 @@ from app.core.agent_auth import require_agent_publish_key
 from app.db.sequence import get_next_sequence
 from app.domain.defects.cropping import (
     Box,
+    appearance_hash,
+    box_iou,
     expand_without_others,
+    hamming_distance,
     image_size,
     parse_detection_text,
     render_defect_photo,
@@ -28,6 +31,7 @@ from app.domain.defects.schema import (
     Severity,
 )
 from app.domain.reports.document import resolve_media_file
+from app.domain.reports.summary.prereading import schedule_preread
 from app.domain.sessions.schema import DefectSummary
 
 router = APIRouter(prefix="/api", tags=["defects"])
@@ -61,6 +65,19 @@ DETECTION_CONFIDENCE_FLOOR = 0.4
 # 「큰 균열인데 확신이 낮은」 CRITICAL 이 하한 0.4 에 17건 걸렸다. 하수관로 점검에서
 # 심각 결함을 놓치는 것은 잡음 몇 건을 남기는 것보다 나쁘다.
 SEVERITY_RANK = {Severity.NORMAL: 0, Severity.WARNING: 1, Severity.CRITICAL: 2}
+
+# 박스가 이만큼 겹치면 같은 자리를 두 번 잡은 것으로 본다. 한 프레임 안에서 YOLO 가
+# 같은 균열에 박스를 두세 개 씌우는 일이 실제로 있었다(IoU 0.97 = 1픽셀 차이).
+DETECTION_IOU_THRESHOLD = 0.5
+
+# 사진 생김새가 이만큼까지 비슷하면 같은 결함으로 본다 (64비트 중 다른 비트 수).
+# 실측에서 8이면 30건이 22건으로, 12면 20건으로 줄었다. 12는 46초 떨어진 결함까지
+# 묶어 과병합 위험이 있어 8로 둔다.
+DETECTION_HASH_DISTANCE = 8
+
+# 생김새를 견주는 시간 범위. 박스 위치는 로봇이 전진하면 크게 달라지므로 시간 창을
+# 넉넉히 두고 사진으로 판단한다.
+DETECTION_APPEARANCE_WINDOW_S = 20.0
 
 
 def convert_defect(document: dict) -> DefectResponse:
@@ -224,26 +241,38 @@ async def keep_after_dedup(
     session_id: int,
     payload: DetectionCaptureRequest,
     items: list[DetectionItem],
+    source_bytes: bytes,
     image_width: int,
     image_height: int,
-) -> list[tuple[int, DetectionItem, Severity]]:
+) -> list[tuple[int, DetectionItem, Severity, str]]:
     """저장할 탐지만 골라 (원래 순번, 항목, 심각도) 로 돌려준다.
 
     순번을 함께 돌려주는 이유는 `detection_index` 가 **요청 안에서의 위치**여야
     하기 때문이다. 거른 뒤 다시 매기면 같은 요청을 재전송했을 때 다른 번호가 붙어
     멱등성이 깨진다.
 
-    거르는 규칙은 두 가지다.
+    거르는 규칙은 넷이다. 뒤로 갈수록 넓게 잡는다.
 
       1. 신뢰도가 하한 미만이면 버린다. 단 심각 등급은 남긴다.
-      2. 같은 유형이 최근에 이미 기록됐으면 같은 결함으로 보고 넘긴다. 다만 이번
-         것이 **더 심하면** 넘기지 않는다 — 약한 관측 뒤에 심한 관측이 오면 심한
-         쪽이 보고서에 남아야 한다.
+      2. **같은 프레임 안에서** 박스가 겹치면 한 번만 남긴다. YOLO 가 같은 균열에
+         박스를 두세 개 씌우는 일이 있다(실측 IoU 0.97 = 1픽셀 차이).
+      3. 앞서 저장된 결함과 박스가 겹치면 같은 자리를 다시 잡은 것으로 본다.
+      4. 박스가 안 겹쳐도 **사진 생김새가 닮았으면** 같은 결함으로 본다. 로봇이
+         전진하면 같은 결함도 화면에서 자리와 크기가 달라져 박스만으로는 못 잇는다.
+
+    2~4 는 모두 「이번 것이 **더 심하면** 넘기지 않는다」를 지킨다. 약한 관측 뒤에
+    심한 관측이 오면 심한 쪽이 보고서에 남아야 한다.
     """
-    recent_since = (payload.detected_at or datetime.now(timezone.utc)) - timedelta(
-        seconds=DETECTION_MERGE_WINDOW_S
-    )
-    kept: list[tuple[int, DetectionItem, Severity]] = []
+    detected_at = payload.detected_at or datetime.now(timezone.utc)
+    # 사진 비교는 시간 창을 넓게 본다. 로봇이 같은 결함을 오래 바라볼 수 있다.
+    lookback = await database.defects.find(
+        {
+            "session_id": session_id,
+            "detected_at": {"$gte": detected_at - timedelta(seconds=DETECTION_APPEARANCE_WINDOW_S)},
+        }
+    ).to_list(length=None)
+
+    kept: list[tuple[int, DetectionItem, Severity, str]] = []
     for index, item in enumerate(items):
         severity = item.severity or severity_from_bbox(
             item.bbox, image_width=image_width, image_height=image_height
@@ -251,20 +280,54 @@ async def keep_after_dedup(
         if item.confidence < DETECTION_CONFIDENCE_FLOOR and severity is not Severity.CRITICAL:
             continue
 
-        recent = await database.defects.find_one(
-            {
-                "session_id": session_id,
-                "defect_type": item.defect_type.value,
-                "detected_at": {"$gte": recent_since},
-                "event_id": {"$ne": payload.event_id},
-            },
-            sort=[("detected_at", DESCENDING)],
+        box = Box(item.bbox.x1, item.bbox.y1, item.bbox.x2, item.bbox.y2)
+        digest = appearance_hash(source_bytes, box)
+        rank = SEVERITY_RANK.get(severity, 0)
+
+        # (2) 같은 프레임 안에서 이미 남긴 것과 겹치는가
+        overlaps_in_frame = any(
+            other.defect_type is item.defect_type
+            and box_iou(box, Box(other.bbox.x1, other.bbox.y1, other.bbox.x2, other.bbox.y2))
+            >= DETECTION_IOU_THRESHOLD
+            and rank <= SEVERITY_RANK.get(other_severity, 0)
+            for _index, other, other_severity, _hash in kept
         )
-        if recent is not None:
-            recent_rank = SEVERITY_RANK.get(Severity(recent["severity"]), 0)
-            if SEVERITY_RANK.get(severity, 0) <= recent_rank:
+        if overlaps_in_frame:
+            continue
+
+        # (3)(4) 앞서 저장된 것과 자리가 겹치거나 생김새가 닮았는가
+        duplicate = False
+        for stored in lookback:
+            if stored.get("defect_type") != item.defect_type.value:
                 continue
-        kept.append((index, item, severity))
+            if stored.get("event_id") == payload.event_id:
+                continue
+            elapsed = (detected_at - stored["detected_at"]).total_seconds()
+            stored_box = stored.get("bbox") or {}
+            same_place = (
+                elapsed <= DETECTION_MERGE_WINDOW_S
+                or box_iou(
+                    box,
+                    Box(
+                        stored_box.get("x1", 0.0),
+                        stored_box.get("y1", 0.0),
+                        stored_box.get("x2", 0.0),
+                        stored_box.get("y2", 0.0),
+                    ),
+                )
+                >= DETECTION_IOU_THRESHOLD
+            )
+            stored_hash = stored.get("appearance_hash")
+            looks_same = bool(stored_hash) and hamming_distance(digest, stored_hash) <= DETECTION_HASH_DISTANCE
+            if not (same_place or looks_same):
+                continue
+            if rank <= SEVERITY_RANK.get(Severity(stored["severity"]), 0):
+                duplicate = True
+                break
+        if duplicate:
+            continue
+
+        kept.append((index, item, severity, digest))
     return kept
 
 
@@ -295,7 +358,9 @@ def build_detection_documents(
     detected_at = payload.detected_at or datetime.now(timezone.utc)
 
     documents: list[dict] = []
-    for index, (item, box, defect_id) in enumerate(zip(items, boxes, defect_ids)):
+    for index, (item, box, defect_id, digest) in enumerate(
+        zip(items, boxes, defect_ids, appearance_hashes)
+    ):
         others = [other for position, other in enumerate(boxes) if position != index]
         region = expand_without_others(
             box, others, image_width=width, image_height=height
@@ -321,6 +386,8 @@ def build_detection_documents(
                 "snapshot_path": f"/media/{CROP_DIRECTORY}/{filename}",
                 "source_snapshot_path": payload.snapshot_path,
                 "bbox": item.bbox.model_dump(),
+                # 다음 프레임이 「같은 결함을 또 찍었는지」 견줄 때 쓰는 생김새 요약.
+                "appearance_hash": digest,
                 "repair_status": RepairStatus.BEFORE.value,
                 "action_type": None,
                 "review_status": ReviewStatus.PENDING.value,
@@ -367,10 +434,13 @@ async def create_detection_defects(
     width, height = image_size(source_bytes)
 
     # 잡음과 연속 중복을 먼저 걸러 낸다. 남은 것만 사진을 만들고 저장한다.
-    kept = await keep_after_dedup(database, session_id, payload, items, width, height)
+    kept = await keep_after_dedup(
+        database, session_id, payload, items, source_bytes, width, height
+    )
     if not kept:
         return []
-    items = [item for _index, item, _severity in kept]
+    items = [item for _index, item, _severity, _hash in kept]
+    appearance_hashes = [digest for _index, _item, _severity, digest in kept]
 
     event_filters = [
         {
@@ -379,7 +449,7 @@ async def create_detection_defects(
             "event_id": payload.event_id,
             "detection_index": index,
         }
-        for index, _item, _severity in kept
+        for index, _item, _severity, _hash in kept
     ]
     existing_documents = [
         await database.defects.find_one(event_filter) for event_filter in event_filters
@@ -426,6 +496,10 @@ async def create_detection_defects(
             event_filter,
             Severity(persisted["severity"]),
         )
+
+    # 사진 판독을 **여기서 미리** 걸어 둔다. 점검이 끝난 뒤에 몰아 읽으면 결함
+    # 20건에 4분이 걸려 보고서를 바로 못 낸다. 응답은 기다리지 않는다.
+    schedule_preread(database, persisted_documents)
     return [convert_defect(document) for document in persisted_documents]
 
 

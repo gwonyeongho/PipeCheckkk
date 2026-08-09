@@ -1,0 +1,118 @@
+"""점검이 도는 동안 결함 사진을 미리 읽어 둔다.
+
+판독 한 건이 11.7초다(실측). 점검이 끝난 뒤에 몰아서 읽으면 결함 20건에 4분,
+30건이면 6분이 걸려 「끝나자마자 보고서」가 불가능하다.
+
+결함은 점검 내내 하나씩 도착하므로, **도착할 때마다 바로 읽어** 결함 문서에 적어
+두면 종료 시점에는 대부분 이미 읽혀 있다. 보고서 생성은 그것을 가져다 쓰기만 한다
+(`facts.sanitize_defect` → `DefectFact.photo_description`).
+
+주의한 것 둘.
+
+  * **게이트웨이를 몰아치지 않는다.** 응답 잘림·본문 크기 제한이 있는 게이트웨이라
+    동시 호출을 늘리면 실패율이 오른다. 세마포어로 동시 건수를 묶는다.
+  * **실패해도 점검을 막지 않는다.** 판독은 곁가지다. 예외는 여기서 삼키고, 못 읽은
+    결함은 보고서 생성 때 평소 경로로 다시 시도한다.
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+from typing import Any
+
+from starlette.concurrency import run_in_threadpool
+
+from app.core.config import get_settings
+
+from .facts import sanitize_defect
+from .prompts import PHOTO_SYSTEM_PROMPT, build_photo_payload, parse_photo_description_text
+from .provider import build_provider
+
+logger = logging.getLogger(__name__)
+
+# 동시에 열어 둘 판독 수. 게이트웨이가 흔들리면 이 값을 먼저 낮춘다.
+PREREAD_CONCURRENCY = 2
+
+# 점검 중 판독은 한 번만 시도한다. 실패하면 보고서 생성 때 다시 읽으므로
+# 여기서 매달릴 이유가 없다 — 그동안 다른 결함이 밀린다.
+PREREAD_ATTEMPTS = 1
+
+_semaphore: asyncio.Semaphore | None = None
+
+
+def _limiter() -> asyncio.Semaphore:
+    global _semaphore
+    if _semaphore is None:
+        _semaphore = asyncio.Semaphore(PREREAD_CONCURRENCY)
+    return _semaphore
+
+
+def read_photo_description(document: dict[str, Any]) -> str | None:
+    """결함 문서 1건의 사진을 읽어 판독 문장을 돌려준다 (블로킹).
+
+    보고서 생성 경로와 **같은 프롬프트·같은 검증기**를 쓴다. 두 경로가 다른 문장을
+    만들면 미리 읽은 것과 나중에 읽은 것이 섞여 보고서가 들쭉날쭉해진다.
+    """
+    settings = get_settings()
+    if not settings.llm_describe_images:
+        return None
+
+    provider = build_provider()
+    if provider is None or not provider.supports_vision:
+        return None
+
+    from .service import read_snapshot  # 순환 import 를 피해 늦게 가져온다.
+
+    defect = sanitize_defect(document)
+    if defect.snapshot_path is None:
+        return None
+
+    image = read_snapshot(defect.snapshot_path, budget=settings.llm_image_budget_bytes)
+    for _attempt in range(PREREAD_ATTEMPTS):
+        try:
+            response = provider.complete(
+                system_prompt=PHOTO_SYSTEM_PROMPT,
+                user_payload=build_photo_payload(defect),
+                image=image,
+                max_tokens=1500,
+            )
+            return parse_photo_description_text(response, defect=defect)
+        except Exception as error:  # noqa: BLE001 - 곁가지 작업이라 여기서 끝낸다
+            logger.info(
+                "결함 %s 사전 판독 실패 (보고서 생성 때 다시 읽음): %s: %s",
+                document.get("id"),
+                type(error).__name__,
+                error,
+            )
+    return None
+
+
+async def preread_defect_photo(database, document: dict[str, Any]) -> None:
+    """결함 하나를 배경에서 읽어 문서에 적는다. 실패는 조용히 넘긴다."""
+    defect_id = document.get("id")
+    if defect_id is None or document.get("photo_description"):
+        return
+    async with _limiter():
+        description = await run_in_threadpool(read_photo_description, document)
+    if not description:
+        return
+    await database.defects.update_one(
+        {"id": defect_id, "photo_description": {"$exists": False}},
+        {"$set": {"photo_description": description}},
+    )
+    logger.info("결함 %s 사진을 점검 중에 미리 판독했습니다.", defect_id)
+
+
+def schedule_preread(database, documents: list[dict[str, Any]]) -> None:
+    """저장된 결함들의 판독을 배경 작업으로 띄운다.
+
+    작업을 붙잡아 두지 않는다 — 수집 응답이 판독을 기다리면 Agent 업로드가 막힌다.
+    참조를 남겨 가비지 컬렉터가 중간에 걷어 가지 않게만 한다.
+    """
+    for document in documents:
+        task = asyncio.create_task(preread_defect_photo(database, document))
+        _pending.add(task)
+        task.add_done_callback(_pending.discard)
+
+
+_pending: set[asyncio.Task] = set()

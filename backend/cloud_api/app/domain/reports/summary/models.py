@@ -48,6 +48,10 @@ class DefectFact(BaseModel):
     confidence: float = Field(ge=0.0, le=1.0)
     position_m: float = Field(ge=0.0, le=10000.0)
     snapshot_path: str | None = None
+    # 점검 중에 미리 읽어 둔 사진 판독. 있으면 보고서를 만들 때 다시 부르지 않는다.
+    # 이게 있어야 점검이 끝나자마자 보고서가 나온다 — 판독 한 건이 11.7초라
+    # 종료 후에 몰아서 읽으면 결함 20건에 4분이 걸린다.
+    photo_description: str | None = None
 
 
 class SessionFacts(BaseModel):

@@ -63,6 +63,12 @@ def sanitize_defect(document: dict[str, Any]) -> DefectFact:
             1,
         ),
         snapshot_path=sanitize_snapshot_path(document.get("snapshot_path")),
+        photo_description=(
+            document.get("photo_description")
+            if isinstance(document.get("photo_description"), str)
+            and document.get("photo_description").strip()
+            else None
+        ),
     )
 
 
