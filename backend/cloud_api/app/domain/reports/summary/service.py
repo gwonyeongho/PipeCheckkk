@@ -31,6 +31,7 @@ from .models import (
     SessionFacts,
     StateGrades,
 )
+from .prereading import MIN_VISIBLE_FRACTION, NEVER_REJECTED_TYPES, visible_fraction
 from .prompts import (
     NARRATIVE_SYSTEM_PROMPT,
     PHOTO_SYSTEM_PROMPT,
@@ -305,7 +306,14 @@ class ReportSummaryService:
                         code.value,
                         detail,
                     )
-                if code in PER_PHOTO_FAILURES:
+                # 빼도 되는 실패인지 볼 때 **사전 판독과 같은 예외**를 건다. 여기만
+                # 빠져 있어서, 사전 판독이 지켜 준 막힘이 보고서 생성 때 조용히
+                # 사라졌다(세션 222 — 판독문도 없이 REJECTED 가 됐다).
+                if (
+                    code in PER_PHOTO_FAILURES
+                    and _defect.defect_type.value not in NEVER_REJECTED_TYPES
+                    and visible_fraction(_defect.snapshot_path) >= MIN_VISIBLE_FRACTION
+                ):
                     dropped_defect_ids.append(_defect.defect_id)
                     return
                 observations.append(
@@ -337,7 +345,11 @@ class ReportSummaryService:
             if self.provider is None or not self.provider.supports_vision:
                 degrade(ObservationFailure.MODEL_UNAVAILABLE)
                 continue
-            if vision_budget <= 0:
+            # 막힘은 예산에서 빼 준다. 결함 순서가 시간순이라 막힘은 대개 **맨 끝**에
+            # 오고, 앞쪽이 예산을 다 쓰면 정작 점검을 멈춰 세운 결함이 판독 없이
+            # 실린다(실측에서 실제로 BUDGET_EXCEEDED 로 잘렸다). 많아야 한 건이라
+            # 보고서 시간에 주는 부담도 11.7초뿐이다.
+            if vision_budget <= 0 and defect.defect_type.value not in NEVER_REJECTED_TYPES:
                 skipped_for_budget += 1
                 degrade(ObservationFailure.BUDGET_EXCEEDED)
                 continue
