@@ -307,6 +307,14 @@ const severityStyle: Record<Severity, string> = {
   Normal: 'badge badge-normal',
 };
 
+// 「요약 재생성」을 열어 둘지. 시연장에서는 잠근다 — 누구나 누를 수 있는 자리에
+// 있는데 한 번 누를 때마다 LLM 호출이 나가고 수십 초가 걸려, 여러 사람이 연달아
+// 누르면 게이트웨이가 밀려 정작 필요한 보고서 생성이 늦어진다.
+//
+// 시연이 끝나면 이 값만 true 로 되돌리면 버튼이 살아난다. 재생성 로직 자체는
+// 그대로 두었으므로 지우거나 되살릴 코드가 없다.
+const SUMMARY_REGENERATION_ENABLED = false;
+
 // 요약 재생성·PDF 렌더링은 LLM 게이트웨이를 타서 길면 1분이 넘는다. 그래도 상한이
 // 없으면 게이트웨이가 응답을 끊었을 때 요청이 영영 매달려 버튼이 잠긴 채로 남는다.
 // 3분은 관측된 최장(사진 5장 PDF 약 58초)의 세 배로, 정상 작업을 자르지 않는다.
@@ -1520,7 +1528,10 @@ function ReportPage({ session, report: initialReport, reports }: { session: Clou
             두 버튼을 한 줄에 나란히 두어 남는 세로를 보고서 목록에 넘긴다. */}
         <div className="report-picker-actions">
           <button className="primary-button three-d-generate" disabled={!report || regenerating || renderingPdf} onClick={() => void openReport()}>{renderingPdf ? 'PDF 렌더링 중…' : '보고서 열기'}</button>
-          <button type="button" className="outline-button three-d-generate" disabled={!report || regenerating || renderingPdf} onClick={() => void regenerateSummary()}>{regenerating ? '재생성 중…' : '요약 재생성'}</button>
+          {/* 시연 중에는 잠가 둔다. 누구든 누를 수 있는데 한 번에 LLM 호출이 나가고
+              수십 초가 걸려, 여러 사람이 연달아 누르면 게이트웨이가 밀린다.
+              시연이 끝나면 SUMMARY_REGENERATION_ENABLED 만 true 로 돌리면 된다. */}
+          <button type="button" className="outline-button three-d-generate" disabled={!SUMMARY_REGENERATION_ENABLED || !report || regenerating || renderingPdf} title={SUMMARY_REGENERATION_ENABLED ? undefined : '시연 중에는 사용할 수 없습니다.'} onClick={() => void regenerateSummary()}>{regenerating ? '재생성 중…' : '요약 재생성'}</button>
         </div>
         {regenerated && <p className="three-d-generate-hint" role="status">요약을 새로 만들었습니다. 「보고서 열기」로 확인하세요.</p>}
         {pdfError && <p className="report-picker-error" role="alert">{pdfError}</p>}
