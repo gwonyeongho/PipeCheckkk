@@ -55,6 +55,23 @@ PREREAD_ATTEMPTS = 1
 # 남기는 편이 낫다.
 NEVER_REJECTED_TYPES = {"BLOCKAGE"}
 
+# 크롭에서 가려지지 않은 면적이 이 아래면 판독 결과로 결함을 빼지 않는다.
+#
+# 결함 사진은 **다른 결함이 안 보이게** 나머지를 검게 덮어 만든다. 그런데 한 프레임에
+# 결함이 여럿이면 덮을 게 많아 크롭이 거의 새까매진다. 실측(세션 220)에서 균열 두 건이
+# 각각 0.3% 와 5.0% 만 남았고, 판독 모델은 당연히 「관 내부를 판단할 수 없다」고 답해
+# 결함이 목록에서 빠졌다. 사진에 결함이 없어서가 아니라 우리가 가려서다.
+#
+# 15% 로 두는 이유: 반려된 것들의 보이는 면적을 세 세션에서 재니 0.3·0.6·3.2·4.6·5.0
+# 다음이 21.2 였다. 그 사이 어디든 같은 다섯 건을 살린다.
+#
+# 뿌리는 크롭 쪽에 있다 — 같은 균열에 씌워진 중복 박스까지 가릴 대상에 넣어서 정작
+# 그 균열을 덮는다. 거기는 주행에 닿는 코드라 시연 뒤에 손대는 편이 낫다.
+MIN_VISIBLE_FRACTION = 0.15
+
+# 마스크는 순수 검정으로 덮지만 JPEG 압축이 값을 조금 흔든다.
+_MASK_LEVEL = 12
+
 _semaphore: asyncio.Semaphore | None = None
 
 
@@ -108,6 +125,33 @@ def read_photo_description(document: dict[str, Any]) -> tuple[str, bool] | None:
     return None
 
 
+def visible_fraction(snapshot_path: str | None) -> float:
+    """크롭에서 마스크에 덮이지 않은 면적의 비율. 못 읽으면 1.0 으로 본다.
+
+    못 읽었다고 결함을 살려 두는 쪽이 안전하다 — 판단 근거가 없으면 원래 규칙대로
+    판독 결과를 따르게 둔다.
+    """
+    from app.domain.reports.document import resolve_media_file
+
+    if not snapshot_path:
+        return 1.0
+    resolved = resolve_media_file(snapshot_path)
+    if resolved is None:
+        return 1.0
+    try:
+        from PIL import Image
+
+        with Image.open(resolved) as opened:
+            grey = opened.convert("L")
+            total = grey.width * grey.height
+            masked = sum(
+                count for level, count in enumerate(grey.histogram()) if level < _MASK_LEVEL
+            )
+        return (total - masked) / total if total else 1.0
+    except Exception:  # noqa: BLE001 - 곁가지 판단이라 실패해도 흐름을 막지 않는다
+        return 1.0
+
+
 async def preread_defect_photo(database, document: dict[str, Any]) -> None:
     """결함 하나를 배경에서 읽어 문서에 적는다. 실패는 조용히 넘긴다."""
     defect_id = document.get("id")
@@ -120,7 +164,8 @@ async def preread_defect_photo(database, document: dict[str, Any]) -> None:
     description, confirmed = result
     update: dict[str, Any] = {"photo_description": description, "photo_confirmed": confirmed}
     defect_type = str(document.get("defect_type") or "")
-    if not confirmed and defect_type not in NEVER_REJECTED_TYPES:
+    mostly_masked = visible_fraction(document.get("snapshot_path")) < MIN_VISIBLE_FRACTION
+    if not confirmed and defect_type not in NEVER_REJECTED_TYPES and not mostly_masked:
         # 사진에서 확인되지 않은 결함은 목록에서 뺀다. **지우지는 않는다** — 판정이
         # 틀렸을 때 되살릴 수 있어야 하고, 원본 사진과 탐지 기록도 남아야 한다.
         update["review_status"] = ReviewStatus.REJECTED.value
@@ -128,11 +173,15 @@ async def preread_defect_photo(database, document: dict[str, Any]) -> None:
         {"id": defect_id, "photo_description": {"$exists": False}},
         {"$set": update},
     )
-    logger.info(
-        "결함 %s 사진 판독 완료 (사진에서 %s).",
-        defect_id,
-        "확인됨" if confirmed else "확인 안 됨 — 목록에서 제외",
-    )
+    if confirmed:
+        outcome = "확인됨"
+    elif update.get("review_status"):
+        outcome = "확인 안 됨 — 목록에서 제외"
+    elif mostly_masked:
+        outcome = "확인 안 됨 — 사진이 대부분 가려져 판단 근거 없음, 남김"
+    else:
+        outcome = f"확인 안 됨 — {defect_type} 는 제외하지 않음"
+    logger.info("결함 %s 사진 판독 완료 (%s).", defect_id, outcome)
 
 
 def schedule_preread(database, documents: list[dict[str, Any]]) -> None:
