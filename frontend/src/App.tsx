@@ -834,20 +834,23 @@ function ControlPanel({ state, onAction, onEndInspection, ending }: { state: Rob
   const running = state === 'running';
   const paused = state === 'paused';
   const inspectionActive = running || paused;
-  // 한 버튼이 상태에 따라 일시정지/재개로 바뀐다. 두 개를 나란히 두면 지금 어느
-  // 쪽이 유효한지 매번 읽어야 하고, 정지 중에 또 정지를 누르는 일이 생긴다.
+  // 한 버튼이 「일시 정지」와 「다시 시작」을 오간다. 두 개를 나란히 두면 지금 어느
+  // 쪽이 유효한지 매번 읽어야 하고, 멈춘 상태에서 또 멈추는 일이 생긴다.
+  //
+  // 기준은 **멈춰 있는가**(paused) 하나다. 「점검 중인가」로 가르면 점검 전 대기
+  // 상태에서 「다시 시작」이 떠서, 돌지도 않는 것을 다시 시작하라는 말이 된다.
   return (
     <article className="card control-panel">
       <div className="section-header exploration-round"><strong>로봇 제어</strong></div>
       <div className="control-grid">
         <button
-          className={`control-btn start ${running ? 'pause' : paused ? 'resume' : ''}`}
+          className={`control-btn start ${paused ? 'resume' : 'pause'}`}
           disabled={!inspectionActive}
-          onClick={() => onAction(running ? 'paused' : 'running')}
+          onClick={() => onAction(paused ? 'running' : 'paused')}
         >
-          {running
-            ? <><i className="control-stop-shape" /><span>일시정지</span></>
-            : <><Play size={18} /><span>재개</span></>}
+          {paused
+            ? <><Play size={18} /><span>다시 시작</span></>
+            : <><i className="control-stop-shape" /><span>일시 정지</span></>}
         </button>
         <button className="control-btn finish" disabled={!inspectionActive || ending} onClick={onEndInspection}><CircleStop size={20} /><span>{ending ? '종료 처리 중…' : '점검 종료'}</span></button>
       </div>
