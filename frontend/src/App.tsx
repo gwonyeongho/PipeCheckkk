@@ -533,10 +533,10 @@ function TopCards({ live, session, inspection, agentConnected, summary, onOpenDa
   const allDetails = [
     ['점검 구간', inspectionActive ? textValue(inspection?.section, inspection?.sectionName, live.section, session?.area, session?.region, session?.district_id === undefined ? undefined : `검사 구역 ${session.district_id}`) : undefined],
     ['점검 방향', inspectionActive ? inspectionDirectionLabel(textValue(inspection?.direction, session?.direction, session?.inspection_direction)) : undefined],
-    ['시작 지점', inspectionActive ? textValue(session?.start_point, session?.startPoint, session?.manhole) : undefined],
     ['실행 시간', inspectionActive ? inspectionElapsedLabel(startedAt) : undefined],
     ['점검 시작', inspectionDateTimeLabel(startedAt)],
-    ['점검 진행률', !inspectionActive || live.inspectionProgress === undefined ? undefined : `${Math.round(live.inspectionProgress)}%`],
+    // 「시작 지점」은 세션에 안 담기는 값이라 늘 '--' 였고, 「점검 진행률」은 구간
+    // 전장을 모르면 계산 근거가 없어 뺐습니다. 줄어든 높이는 아래 격자가 받습니다.
   ] as const;
   // 대시보드(summary 를 받는 배치)는 점검 구간·실행 시간만 요약해 보여주고,
   // 로봇 정보 자리에는 진행 상황 요약을 둡니다. 모니터링은 전체를 유지합니다.
@@ -551,7 +551,7 @@ function TopCards({ live, session, inspection, agentConnected, summary, onOpenDa
         <article className="card combined-status-card">
           <section className="combined-status-section robot-card">
             <div className="card-heading"><div><h3>로봇 정보</h3></div></div>
-            <div className="robot-info-grid"><div><span>서버 연결</span><strong className={agentConnected ? 'green-text' : ''}>{agentConnected ? '연결됨' : '연결 안 됨'}</strong></div><div><span>기울기</span><strong className="tilt-axis-values"><small>X:</small> {formatNumber(live.roll)} <small>Y:</small> {formatNumber(live.pitch)} <small>Z:</small> {formatNumber(live.yaw)}</strong></div><div><span>속도</span><strong>{formatNumber(live.speed, 0)} <small>%</small></strong></div></div>
+            <div className="robot-info-grid"><div><span>서버 연결</span><strong className={`robot-link ${agentConnected ? 'on' : 'off'}`}>{agentConnected ? '연결됨' : '연결 안 됨'}</strong></div><div><span>기울기</span><strong className="tilt-axis-values"><small>X:</small> {formatNumber(live.roll)} <small>Y:</small> {formatNumber(live.pitch)} <small>Z:</small> {formatNumber(live.yaw)}</strong></div></div>
           </section>
           {onForceStop && <section className="combined-status-section emergency-stop-card"><div className="emergency-stop-body"><button type="button" className="robot-force-stop" onClick={onForceStop}>STOP</button></div></section>}
         </article>
@@ -932,7 +932,9 @@ function DefectTable({ defects, selected, setSelected }: { defects: Defect[]; se
   );
 }
 
-function ReportDefectList({ defects, report, onDefectUpdate }: { defects: Defect[]; report: CloudReport | null; onDefectUpdate: (defect: Defect) => void }) {
+// `selected` 는 「보고서를 골랐는가」다. `report` 로 대신 판단하면 불러오는 동안
+// 잠깐 미선택으로 보이고, 결함이 0건인 보고서와 미선택을 구분할 수도 없다.
+function ReportDefectList({ defects, report, selected, onDefectUpdate }: { defects: Defect[]; report: CloudReport | null; selected: boolean; onDefectUpdate: (defect: Defect) => void }) {
   // 「1등급 (심각)」처럼 등급 번호를 붙이지 않는다. 여기 숫자는 지침의 상태등급
   // (보고서 본문의 구조적·운영적 등급)과 다른 값이라, 나란히 놓이면 같은 것으로
   // 읽힌다. 화면 다른 곳과 같은 `severityLabel` 을 쓴다.
@@ -972,7 +974,7 @@ function ReportDefectList({ defects, report, onDefectUpdate }: { defects: Defect
       <div className="section-header"><div><h2>탐지 결함 목록</h2></div></div>
       <div className="report-defect-list-body">
         {defects.length === 0
-          ? <div className="empty-state">선택한 보고서에서 조회된 결함이 없습니다.</div>
+          ? <div className="empty-state">{selected ? '선택한 보고서에서 조회된 결함이 없습니다.' : '보고서를 선택해주세요.'}</div>
           : defects.map((defect) => (
             <article className={`report-defect-detail ${openRepairMenuId === defect.id ? 'repair-menu-open' : ''}`} key={defect.id}>
               <div className="report-defect-visual">
@@ -1435,7 +1437,7 @@ function ReportPage({ session, report: initialReport, reports }: { session: Clou
 
       <div className="report-page-content">
         <div className="report-kpis"><article className="card"><div className="report-kpi-heading"><span>전체 결함</span><span>{report?.total_defect_count ?? reportDefects.length}건</span></div><div className="report-defect-counts">{defectTypeCounts.map(([type, count]) => <div key={type}><i className="report-defect-count-dot" aria-hidden="true" style={{ background: reportDefectColor(type) }} /><b>{type}</b><span className="report-defect-count-bar"><i style={{ width: `${reportDefects.length ? count / reportDefects.length * 100 : 0}%`, background: reportDefectColor(type) }} /></span><b>{count}건</b></div>)}</div></article><article className="card report-time-card"><span className="report-time-heading">검사 시간<em>{durationLabel}</em></span><div className="report-timeline"><div className="report-timeline-track"><i className="report-timeline-fill" />{timelineMarks.map((mark) => <i key={mark.id} className={`report-timeline-mark ${mark.severity.toLowerCase()}`} style={{ left: `${mark.ratio * 100}%` }} title={mark.label} />)}</div><div className="report-timeline-ends"><b>{formatInspectionTime(startedAtMs)}<small>시작</small></b><b>{formatInspectionTime(endedAtMs)}<small>종료</small></b></div></div></article></div>
-        <ReportDefectList defects={reportDefects} report={report} onDefectUpdate={(updatedDefect) => setReportDefects((current) => current.map((item) => item.id === updatedDefect.id ? updatedDefect : item))} />
+        <ReportDefectList defects={reportDefects} report={report} selected={Boolean(selectedReportId)} onDefectUpdate={(updatedDefect) => setReportDefects((current) => current.map((item) => item.id === updatedDefect.id ? updatedDefect : item))} />
       </div>
     </section>
   );
