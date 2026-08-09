@@ -80,6 +80,18 @@ DETECTION_HASH_DISTANCE = 8
 DETECTION_APPEARANCE_WINDOW_S = 20.0
 
 
+def as_utc(value: datetime | None) -> datetime:
+    """Mongo 가 돌려주는 시간대 없는 시각을 UTC 로 못박는다.
+
+    드라이버는 UTC 로 저장한 값을 **naive** 로 돌려준다. 그걸 요청에 실려 온
+    시간대 있는 시각과 그대로 빼면 `TypeError` 로 수집이 통째로 500 이 된다
+    (실제로 한 점검의 결함이 전부 유실됐다).
+    """
+    if value is None:
+        return datetime.now(timezone.utc)
+    return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+
+
 def convert_defect(document: dict) -> DefectResponse:
     document.pop("_id", None)
     return DefectResponse.model_validate(document)
@@ -302,7 +314,7 @@ async def keep_after_dedup(
                 continue
             if stored.get("event_id") == payload.event_id:
                 continue
-            elapsed = (detected_at - stored["detected_at"]).total_seconds()
+            elapsed = (detected_at - as_utc(stored.get("detected_at"))).total_seconds()
             stored_box = stored.get("bbox") or {}
             same_place = (
                 elapsed <= DETECTION_MERGE_WINDOW_S
@@ -338,6 +350,7 @@ def build_detection_documents(
     source_bytes: bytes,
     crop_directory: Path,
     defect_ids: list[int],
+    appearance_hashes: list[str],
 ) -> list[dict]:
     """결함마다 사진을 만들고 저장할 문서를 조립한다.
 
@@ -473,7 +486,13 @@ async def create_detection_defects(
 
     try:
         documents = build_detection_documents(
-            session_id, payload, items, source_bytes, crop_directory, defect_ids
+            session_id,
+            payload,
+            items,
+            source_bytes,
+            crop_directory,
+            defect_ids,
+            appearance_hashes,
         )
     except Exception as error:
         raise HTTPException(status_code=500, detail=f"크롭 생성 실패: {error}") from error
