@@ -539,7 +539,7 @@ button:focus-visible, select:focus-visible { outline: 3px solid rgba(79, 124, 24
 .report-timeline-ends b small { color: #9aa3b2; font-size: 11px; font-weight: 700; }
 /* 소요 시간은 축 가운데가 아니라 제목 옆에 둡니다. 가운데에 있으면 축 위 눈금이
    몰린 자리와 겹쳐 읽혀 시각인지 길이인지 헷갈립니다. */
-.report-time-heading { display: flex; align-items: center; gap: 10px; }
+.report-time-heading { display: flex; align-items: center; gap: 16px; }
 .report-time-heading em { padding: 3px 10px; border-radius: 999px; color: var(--blue); background: #eef3fe; font-size: 13px; font-weight: 800; font-style: normal; font-variant-numeric: tabular-nums; }
 
 .report-kpis strong { margin-top: 14px; font-size: 14px; letter-spacing: 0; }.report-kpis strong small { display: inline; color: #9aa3b2; font-size: 14px; }.report-kpis > article > small { margin-top: 8px; color: #a7afbc; font-size: 14px; }
@@ -643,6 +643,16 @@ body { color: #10141d; font-weight: 500; }
 .robot-info-grid strong { color: #111722; font-size: 13px; }
 .robot-info-grid strong small { color: #111722; font-size: 11px; }
 .robot-info-grid span, .robot-info-grid strong, .robot-info-grid strong small { font-weight: 500; }
+
+/* 점검 정보·로봇 정보의 **값**만 헤더 서버 시계와 같은 파랑으로 세웁니다. 라벨과
+   값이 같은 검정이면 어느 쪽이 읽어야 할 값인지 매번 눈으로 찾아야 했습니다.
+   「서버 연결」은 연결 여부 자체가 색이라 여기서 제외합니다(아래 green-text). */
+.top-cards .inspection-info-list strong,
+.top-cards .robot-info-grid strong { color: #174ea6; font-weight: 700; }
+.top-cards .inspection-info-list strong small,
+.top-cards .robot-info-grid strong small { color: #5b7fc4; }
+.top-cards .robot-info-grid strong.robot-link.on { color: var(--green); }
+.top-cards .robot-info-grid strong.robot-link.off { color: var(--red); }
 
 .section-header h2 { color: #111722; font-size: 18px; }
 .camera-tools span { color: #111722; font-size: 12px; }
