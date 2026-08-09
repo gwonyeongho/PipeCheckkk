@@ -154,14 +154,6 @@ const createInspectionSetupValues = (): InspectionSetupValues => ({
   configuredAt: new Date().toISOString(),
 });
 
-// 운영자 확인 코드. **시연 중 옆 사람이 점검을 걸지 못하게 막는 잠금장치일 뿐**,
-// 보안 인증이 아니다. 프론트 번들에 그대로 들어가므로 개발자 도구를 열면 보인다.
-// 진짜 인증이 필요해지면 서버가 확인하고 토큰을 내주는 방식으로 바꿔야 한다.
-const OPERATOR_PASSCODES: Record<string, string> = {
-  '김철수': 'kimcs-4718',
-  '이영희': 'leeyh-2903',
-};
-
 // 로봇을 실제로 쓸 수 있는 상태. 대장에 여러 대가 있어도 지금 굴러가는 건 READY 뿐이다.
 const ROBOT_READY_STATUS = 'READY';
 
@@ -2069,39 +2061,13 @@ export default function App() {
   const submitInspectionSetup = useCallback(async () => {
     const submittedInspection = inspectionSetup;
 
-    // ---- 시작 전 관문. 여기서 막으면 세션이 아예 만들어지지 않는다.
-    //
-    // 세 검사 모두 **화면 상태를 하나도 건드리기 전에** 끝낸다. 아래에서 결함·세션을
-    // 비우기 시작하면 되돌릴 수 없는데, 시작하지도 못할 점검 때문에 지난 점검 값이
-    // 지워지면 안 된다.
-    const operator = availableOperators.find((item) => String(item.id) === submittedInspection.operatorId);
-    const expectedCode = operator?.name ? OPERATOR_PASSCODES[operator.name] : undefined;
-    if (!expectedCode || submittedInspection.operatorCode !== expectedCode) {
-      setNotice('확인 코드가 올바르지 않습니다.');
-      return;
-    }
-
+    // 시작해도 되는지는 **서버가 판단한다** (`POST /sessions` 의 guard_inspection_start).
+    // 여기서 미리 걸러 주는 것은 즉시 알려 주기 위한 편의일 뿐이고, 화면 검사만 있으면
+    // 개발자 도구로 API 를 직접 불러 지나갈 수 있다. 그래서 이 검사를 통과해도
+    // 서버가 다시 본다. 로봇 상태는 폴링으로 받아 둔 값이라 여기서만 본다.
     const robot = availableRobots.find((item) => String(item.id) === submittedInspection.robotId);
-    if (!robot || String(robot.status ?? '').toUpperCase() !== ROBOT_READY_STATUS) {
+    if (robot && String(robot.status ?? '').toUpperCase() !== ROBOT_READY_STATUS) {
       setNotice('로봇과 연결되지 않았습니다.');
-      return;
-    }
-
-    // 점검 중인지는 **눌린 그 순간의 서버 상태**로 판단한다. 폴링으로 받아 둔 값은
-    // 최대 20초 묵을 수 있어, 다른 사람이 방금 시작한 점검을 놓친다.
-    try {
-      const response = await fetch(`${API_BASE_URL}/sessions`, { cache: 'no-store' });
-      if (!response.ok) throw new Error(`세션 조회 실패 (${response.status})`);
-      const running = asArray(await response.json()).find((candidate) => (
-        String(candidate.robot_id) === submittedInspection.robotId
-        && String(candidate.status ?? '').toUpperCase() === 'RUNNING'
-      ));
-      if (running) {
-        setNotice('지금 점검중인 로봇입니다.');
-        return;
-      }
-    } catch (error) {
-      setNotice(`로봇 상태를 확인하지 못했습니다: ${error instanceof Error ? error.message : '응답 없음'}`);
       return;
     }
 
@@ -2131,6 +2097,8 @@ export default function App() {
           district_id: submittedInspection.districtId,
           robot_id: Number(submittedInspection.robotId),
           approved_by: Number(submittedInspection.operatorId),
+          // 확인 코드는 서버가 검증한다. 화면은 사용자가 친 값을 그대로 넘길 뿐이다.
+          operator_code: submittedInspection.operatorCode,
           mode: 'AUTO',
           // 「점검 시작」을 누른 그 시각. 서버가 자기 시계로 찍으면 요청이 도착한
           // 순간이 되는데, 화면에 보여 준 시각과 다른 값이 기록될 수 있다.
@@ -2142,7 +2110,11 @@ export default function App() {
           },
         }),
       });
-      if (!response.ok) throw new Error('Cloud session 생성 실패');
+      if (!response.ok) {
+        // 서버가 왜 막았는지(확인 코드·로봇 상태·점검 중) 그대로 보여 준다.
+        const detail = asRecord(await response.json().catch(() => ({}))).detail;
+        throw new Error(typeof detail === 'string' && detail ? detail : 'Cloud session 생성 실패');
+      }
       const createdSession = asRecord(await response.json());
       createdSessionId = createdSession.id;
       if (createdSessionId === undefined) throw new Error('Cloud session ID 누락');
