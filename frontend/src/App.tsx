@@ -65,6 +65,10 @@ interface AiSummaryData {
   tone: 'idle' | 'pending' | 'ready' | 'error';
 }
 
+// 요약이 이보다 오래되면 지금 상황이 아니라고 본다. Agent 는 점검 중 수십 초마다
+// 새 요약을 내므로 3분이면 넉넉하고, 지난 점검 것이 넘어오는 것은 확실히 걸러낸다.
+const SUMMARY_STALE_AFTER_MS = 180_000;
+
 const idleAiSummary = (): AiSummaryData => ({
   message: 'AI 요약을 기다리고 있습니다.',
   time: '--:--:--',
@@ -1788,7 +1792,25 @@ export default function App() {
       const generatedAt = textValue(summary.generatedAt, summary.generated_at, summary.updatedAt, summary.updated_at);
       const rawSummaryMessage = textValue(summary.message, summary.summary);
       const summaryMessage = rawSummaryMessage?.trim().split(/\r?\n/, 1)[0].slice(0, 20);
-      if (!summaryFailed) {
+      // **지난 점검의 요약을 이번 점검에 띄우지 않는다.**
+      //
+      // 점검을 시작할 때 요약을 비우지만(`submitInspectionSetup`), 바로 다음 폴링에서
+      // Agent 가 아직 들고 있는 **예전 요약**이 그 자리를 다시 채운다. 실제로 04:06 에
+      // 시작한 점검 화면에 03:30 요약이 떠 있었다.
+      //
+      // 그래서 생성 시각을 본다. 이번 점검을 설정한 시각보다 앞서면 지난 점검 것이고,
+      // 그런 기준이 없더라도 너무 오래된 것은 지금 상황이 아니다.
+      const generatedAtMs = generatedAt ? new Date(generatedAt).getTime() : Number.NaN;
+      const inspectionStartedMs = configuredInspection?.configuredAt
+        ? new Date(configuredInspection.configuredAt).getTime()
+        : Number.NaN;
+      const summaryIsStale = Number.isFinite(generatedAtMs) && (
+        (Number.isFinite(inspectionStartedMs) && generatedAtMs < inspectionStartedMs)
+        || Date.now() - generatedAtMs > SUMMARY_STALE_AFTER_MS
+      );
+      if (summaryIsStale) {
+        setAiSummary(idleAiSummary());
+      } else if (!summaryFailed) {
         const tone: AiSummaryData['tone'] = summaryStatus === 'ready'
           ? 'ready'
           : summaryStatus === 'pending'
