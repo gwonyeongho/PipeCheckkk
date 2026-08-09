@@ -2010,6 +2010,10 @@ export default function App() {
   //
   // 운영자가 「점검 종료」를 눌렀으면 그 점검은 끝난 것이다. 로봇이 멈췄는지는 별개
   // 문제이므로 따로 알리고, 기록은 어느 쪽이든 닫는다.
+  //
+  // 모니터링의 긴급 정지(STOP)도 이 함수를 쓴다. 되돌릴 수 없는 조작이라 세션을
+  // 열어 둘 이유가 없다 — 예전에는 일시정지와 같은 경로여서 세션이 RUNNING 으로
+  // 남았고, 그 로봇으로 다음 점검을 걸 수 없었다.
   const handleEndInspection = useCallback(async () => {
     setEndingInspection(true);
     try {
@@ -2368,7 +2372,7 @@ export default function App() {
 
   useEffect(() => { if (!notice) return; const timer = window.setTimeout(() => setNotice(null), 2800); return () => window.clearTimeout(timer); }, [notice]);
   const pageContent = useMemo(() => {
-    if (page === 'monitoring') return <MonitoringPage defects={defects} live={live} agentConnected={agentConnected} events={events} session={session} inspection={configuredInspection} robotState={robotState} setPage={setPage} onForceStop={() => requireOperatorCode('긴급 정지', () => { void handleInspectionControl('paused').then((stopped) => { if (stopped) setPage('dashboard'); }); })} />;
+    if (page === 'monitoring') return <MonitoringPage defects={defects} live={live} agentConnected={agentConnected} events={events} session={session} inspection={configuredInspection} robotState={robotState} setPage={setPage} onForceStop={() => requireOperatorCode('긴급 정지', () => { void handleEndInspection().then(() => setPage('dashboard')); })} />;
     if (page === 'report') return <ReportPage session={session} report={report} reports={reports} />;
     if (page === 'threeD') return <ThreeDPage session={session} report={report} reports={reports} />;
     if (page === 'priority') return <PriorityMap active onStartInspection={openInspectionSetup} />;
