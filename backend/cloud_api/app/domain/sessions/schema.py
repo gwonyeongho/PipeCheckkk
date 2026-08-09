@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timezone
 from enum import Enum
 
 from pydantic import BaseModel, Field, field_validator
@@ -101,3 +101,25 @@ class SessionResponse(BaseModel):
     defect_summary: DefectSummary
     pipe: PipeSpec = Field(default_factory=PipeSpec)
     survey: SurveyRun = Field(default_factory=SurveyRun)
+
+    @field_validator("started_at", "ended_at", mode="after")
+    @classmethod
+    def stamp_utc(cls, value: datetime | None) -> datetime | None:
+        """시각을 UTC 로 명시해 내보낸다.
+
+        Mongo 는 시각을 UTC 로 저장하지만 드라이버가 **시간대 없는**(naive) datetime
+        으로 돌려준다. 그대로 직렬화하면 `2026-08-09T07:55:33.913000` 처럼 오프셋
+        없는 문자열이 나가는데, 이건 UTC 라는 표시가 어디에도 없다.
+
+        받는 쪽이 이걸 로컬시각으로 읽어 버리면(자바스크립트 `new Date()` 의 표준
+        동작이다) KST 기준 9시간 이른 시각이 된다 — 실제로 16시 55분 시작이 화면에
+        7시 55분으로 나왔고, 경과 시간도 그만큼 부풀었다.
+
+        여기서 시간대를 붙이면 오프셋이 실려 나가므로 클라이언트가 해석을 추측할
+        일이 없다. 값 자체는 바뀌지 않는다 — 같은 순간에 이름표만 붙인다.
+        """
+        if value is None:
+            return None
+        if value.tzinfo is None:
+            return value.replace(tzinfo=timezone.utc)
+        return value.astimezone(timezone.utc)
