@@ -85,6 +85,13 @@ interface CloudSession {
   start_point?: string;
   startPoint?: string;
   manhole?: string;
+  // 점검 시작 팝업에서 고른 값이 여기 실려 온다. 점검을 시작하지 않은 화면도
+  // 이걸 읽어야 같은 구간·방향을 보여 줄 수 있다.
+  survey?: {
+    survey_location?: string;
+    inspection_section?: string;
+    inspection_direction?: string;
+  };
   defect_summary?: {
     total?: number;
     critical?: number;
@@ -558,8 +565,13 @@ function TopCards({ live, session, inspection, agentConnected, summary, onOpenDa
   }, [inspectionActive]);
   const startedAt = inspectionActive ? textValue(inspection?.configuredAt, session?.started_at) : undefined;
   const allDetails = [
-    ['점검 구간', inspectionActive ? textValue(inspection?.section, inspection?.sectionName, live.section, session?.area, session?.region, session?.district_id === undefined ? undefined : `검사 구역 ${session.district_id}`) : undefined],
-    ['점검 방향', inspectionActive ? inspectionDirectionLabel(textValue(inspection?.direction, session?.direction, session?.inspection_direction)) : undefined],
+    // 「구간」 자리에는 구간이 와야 한다. 예전에는 세션에 실린 구간을 못 읽어
+    // `live.section`(Agent 의 mission.area = 점검 **위치**)으로 떨어졌고, 그래서
+    // 「서울…역삼1동 구간1」로 시작한 점검이 「광주…하남동」으로 보였다.
+    // 세션의 survey 를 화면 값 바로 다음에 두어, 점검을 시작하지 않은 화면도
+    // 같은 값을 읽게 한다.
+    ['점검 구간', inspectionActive ? textValue(inspection?.section, session?.survey?.inspection_section, inspection?.sectionName, session?.survey?.survey_location, live.section, session?.area, session?.region, session?.district_id === undefined ? undefined : `검사 구역 ${session.district_id}`) : undefined],
+    ['점검 방향', inspectionActive ? inspectionDirectionLabel(textValue(inspection?.direction, session?.survey?.inspection_direction, session?.direction, session?.inspection_direction)) : undefined],
     // 시작 시각을 먼저 두고 경과를 뒤에 둔다 — 「언제 시작해서 얼마나 됐다」 순서다.
     ['점검 시작', inspectionDateTimeLabel(startedAt)],
     ['실행 시간', inspectionActive ? inspectionElapsedLabel(startedAt) : undefined],
@@ -2401,6 +2413,7 @@ export default function App() {
         survey: {
           survey_location: configuredInspection.sectionName,
           inspection_section: configuredInspection.section,
+          inspection_direction: configuredInspection.direction,
         },
       }),
     }).catch(() => {
