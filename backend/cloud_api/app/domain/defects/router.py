@@ -79,6 +79,18 @@ DETECTION_HASH_DISTANCE = 8
 # 넉넉히 두고 사진으로 판단한다.
 DETECTION_APPEARANCE_WINDOW_S = 20.0
 
+# **원본 프레임 전체**가 이만큼 닮았으면 로봇이 사실상 안 움직인 것으로 본다.
+#
+# 결함 박스만 견주면 같은 결함이라도 다가갈수록 크기·자리가 달라져 못 잇는다.
+# 프레임을 통째로 견주면 「로봇이 그 자리에 머물렀다」가 드러나므로, 그 사이 같은
+# 유형으로 잡힌 것은 같은 결함으로 볼 수 있다. 실측(세션 216)에서 41건이 27건으로
+# 줄었다.
+#
+# 4로 좁게 잡는 이유: 프레임이 닮았다는 것은 「같은 결함」이 아니라 「안 움직였다」는
+# 뜻이라, 넓히면 한 화면에 있던 서로 다른 결함까지 하나로 뭉갠다. 10까지 올리면
+# 19건이 되지만 그 위험이 커진다.
+DETECTION_FRAME_HASH_DISTANCE = 4
+
 
 def as_utc(value: datetime | None) -> datetime:
     """Mongo 가 돌려주는 시간대 없는 시각을 UTC 로 못박는다.
@@ -256,6 +268,7 @@ async def keep_after_dedup(
     source_bytes: bytes,
     image_width: int,
     image_height: int,
+    frame_digest: str,
 ) -> list[tuple[int, DetectionItem, Severity, str]]:
     """저장할 탐지만 골라 (원래 순번, 항목, 심각도) 로 돌려준다.
 
@@ -331,7 +344,14 @@ async def keep_after_dedup(
             )
             stored_hash = stored.get("appearance_hash")
             looks_same = bool(stored_hash) and hamming_distance(digest, stored_hash) <= DETECTION_HASH_DISTANCE
-            if not (same_place or looks_same):
+            # 프레임이 거의 같으면 로봇이 그 자리에 머문 것이다. 같은 유형이 다시
+            # 잡혔다면 새 결함이 아니라 같은 것을 또 본 것으로 본다.
+            stored_frame = stored.get("frame_hash")
+            same_frame = (
+                bool(stored_frame)
+                and hamming_distance(frame_digest, stored_frame) <= DETECTION_FRAME_HASH_DISTANCE
+            )
+            if not (same_place or looks_same or same_frame):
                 continue
             if rank <= SEVERITY_RANK.get(Severity(stored["severity"]), 0):
                 duplicate = True
@@ -353,6 +373,7 @@ def build_detection_documents(
     appearance_hashes: list[str],
     mask_boxes: list[Box],
     detection_indexes: list[int],
+    frame_hash: str,
 ) -> list[dict]:
     """결함마다 사진을 만들고 저장할 문서를 조립한다.
 
@@ -418,6 +439,8 @@ def build_detection_documents(
                 "bbox": item.bbox.model_dump(),
                 # 다음 프레임이 「같은 결함을 또 찍었는지」 견줄 때 쓰는 생김새 요약.
                 "appearance_hash": digest,
+                # 원본 프레임 전체의 요약. 「로봇이 그 자리에 머물렀는지」를 본다.
+                "frame_hash": frame_hash,
                 "repair_status": RepairStatus.BEFORE.value,
                 "action_type": None,
                 "review_status": ReviewStatus.PENDING.value,
@@ -463,9 +486,12 @@ async def create_detection_defects(
     source_bytes = resolved.read_bytes()
     width, height = image_size(source_bytes)
 
+    # 프레임 전체 해시는 요청당 한 번만 구한다 — 한 요청의 결함들은 같은 사진이다.
+    frame_digest = appearance_hash(source_bytes, Box(0.0, 0.0, float(width), float(height)))
+
     # 잡음과 연속 중복을 먼저 걸러 낸다. 남은 것만 사진을 만들고 저장한다.
     kept = await keep_after_dedup(
-        database, session_id, payload, items, source_bytes, width, height
+        database, session_id, payload, items, source_bytes, width, height, frame_digest
     )
     if not kept:
         return []
@@ -516,6 +542,7 @@ async def create_detection_defects(
             appearance_hashes,
             mask_boxes,
             detection_indexes,
+            frame_digest,
         )
     except Exception as error:
         raise HTTPException(status_code=500, detail=f"크롭 생성 실패: {error}") from error
