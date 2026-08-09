@@ -63,16 +63,39 @@ DETECTION_MERGE_WINDOW_S = 5.0
 # 실측(세션 217, 30건)에서 0.5 미만이 9건이었다.
 DETECTION_CONFIDENCE_FLOOR = 0.5
 
-# **심각 등급은 신뢰도가 낮아도 버리지 않는다.**
+# **심각 등급은 하한을 낮춰 주되 면제하지는 않는다.**
 #
-# 심각도는 박스 면적으로 정하고 신뢰도는 YOLO 의 확신도라 서로 다른 축이다. 실제로
-# 「큰 균열인데 확신이 낮은」 CRITICAL 이 하한 0.4 에 17건 걸렸다. 하수관로 점검에서
-# 심각 결함을 놓치는 것은 잡음 몇 건을 남기는 것보다 나쁘다.
+# 심각도는 박스 면적으로 정하고 신뢰도는 YOLO 의 확신도라 서로 다른 축이다. 그래서
+# 「큰 균열인데 확신이 낮은」 것을 살리려 심각 등급은 하한을 통째로 면제했었다.
+# 그랬더니 **신뢰도 0.29~0.38 짜리가 보고서에 4건 실렸다**(세션 218). 박스가 크면
+# 무조건 CRITICAL 이 되므로, 면제는 사실상 「큰 박스는 아무거나 통과」였다.
+#
+# 0.4 로 낮춰서 받는다 — 일반 하한 0.5 보다는 무르되, 탐지기 자신도 확신하지 못한
+# 0.3 대는 걷어낸다.
+DETECTION_CRITICAL_FLOOR = 0.4
+
 SEVERITY_RANK = {Severity.NORMAL: 0, Severity.WARNING: 1, Severity.CRITICAL: 2}
 
 # 박스가 이만큼 겹치면 같은 자리를 두 번 잡은 것으로 본다. 한 프레임 안에서 YOLO 가
 # 같은 균열에 박스를 두세 개 씌우는 일이 실제로 있었다(IoU 0.97 = 1픽셀 차이).
 DETECTION_IOU_THRESHOLD = 0.5
+
+# 프레임을 건너뛰며 같은 결함을 잇기 위한 느슨한 겹침 기준.
+#
+# 세션 218 을 사람이 직접 훑어 「같은 결함」이라고 짚은 쌍과 아닌 쌍의 IoU 를 재 봤다.
+#
+#   같은 결함:   2-5 = 0.104   7-13 = 0.529   12-14 = 0.361
+#   다른 결함:   1-4, 1-6, 4-6, 2-8, 8-11, 1-7, 6-7 — **전부 정확히 0.000**
+#
+# 서로 다른 결함은 박스가 단 한 픽셀도 겹치지 않는다. 관 안에서 결함들이 서로 떨어져
+# 있으니 당연한 결과다. 그래서 「조금이라도 겹치면 같은 것」으로 봐도 안전하다.
+# 0.5 로는 0.104·0.361 을 놓쳐 중복 3쌍이 그대로 보고서에 실렸다.
+DETECTION_TRACK_IOU_THRESHOLD = 0.1
+
+# 그 겹침을 견주는 시간 범위. 로봇이 한 자리에 오래 머물면 같은 결함이 39초 뒤에 다시
+# 잡힌다(세션 218 의 7-13). 20초로는 못 이어서 45초로 둔다. 시간만으로는 아무것도
+# 묶지 않고 **겹침이 있을 때만** 쓰므로 넓혀도 과병합하지 않는다.
+DETECTION_TRACK_WINDOW_S = 45.0
 
 # 사진 생김새가 이만큼까지 비슷하면 같은 결함으로 본다 (64비트 중 다른 비트 수).
 # 실측에서 8이면 30건이 22건으로, 12면 20건으로 줄었다. 12는 46초 떨어진 결함까지
@@ -295,10 +318,13 @@ async def keep_after_dedup(
     """
     detected_at = payload.detected_at or datetime.now(timezone.utc)
     # 사진 비교는 시간 창을 넓게 본다. 로봇이 같은 결함을 오래 바라볼 수 있다.
+    # 규칙마다 창이 다르므로 **가장 긴 것**까지 가져와야 한다 — 20초만 가져오면
+    # 45초짜리 겹침 규칙이 견줄 대상 자체를 못 받아 조용히 놀게 된다.
+    lookback_window = max(DETECTION_APPEARANCE_WINDOW_S, DETECTION_TRACK_WINDOW_S)
     lookback = await database.defects.find(
         {
             "session_id": session_id,
-            "detected_at": {"$gte": detected_at - timedelta(seconds=DETECTION_APPEARANCE_WINDOW_S)},
+            "detected_at": {"$gte": detected_at - timedelta(seconds=lookback_window)},
         }
     ).to_list(length=None)
 
@@ -307,7 +333,12 @@ async def keep_after_dedup(
         severity = item.severity or severity_from_bbox(
             item.bbox, image_width=image_width, image_height=image_height
         )
-        if item.confidence < DETECTION_CONFIDENCE_FLOOR and severity is not Severity.CRITICAL:
+        floor = (
+            DETECTION_CRITICAL_FLOOR
+            if severity is Severity.CRITICAL
+            else DETECTION_CONFIDENCE_FLOOR
+        )
+        if item.confidence < floor:
             continue
 
         box = Box(item.bbox.x1, item.bbox.y1, item.bbox.x2, item.bbox.y2)
@@ -334,26 +365,37 @@ async def keep_after_dedup(
                 continue
             elapsed = (detected_at - as_utc(stored.get("detected_at"))).total_seconds()
             stored_box = stored.get("bbox") or {}
+            overlap = box_iou(
+                box,
+                Box(
+                    stored_box.get("x1", 0.0),
+                    stored_box.get("y1", 0.0),
+                    stored_box.get("x2", 0.0),
+                    stored_box.get("y2", 0.0),
+                ),
+            )
             same_place = (
                 elapsed <= DETECTION_MERGE_WINDOW_S
-                or box_iou(
-                    box,
-                    Box(
-                        stored_box.get("x1", 0.0),
-                        stored_box.get("y1", 0.0),
-                        stored_box.get("x2", 0.0),
-                        stored_box.get("y2", 0.0),
-                    ),
-                )
-                >= DETECTION_IOU_THRESHOLD
+                or overlap >= DETECTION_IOU_THRESHOLD
+                # 로봇이 전진하면 같은 결함도 박스가 커지고 자리가 밀린다. 겹침이
+                # 남아 있는 동안은 같은 것을 계속 보고 있는 것이다.
+                or (elapsed <= DETECTION_TRACK_WINDOW_S and overlap >= DETECTION_TRACK_IOU_THRESHOLD)
             )
+            # 생김새·프레임 비교는 원래 창(20초) 그대로 둔다. 위에서 조회 범위를
+            # 45초로 넓힌 것은 겹침 규칙 때문이지 이 둘의 기준을 푼 게 아니다.
+            within_appearance_window = elapsed <= DETECTION_APPEARANCE_WINDOW_S
             stored_hash = stored.get("appearance_hash")
-            looks_same = bool(stored_hash) and hamming_distance(digest, stored_hash) <= DETECTION_HASH_DISTANCE
+            looks_same = (
+                within_appearance_window
+                and bool(stored_hash)
+                and hamming_distance(digest, stored_hash) <= DETECTION_HASH_DISTANCE
+            )
             # 프레임이 거의 같으면 로봇이 그 자리에 머문 것이다. 같은 유형이 다시
             # 잡혔다면 새 결함이 아니라 같은 것을 또 본 것으로 본다.
             stored_frame = stored.get("frame_hash")
             same_frame = (
-                bool(stored_frame)
+                within_appearance_window
+                and bool(stored_frame)
                 and hamming_distance(frame_digest, stored_frame) <= DETECTION_FRAME_HASH_DISTANCE
             )
             if not (same_place or looks_same or same_frame):
