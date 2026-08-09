@@ -7,7 +7,7 @@ import { motorOutputPercent } from './services/agent.mjs';
 import {
   Activity, ArrowLeft, ArrowRight, Bot,
   Box, CalendarDays, CircleCheck, CircleStop, Clock3, FileBarChart, Home, LayoutDashboard, MapPin,
-  Menu, ShieldCheck,
+  Menu, Play, ShieldCheck,
   SlidersHorizontal, Wifi, X,
 } from 'lucide-react';
 
@@ -832,13 +832,23 @@ function InspectionSetupModal({
 
 function ControlPanel({ state, onAction, onEndInspection, ending }: { state: RobotState; onAction: (state: RobotState) => void; onEndInspection: () => void; ending: boolean }) {
   const running = state === 'running';
-  const inspectionActive = running || state === 'paused';
+  const paused = state === 'paused';
+  const inspectionActive = running || paused;
+  // 한 버튼이 상태에 따라 일시정지/재개로 바뀐다. 두 개를 나란히 두면 지금 어느
+  // 쪽이 유효한지 매번 읽어야 하고, 정지 중에 또 정지를 누르는 일이 생긴다.
   return (
     <article className="card control-panel">
       <div className="section-header exploration-round"><strong>로봇 제어</strong></div>
       <div className="control-grid">
-        <button className={`control-btn start ${running ? 'pause' : ''}`} disabled={!running} onClick={() => onAction('paused')}><i className="control-stop-shape" /><span>점검 중지</span></button>
-        {/* 점검 종료는 되돌릴 수 없는 조작이라 중지와 붙여 두지 않고 아래에 둔다. */}
+        <button
+          className={`control-btn start ${running ? 'pause' : paused ? 'resume' : ''}`}
+          disabled={!inspectionActive}
+          onClick={() => onAction(running ? 'paused' : 'running')}
+        >
+          {running
+            ? <><i className="control-stop-shape" /><span>일시정지</span></>
+            : <><Play size={18} /><span>재개</span></>}
+        </button>
         <button className="control-btn finish" disabled={!inspectionActive || ending} onClick={onEndInspection}><CircleStop size={20} /><span>{ending ? '종료 처리 중…' : '점검 종료'}</span></button>
       </div>
       <div className="direction-control" aria-label="로봇 방향 제어">
@@ -1806,19 +1816,41 @@ export default function App() {
     try {
       const response = await fetch(`${AGENT_API_URL}/api/hermes/stop`, { method: 'POST' });
       if (!response.ok) throw new Error();
-      setNotice('점검이 중지되었습니다.');
+      setNotice('점검을 일시정지했습니다.');
       void loadAgentData();
       return true;
     } catch {
-      setNotice('점검 중지 요청에 실패했습니다.');
+      setNotice('일시정지 요청에 실패했습니다.');
       return false;
     }
   }, [loadAgentData]);
 
+  // 재개는 **같은 세션·같은 operation** 으로 Agent 주행을 다시 건다. 세션을 새로
+  // 만들지 않으므로 그동안 쌓인 결함과 주행 로그가 이어진다.
+  //
+  // 다만 Agent 에는 pause/resume 이 없고 start/stop 뿐이다. 그래서 로봇은 멈춘
+  // 지점을 기억하지 못하고 주행 판단을 처음부터 다시 시작한다. 진짜 재개가
+  // 필요하면 Agent 쪽에 재개 엔드포인트가 있어야 한다.
+  const resumeHermesInspection = useCallback(async () => {
+    if (configuredInspection?.sessionId === undefined) {
+      setNotice('재개할 점검 정보가 없습니다. 점검을 새로 시작하세요.');
+      return false;
+    }
+    const resumed = await handleRobotAction(
+      'running',
+      configuredInspection.sectionName,
+      configuredInspection.sessionId,
+      configuredInspection.operationId,
+    );
+    if (resumed) setNotice('점검을 재개했습니다.');
+    return resumed;
+  }, [configuredInspection, handleRobotAction]);
+
   const handleInspectionControl = useCallback(async (requestedState: RobotState) => {
-    if (requestedState !== 'paused') return false;
-    return stopHermesInspection();
-  }, [stopHermesInspection]);
+    if (requestedState === 'paused') return stopHermesInspection();
+    if (requestedState === 'running') return resumeHermesInspection();
+    return false;
+  }, [resumeHermesInspection, stopHermesInspection]);
 
   // Agent 미션 명령 하나를 보낸다. 실패하면 던져서 호출부가 화면 이동을 멈추게 한다 —
   // 초기화가 안 된 채 우선순위 화면으로 넘어가면 다음 점검이 옛 미션 위에서 시작된다.
