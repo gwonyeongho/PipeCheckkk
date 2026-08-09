@@ -107,15 +107,24 @@ DETECTION_TRACK_WINDOW_S = 45.0
 #   세션 218   같은 결함 최대 21   다른 결함 최소 22
 #   세션 219   같은 결함 최대 15   다른 결함 최소 30
 #
-# 18 로 둔다. 219 의 중복은 전부 잡히고, 218 은 셋 중 둘을 잡는다. 놓치는 한 쌍
-# (거리 21)까지 잡으려면 21 로 올려야 하는데 218 의 다른 결함이 22 라 여유가 1
-# 밖에 없다. 서로 다른 결함을 하나로 뭉개는 쪽이 중복을 남기는 쪽보다 나쁘다 —
-# 결함 누락은 환경부 지침 표 8.7 의 1등급 오류다.
-DETECTION_HASH_DISTANCE = 18
+# 세션 220 을 더해 **비교 창을 45초로 맞춘 뒤** 다시 재니 간극이 벌어졌다. 예전에
+# 218 의 다른 결함이 22 로 붙어 보였던 것은 48.8초 떨어진 쌍을 견주고 있어서였다 —
+# 그 정도 시간이면 로봇이 딴 데를 보고 있어 애초에 비교 대상이 아니다.
+#
+#   세션 218   같은 결함 최대 21   다른 결함 최소 28
+#   세션 219   같은 결함 최대 15   다른 결함 최소 30
+#   세션 220   같은 결함 최대 22   다른 결함 최소 27
+#
+# 22 와 27 사이인 24 로 둔다. 양쪽에 여유가 2 와 3 이다.
+DETECTION_HASH_DISTANCE = 24
 
 # 생김새를 견주는 시간 범위. 박스 위치는 로봇이 전진하면 크게 달라지므로 시간 창을
 # 넉넉히 두고 사진으로 판단한다.
-DETECTION_APPEARANCE_WINDOW_S = 20.0
+#
+# 20초였다. 세션 220 에서 같은 표면 손상이 40.8초에 걸쳐 세 번 잡혔는데 창 밖이라
+# 견주지도 못했다. 겹침 규칙과 같은 45초로 맞춘다. 창을 넓히면 오히려 간극이
+# 벌어진다 — 위 DETECTION_HASH_DISTANCE 의 실측을 보라.
+DETECTION_APPEARANCE_WINDOW_S = 45.0
 
 # **원본 프레임 전체**가 이만큼 닮았으면 로봇이 사실상 안 움직인 것으로 본다.
 #
@@ -130,18 +139,17 @@ DETECTION_APPEARANCE_WINDOW_S = 20.0
 DETECTION_FRAME_HASH_DISTANCE = 4
 
 
-# 사진 판독이 끝나기를 결함 목록이 기다려 주는 시간.
+# 사진 판독을 기다려 주는 시간. 이 시간이 지나면 판독이 안 왔어도 「끝난 것」으로
+# 쳐서 `photo_reviewed` 를 참으로 내보낸다.
 #
-# 결함은 탐지 즉시 저장되지만 사진 판독은 11.7초쯤 뒤에 온다. 그동안 목록에 올려
-# 두면 판독이 「사진에 없다」고 할 때 **화면의 결함 수가 줄어든다.** 보는 사람에게는
-# 시스템이 틀린 것처럼 읽힌다 — 실제로는 오탐을 걸러낸 것인데도.
-#
-# 그래서 판독이 끝난 것만 내보낸다. 결함이 10초쯤 늦게 뜨는 대신 숫자가 되돌아가는
-# 일이 없다.
+# 결함은 탐지 즉시 저장되지만 사진 판독은 11.7초쯤 뒤에 온다. 결함 **목록**은 그동안에도
+# 보여 준다 — 로봇이 지금 무엇을 보고 있는지가 점검 중 화면의 핵심이다. 하지만 결함
+# **통계**까지 먼저 세면, 판독이 「사진에 없다」고 할 때마다 숫자가 줄어들어 계산이
+# 틀린 것처럼 보인다. 그래서 통계는 판독이 끝난 것만 센다.
 #
 # 45초로 두는 이유: 판독은 동시 2건씩 도므로 대기열이 길어지면 한 건이 20~30초까지
 # 밀린다. 그보다 넉넉해야 정상 상황에서 이 안전장치가 안 걸린다. 반대로 판독 서버가
-# 죽으면 이게 유일한 통로라 무한정 길게 둘 수도 없다.
+# 죽으면 통계가 영영 0 으로 남으므로 무한정 길게 둘 수도 없다.
 PREREAD_GRACE_PERIOD = timedelta(seconds=45)
 
 
@@ -157,9 +165,26 @@ def as_utc(value: datetime | None) -> datetime:
     return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
 
 
-def convert_defect(document: dict) -> DefectResponse:
+def convert_defect(document: dict, *, settled_before: datetime | None = None) -> DefectResponse:
+    """결함 문서를 응답으로 옮기고 **사진 판독이 끝났는지**를 함께 실어 준다.
+
+    결함 목록은 탐지 즉시 보여 줘야 한다 — 로봇이 지금 무엇을 보고 있는지가 점검 중
+    화면의 핵심이다. 반면 결함 통계는 판독이 끝난 것만 세야 한다. 판독이 「사진에
+    없다」고 하면 그 결함은 목록에서 빠지는데, 통계가 먼저 세어 두면 **숫자가
+    줄어들어** 계산이 틀린 것처럼 보인다.
+
+    그래서 거르지 않고 표시만 해서 보낸다. 무엇을 세고 무엇을 보여 줄지는 화면이
+    정한다.
+    """
     document.pop("_id", None)
-    return DefectResponse.model_validate(document)
+    response = DefectResponse.model_validate(document)
+    if settled_before is not None:
+        detected_at = as_utc(response.detected_at)
+        response.photo_reviewed = bool(document.get("photo_description")) or (
+            # 판독 서버가 죽어도 통계가 영영 0 으로 남지는 않게 한다.
+            detected_at <= settled_before
+        )
+    return response
 
 
 async def update_session_defect_summary(database, session_id: int, severity: Severity) -> None:
@@ -214,28 +239,14 @@ async def account_detection_summary_once(
 async def get_session_defects(session_id: int, request: Request) -> list[DefectResponse]:
     database = request.app.state.database
     cursor = (
-        database.defects.find(
-            {
-                "session_id": session_id,
-                # 사진에서 확인되지 않은 결함(REJECTED)은 목록에 내보내지 않는다.
-                "review_status": {"$ne": ReviewStatus.REJECTED.value},
-                "$or": [
-                    # 사진 판독이 끝난 것.
-                    {"photo_description": {"$exists": True}},
-                    # 아직 안 끝났지만 너무 오래 기다린 것 (안전장치).
-                    {
-                        "detected_at": {
-                            "$lte": datetime.now(timezone.utc) - PREREAD_GRACE_PERIOD
-                        }
-                    },
-                ],
-            }
-        )
+        # 사진에서 확인되지 않은 결함(REJECTED)은 목록에 내보내지 않는다.
+        database.defects.find({"session_id": session_id, "review_status": {"$ne": ReviewStatus.REJECTED.value}})
         .sort("detected_at", DESCENDING)
         .limit(100)
     )
     documents = await cursor.to_list(length=100)
-    return [convert_defect(document) for document in documents]
+    settled_before = datetime.now(timezone.utc) - PREREAD_GRACE_PERIOD
+    return [convert_defect(document, settled_before=settled_before) for document in documents]
 
 
 @router.post(
