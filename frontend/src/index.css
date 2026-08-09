@@ -566,9 +566,16 @@ button:focus-visible, select:focus-visible { outline: 3px solid rgba(79, 124, 24
 .inspection-setup-icon { width: 38px; height: 38px; display: grid; place-items: center; border-radius: 11px; color: #365fc6; background: #edf2ff; }
 .inspection-setup-close { width: 38px; height: 38px; display: grid; place-items: center; border-radius: 10px; color: #7d8797; background: transparent; cursor: pointer; transition: color .18s ease, background .18s ease; }
 .inspection-setup-close:hover { color: #344057; background: #f3f5f8; }
-.inspection-setup-form { padding: var(--card-pad) 28px 28px; display: grid; grid-template-columns: 1fr 1fr; gap: var(--card-gap) var(--card-pad); }
-.inspection-field { min-width: 0; display: grid; gap: 8px; }
+/* 12칸 격자. 한 줄에 둘(6+6)도 셋(4+3+5)도 담아야 해서 2칸 격자로는 안 됩니다.
+   칸 수를 12로 두면 각 줄의 비율을 span 으로 직접 정할 수 있습니다. */
+.inspection-setup-form { padding: var(--card-pad) 28px 28px; display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: var(--card-gap) var(--card-pad); }
+.inspection-field { min-width: 0; display: grid; gap: 8px; grid-column: span 6; }
 .inspection-field-full { grid-column: 1 / -1; }
+/* 둘째 줄 셋: 로봇 · 방향 · 시작 시간. 방향은 「정방향 (→)」 정도만 들어가면 되므로
+   가장 좁게 두고, 남는 폭을 로봇 이름과 시각에 줍니다. */
+.inspection-field-robot { grid-column: span 4; }
+.inspection-field-direction { grid-column: span 3; }
+.inspection-field-time { grid-column: span 5; }
 .inspection-field > span { color: #464e5e; font-size: 11px; font-weight: 750; }
 .inspection-field input, .inspection-field select { width: 100%; height: 51px; padding: 0 15px; border: 1px solid #d5dbe7; border-radius: 11px; outline: none; color: #232a39; background: #f8f9fc; font: 650 11px "Noto Sans KR", sans-serif; transition: border-color .18s ease, box-shadow .18s ease, background .18s ease; }
 .inspection-field input::placeholder { color: #9aa4b4; font-weight: 500; }
@@ -641,7 +648,7 @@ button:focus-visible, select:focus-visible { outline: 3px solid rgba(79, 124, 24
   .ai-summary-header { align-items: flex-start; }.ai-summary-header > div .heading-icon { display: none; }
   .report-hero { align-items: flex-start; flex-direction: column; gap: var(--card-gap); }.report-kpis { grid-template-columns: 1fr 1fr; gap: var(--card-gap); }.health-breakdown { grid-template-columns: 1fr; }
   .report-toolbar { align-items: stretch; flex-direction: column; }.report-filters { align-items: stretch; flex-direction: column; }.report-date-control input, .report-filter select { width: 100%; }.report-toolbar .report-actions { margin-left: 0; }
-  .inspection-setup-backdrop { padding: 12px; }.inspection-setup-modal { max-height: calc(100vh - 24px); border-radius: 16px; }.inspection-setup-header { min-height: 70px; margin: 0 18px; }.inspection-setup-header h2 { font-size: 16px; }.inspection-setup-form { padding: var(--card-pad); grid-template-columns: 1fr; gap: var(--card-pad-sm); }.inspection-field-full, .inspection-setup-actions { grid-column: 1; }.inspection-setup-actions { grid-template-columns: 1fr; }.inspection-submit { grid-row: 1; }
+  .inspection-setup-backdrop { padding: 12px; }.inspection-setup-modal { max-height: calc(100vh - 24px); border-radius: 16px; }.inspection-setup-header { min-height: 70px; margin: 0 18px; }.inspection-setup-header h2 { font-size: 16px; }.inspection-setup-form { padding: var(--card-pad); grid-template-columns: 1fr; gap: var(--card-pad-sm); }.inspection-field, .inspection-field-full, .inspection-field-robot, .inspection-field-direction, .inspection-field-time, .inspection-setup-actions { grid-column: 1; }.inspection-setup-actions { grid-template-columns: 1fr; }.inspection-submit { grid-row: 1; }
   .report-defect-list-body { padding: var(--card-pad-sm); }.report-defect-detail { grid-template-columns: 1fr; }.report-defect-visual { width: 100%; height: auto; }.report-defect-info { min-height: 0; padding: var(--card-pad); }.report-defect-meta { grid-template-columns: 1fr; }.report-defect-meta > div.wide { grid-column: auto; }
 }
 @media (prefers-reduced-motion: reduce) {
