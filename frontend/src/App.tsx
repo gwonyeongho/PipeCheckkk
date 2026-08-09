@@ -160,17 +160,26 @@ const inspectionDirectionLabel = (direction?: string) => {
   return direction;
 };
 
+// 시각 문자열은 두 경로로 들어온다.
+//
+//   팝업이 넘긴 configuredAt  "2026-08-09T07:55:33.000Z"  ← Z 있음
+//   API 의 session.started_at "2026-08-09T07:55:33"       ← Z 없음. 값은 UTC
+//
+// `new Date()` 는 표준에 따라 **시간대 표기가 없으면 로컬시각으로** 읽는다. 그래서
+// 뒤엣것이 07:55 KST 로 잡혀 화면에 9시간 이른 시각이 나왔다(16:55 → 7시 55분).
+// `parseUtcTimestamp` 가 없는 Z 를 붙여 주므로 두 경로가 같은 값이 된다.
 const inspectionDateTimeLabel = (value?: string) => {
   if (!value) return undefined;
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? value : date.toLocaleString('ko-KR', { hour12: false });
+  const milliseconds = parseUtcTimestamp(value);
+  return Number.isNaN(milliseconds) ? value : new Date(milliseconds).toLocaleString('ko-KR', { hour12: false });
 };
 
 const inspectionElapsedLabel = (startedAt?: string, endedAt?: string) => {
   if (!startedAt) return undefined;
-  const started = new Date(startedAt).getTime();
+  // 여기서 로컬로 잘못 읽으면 경과가 9시간 부풀어 「09:00:21」 같은 값이 나온다.
+  const started = parseUtcTimestamp(startedAt);
   if (!Number.isFinite(started)) return undefined;
-  const ended = endedAt ? new Date(endedAt).getTime() : Date.now();
+  const ended = endedAt ? parseUtcTimestamp(endedAt) : Date.now();
   if (!Number.isFinite(ended)) return undefined;
   const elapsedSeconds = Math.max(0, Math.floor((ended - started) / 1000));
   const hours = Math.floor(elapsedSeconds / 3600);
@@ -532,8 +541,9 @@ function TopCards({ live, session, inspection, agentConnected, summary, onOpenDa
   const allDetails = [
     ['점검 구간', inspectionActive ? textValue(inspection?.section, inspection?.sectionName, live.section, session?.area, session?.region, session?.district_id === undefined ? undefined : `검사 구역 ${session.district_id}`) : undefined],
     ['점검 방향', inspectionActive ? inspectionDirectionLabel(textValue(inspection?.direction, session?.direction, session?.inspection_direction)) : undefined],
-    ['실행 시간', inspectionActive ? inspectionElapsedLabel(startedAt) : undefined],
+    // 시작 시각을 먼저 두고 경과를 뒤에 둔다 — 「언제 시작해서 얼마나 됐다」 순서다.
     ['점검 시작', inspectionDateTimeLabel(startedAt)],
+    ['실행 시간', inspectionActive ? inspectionElapsedLabel(startedAt) : undefined],
     // 「시작 지점」은 세션에 안 담기는 값이라 늘 '--' 였고, 「점검 진행률」은 구간
     // 전장을 모르면 계산 근거가 없어 뺐습니다. 줄어든 높이는 아래 격자가 받습니다.
   ] as const;
