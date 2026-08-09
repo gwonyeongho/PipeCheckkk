@@ -244,7 +244,9 @@ button:focus-visible, select:focus-visible { outline: 3px solid rgba(79, 124, 24
 .exploration-round strong { color: #293247; font-size: 14px; font-weight: 800; letter-spacing: -.02em; }
 .control-state { padding: 5px 8px; border-radius: 7px; color: #667185; background: #f2f4f8; font-size: 7px; font-weight: 800; text-transform: uppercase; }
 .control-state.running { color: #249d58; background: #ebf8f0; }.control-state.paused { color: #d58200; background: #fff5e4; }.control-state.emergency { color: #d94334; background: #ffefed; }
-.control-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; padding: var(--card-pad); }
+/* 「로봇 복귀」를 걷어내 버튼이 둘만 남았습니다. 2열이면 점검 중지가 반 칸만
+   차지해 옆이 비므로 한 열로 쌓습니다. */
+.control-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; padding: var(--card-pad); }
 .control-btn { min-height: 61px; display: flex; align-items: center; gap: 10px; padding: 10px 11px; border-radius: 11px; text-align: left; cursor: pointer; transition: transform .18s ease, filter .18s ease, opacity .18s ease; }
 .control-btn:hover:not(:disabled) { transform: translateY(-2px); filter: brightness(.98); }
 .control-btn:disabled { opacity: .4; cursor: not-allowed; }
@@ -252,8 +254,8 @@ button:focus-visible, select:focus-visible { outline: 3px solid rgba(79, 124, 24
 .control-btn.start { justify-content: center; color: white; background: linear-gradient(135deg, #5b86f7, #416fe8); box-shadow: 0 8px 18px rgba(79,124,247,.18); }
 .control-stop-shape { width: 14px; height: 14px; flex: 0 0 auto; border-radius: 3px; background: currentColor; }
 .control-play-shape { width: 0; height: 0; flex: 0 0 auto; border-top: 8px solid transparent; border-bottom: 8px solid transparent; border-left: 12px solid currentColor; }
-.control-btn.pause { color: #cc7b00; background: #fff4e2; }.control-btn.resume { color: #25a35a; background: #eaf8f0; }.control-btn.return { justify-content: center; color: #59677d; background: #f1f4f8; }
-.control-grid .control-btn.return { grid-column: auto; }
+.control-btn.pause { color: #cc7b00; background: #fff4e2; }.control-btn.resume { color: #25a35a; background: #eaf8f0; }
+.control-grid .control-btn.start { justify-content: center; }
 /* 점검 종료 — 되돌릴 수 없는 조작이라 두 칸을 다 써서 따로 놓는다. */
 .control-grid .control-btn.finish { grid-column: 1 / -1; justify-content: center; color: #b23c30; background: #fdecea; }
 .control-grid .control-btn.finish:hover:not(:disabled) { background: #fbdfdb; }
