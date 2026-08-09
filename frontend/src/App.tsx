@@ -409,23 +409,6 @@ const defectTypeLabel = (type: string) => {
   return labels[type.toLowerCase().replaceAll('_', ' ')] ?? type;
 };
 
-const defectStatusLabel = (status: string) => {
-  const labels: Record<string, string> = {
-    detected: '탐지됨',
-    monitoring: '관찰 중',
-    recorded: '기록됨',
-    'review required': '검토 필요',
-    pending: '대기',
-    reviewed: '검토 완료',
-    repaired: '보수 완료',
-    before: '보수 전',
-    in_progress: '보수 중',
-    completed: '보수 완료',
-    not_needed: '보수 보류',
-  };
-  return labels[status.toLowerCase()] ?? status;
-};
-
 const eventCategoryLabel = (category: string) => {
   const labels: Record<string, string> = {
     system: '시스템',
@@ -937,7 +920,7 @@ function DefectTable({ defects, selected, setSelected }: { defects: Defect[]; se
       <div className="table-scroll draggable-scroll" {...dragScroll}><table className="defect-table"><thead><tr><th>결함 이미지</th><th>결함 유형</th><th>탐지 시각</th><th>신뢰도</th><th>상태</th></tr></thead><tbody>
         {defects.length === 0
           ? <tr><td colSpan={5}><div className="empty-state">현재 세션에서 조회된 결함이 없습니다.</div></td></tr>
-          : defects.map((defect) => <tr key={defect.id} className={selected?.id === defect.id ? 'selected' : ''} onClick={() => setSelected(defect)}><td><div className="defect-thumb">{defect.image && <img src={defect.image} alt="" onError={(event) => { event.currentTarget.style.display = 'none'; }} />}<span>{defect.id}</span></div></td><td><strong>{defectTypeLabel(defect.type)}</strong></td><td>{defect.time}</td><td><div className="confidence-cell"><strong>{defect.confidence === undefined ? '--' : `${defect.confidence.toFixed(1)}%`}</strong><div><i style={{ width: `${defect.confidence ?? 0}%` }} /></div></div></td><td><span className="status-text"><StatusDot online={defect.severity !== 'Critical'} />{defectStatusLabel(defect.status)}</span></td></tr>)}
+          : defects.map((defect) => <tr key={defect.id} className={selected?.id === defect.id ? 'selected' : ''} onClick={() => setSelected(defect)}><td><div className="defect-thumb">{defect.image && <img src={defect.image} alt="" onError={(event) => { event.currentTarget.style.display = 'none'; }} />}<span>{defect.id}</span></div></td><td><strong>{defectTypeLabel(defect.type)}</strong></td><td>{defect.time}</td><td><div className="confidence-cell"><strong>{defect.confidence === undefined ? '--' : `${defect.confidence.toFixed(1)}%`}</strong><div><i style={{ width: `${defect.confidence ?? 0}%` }} /></div></div></td><td><span className={`status-text severity-${defect.severity.toLowerCase()}`}><i className="severity-dot" aria-hidden="true" />{severityLabel[defect.severity]}</span></td></tr>)}
       </tbody></table></div>
     </article>
   );
@@ -945,41 +928,10 @@ function DefectTable({ defects, selected, setSelected }: { defects: Defect[]; se
 
 // `selected` 는 「보고서를 골랐는가」다. `report` 로 대신 판단하면 불러오는 동안
 // 잠깐 미선택으로 보이고, 결함이 0건인 보고서와 미선택을 구분할 수도 없다.
-function ReportDefectList({ defects, report, selected, onDefectUpdate }: { defects: Defect[]; report: CloudReport | null; selected: boolean; onDefectUpdate: (defect: Defect) => void }) {
+function ReportDefectList({ defects, report, selected }: { defects: Defect[]; report: CloudReport | null; selected: boolean }) {
   // 「1등급 (심각)」처럼 등급 번호를 붙이지 않는다. 여기 숫자는 지침의 상태등급
   // (보고서 본문의 구조적·운영적 등급)과 다른 값이라, 나란히 놓이면 같은 것으로
   // 읽힌다. 화면 다른 곳과 같은 `severityLabel` 을 쓴다.
-  const [updatingDefectId, setUpdatingDefectId] = useState<string | null>(null);
-  const [openRepairMenuId, setOpenRepairMenuId] = useState<string | null>(null);
-  const repairStatusOptions = [
-    { label: '보수 전', status: 'BEFORE' },
-    { label: '보수 중', status: 'IN_PROGRESS' },
-    { label: '보수 완료', status: 'COMPLETED' },
-  ] as const;
-  const repairStatusLabel = (status: string) => repairStatusOptions.find((option) => option.status === status.toUpperCase())?.label ?? '보수 전';
-  const updateRepairStatus = async (defect: Defect, nextStatus: (typeof repairStatusOptions)[number]) => {
-    if (updatingDefectId) return;
-    if (defect.status.toUpperCase() === nextStatus.status) {
-      setOpenRepairMenuId(null);
-      return;
-    }
-    setUpdatingDefectId(defect.id);
-    try {
-      const response = await fetch(`${API_BASE_URL}/defects/${defect.id}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ repair_status: nextStatus.status, action_type: nextStatus.label, review_status: 'REVIEWED' }),
-      });
-      if (!response.ok) throw new Error();
-      const updated = mapDefectRows([await response.json()])[0];
-      if (updated) onDefectUpdate(updated);
-      setOpenRepairMenuId(null);
-    } catch {
-      // 서버 상태를 유지하고 버튼을 다시 활성화합니다.
-    } finally {
-      setUpdatingDefectId(null);
-    }
-  };
   return (
     <section className="card report-defect-list">
       <div className="section-header"><div><h2>탐지 결함 목록</h2></div></div>
@@ -987,17 +939,15 @@ function ReportDefectList({ defects, report, selected, onDefectUpdate }: { defec
         {defects.length === 0
           ? <div className="empty-state">{selected ? '선택한 보고서에서 조회된 결함이 없습니다.' : '보고서를 선택해주세요.'}</div>
           : defects.map((defect) => (
-            <article className={`report-defect-detail ${openRepairMenuId === defect.id ? 'repair-menu-open' : ''}`} key={defect.id}>
+            <article className="report-defect-detail" key={defect.id}>
               <div className="report-defect-visual">
                 {defect.image ? <img src={defect.image} alt={`${defectTypeLabel(defect.type)} 결함`} onError={(event) => { event.currentTarget.style.display = 'none'; }} /> : <div className="report-defect-image-empty">결함 이미지 없음</div>}
               </div>
               <div className="report-defect-info">
                 <div className="report-defect-title"><h3>{defectTypeLabel(defect.type)}</h3><span className={severityStyle[defect.severity]}>{severityLabel[defect.severity]}</span></div>
-                <div className="report-defect-meta"><div><span>날짜</span><strong>{report?.inspection_date ?? '정보 없음'}</strong></div><div><span>시간</span><strong>{defect.time}</strong></div><div><span>결함 내역</span><strong>{defectTypeLabel(defect.type)}</strong></div></div>
-                <div className="report-defect-actions">
-                  <button type="button" className="repair-status-toggle" disabled={updatingDefectId === defect.id} aria-expanded={openRepairMenuId === defect.id} onClick={() => setOpenRepairMenuId((current) => current === defect.id ? null : defect.id)}><span>{updatingDefectId === defect.id ? '처리 중' : repairStatusLabel(defect.status)}</span><i aria-hidden="true">▼</i></button>
-                  {openRepairMenuId === defect.id && <div className="repair-status-menu">{repairStatusOptions.map((option) => <button type="button" className={defect.status.toUpperCase() === option.status ? 'active' : ''} onClick={() => void updateRepairStatus(defect, option)} key={option.status}>{option.label}</button>)}</div>}
-                </div>
+                {/* 「결함 내역」은 바로 위 제목과 같은 값이라 뺐다. 보수 상태 변경은
+                    점검 결과를 보는 화면의 일이 아니라 별도 관리 기능이므로 함께 걷어냈다. */}
+                <div className="report-defect-meta"><div><span>날짜</span><strong>{report?.inspection_date ?? '정보 없음'}</strong></div><div><span>시간</span><strong>{defect.time}</strong></div></div>
               </div>
             </article>
           ))}
@@ -1448,7 +1398,7 @@ function ReportPage({ session, report: initialReport, reports }: { session: Clou
 
       <div className="report-page-content">
         <div className="report-kpis"><article className="card"><div className="report-kpi-heading"><span>전체 결함</span><span>{report?.total_defect_count ?? reportDefects.length}건</span></div><div className="report-defect-counts">{defectTypeCounts.map(([type, count]) => <div key={type}><i className="report-defect-count-dot" aria-hidden="true" style={{ background: reportDefectColor(type) }} /><b>{type}</b><span className="report-defect-count-bar"><i style={{ width: `${reportDefects.length ? count / reportDefects.length * 100 : 0}%`, background: reportDefectColor(type) }} /></span><b>{count}건</b></div>)}</div></article><article className="card report-time-card"><span className="report-time-heading">검사 시간<em>{durationLabel}</em></span><div className="report-timeline"><div className="report-timeline-track"><i className="report-timeline-fill" />{timelineMarks.map((mark) => <i key={mark.id} className={`report-timeline-mark ${mark.severity.toLowerCase()}`} style={{ left: `${mark.ratio * 100}%` }} title={mark.label} />)}</div><div className="report-timeline-ends"><b>{formatInspectionTime(startedAtMs)}<small>시작</small></b><b>{formatInspectionTime(endedAtMs)}<small>종료</small></b></div></div></article></div>
-        <ReportDefectList defects={reportDefects} report={report} selected={Boolean(selectedReportId)} onDefectUpdate={(updatedDefect) => setReportDefects((current) => current.map((item) => item.id === updatedDefect.id ? updatedDefect : item))} />
+        <ReportDefectList defects={reportDefects} report={report} selected={Boolean(selectedReportId)} />
       </div>
     </section>
   );
@@ -1945,12 +1895,25 @@ export default function App() {
   }, [live.missionState, configuredInspection, session?.id, session?.status]);
 
   // 미션 초기화. 성공하면 이번 점검 상태를 비워 다음 점검이 깨끗하게 시작되게 한다.
+  //
+  // 화면 상태도 여기서 함께 비운다. 예전에는 `configuredInspection` 만 지워서,
+  // 점검을 끝낸 뒤에도 대시보드의 결함 통계와 로봇 로그에 지난 점검 값이 남아
+  // 있었다 — 다음 점검을 시작해야 비로소 지워졌다. 지우는 항목은
+  // `submitInspectionSetup` 이 점검 시작 때 비우는 것과 같게 맞춘다.
   const handleResetMission = useCallback(async () => {
     await postMission('reset');
     setConfiguredInspection(null);
     setInspectionResultOpen(false);
+    setDefects([]);
+    setSession(null);
+    setServerLive({});
+    setAgentLive({});
+    setAgentConnected(false);
+    setAiSummary(idleAiSummary());
+    setServerEvents([]);
+    previousMissionStateRef.current = undefined;
     void loadAgentData();
-  }, [loadAgentData, postMission]);
+  }, [loadAgentData, postMission, setConfiguredInspection]);
 
   const handleNewInspection = useCallback(async () => {
     try {

@@ -345,7 +345,14 @@ button:focus-visible, select:focus-visible { outline: 3px solid rgba(79, 124, 24
 .badge { display: inline-flex; align-items: center; padding: 4px 6px; border-radius: 6px; font-size: 6px; font-weight: 800; }
 .badge-critical { color: #d94738; background: #ffefed; }.badge-warning { color: #d98500; background: #fff5e4; }.badge-normal { color: #26a65b; background: #eaf8f0; }
 .confidence-cell strong { color: #445066; font-size: 7px; }.confidence-cell > div { width: 45px; height: 3px; margin-top: 4px; overflow: hidden; border-radius: 4px; background: #eaeef4; }.confidence-cell i { display: block; height: 100%; border-radius: inherit; background: var(--blue); }
+/* 「상태」 칸은 보수 진행 상태 대신 심각도를 보여 줍니다. 색만으로 등급을 알리면
+   색각 이상에서 구분이 안 되므로 점과 글자를 함께 둡니다. 색은 결함 통계·심각도별
+   막대와 같은 값입니다. */
 .status-text { display: flex; align-items: center; gap: 6px; color: #6c778a; }
+.status-text .severity-dot { width: 8px; height: 8px; flex: 0 0 auto; border-radius: 50%; background: currentColor; }
+.status-text.severity-critical { color: var(--red); }
+.status-text.severity-warning { color: var(--orange); }
+.status-text.severity-normal { color: var(--green); }
 .monitoring-pagination { min-height: 58px; padding: 9px var(--card-pad); display: flex; align-items: center; justify-content: center; gap: 14px; border-top: 1px solid #edf0f5; color: #596477; font-size: 12px; }
 .monitoring-pagination button { width: 36px; height: 36px; display: grid; place-items: center; border: 1px solid #dfe4ee; border-radius: 9px; color: #5268c7; background: #fff; cursor: pointer; }
 .monitoring-pagination button:disabled { color: #bbc2ce; background: #fafbfc; cursor: not-allowed; }.monitoring-pagination strong { color: #3155a0; font-size: 14px; }
@@ -380,17 +387,18 @@ button:focus-visible, select:focus-visible { outline: 3px solid rgba(79, 124, 24
 .report-page .defect-thumb img { width: 420px; aspect-ratio: var(--media-aspect); height: auto; max-width: 42vw; border-radius: 14px; object-fit: contain; }
 .report-defect-list { display: flex; flex-direction: column; overflow: visible; }
 .report-defect-list-body { min-height: 0; padding: 12px 16px; display: grid; gap: var(--card-pad-sm); overflow: visible; }
-.report-defect-detail { min-height: 300px; position: relative; overflow: visible; display: grid; grid-template-columns: 400px minmax(300px, 1fr); align-items: stretch; border: 1px solid #dfe4ee; border-radius: 14px; background: #fff; }
-.report-defect-detail.repair-menu-open { z-index: 2; }
-.report-defect-visual { width: 400px; min-width: 0; position: relative; align-self: start; overflow: hidden; background: #111722; }
-.report-defect-visual { aspect-ratio: var(--media-aspect); height: 300px; }
+/* 카드 높이를 300 → 210px 로 줄여 한 화면에 두 건 이상 들어오게 합니다. 보수 상태
+   드롭다운을 걷어내 아래쪽 여백이 없어졌으므로 이미지만 줄이면 됩니다. */
+.report-defect-detail { min-height: 210px; position: relative; overflow: hidden; display: grid; grid-template-columns: 280px minmax(260px, 1fr); align-items: stretch; border: 1px solid #dfe4ee; border-radius: 14px; background: #fff; }
+.report-defect-visual { width: 280px; min-width: 0; position: relative; align-self: start; overflow: hidden; background: #111722; }
+.report-defect-visual { aspect-ratio: var(--media-aspect); height: 210px; }
 /* 결함 사진은 `contain` 이다. 서버가 만드는 사진은 원본 프레임 비율(정사각 1024×1024)
    이라 4:3 상자에 `cover` 로 넣으면 위아래가 잘려 결함이나 라벨이 화면 밖으로 나간다.
    판독 근거 사진에서 안 보이는 부분이 있으면 안 된다. 남는 자리는 배경색으로 둔다. */
 .report-defect-visual > img { width: 100%; height: 100%; display: block; object-fit: contain; }
 .report-defect-image-empty { width: 100%; height: 100%; display: grid; place-items: center; color: #fff; font-size: 14px; }
 .report-defect-visual > span { position: absolute; top: 20px; left: 20px; padding: 8px 13px; border-radius: 8px; font-size: 12px; box-shadow: 0 5px 16px rgba(0,0,0,.18); }
-.report-defect-info { min-width: 0; min-height: 300px; padding: 14px 16px; display: flex; flex-direction: column; }
+.report-defect-info { min-width: 0; min-height: 210px; padding: 14px 16px; display: flex; flex-direction: column; }
 .report-defect-title { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; }
 .report-defect-title h3 { margin: 0; color: #111722; font-size: 20px; font-weight: 800; }
 .report-defect-title > span { padding: 5px 8px; border-radius: 7px; font-size: 10px; font-weight: 700; }
@@ -400,16 +408,6 @@ button:focus-visible, select:focus-visible { outline: 3px solid rgba(79, 124, 24
 .report-defect-meta > div.wide { grid-column: 1 / -1; }
 .report-defect-meta span { color: #111722; font-size: 13px; font-weight: 600; }
 .report-defect-meta strong { color: #111722; font-size: 14px; font-weight: 700; text-align: right; }
-.report-defect-actions { position: relative; margin-top: auto; padding-top: 8px; display: grid; grid-template-columns: 1fr; gap: 6px; }
-.report-defect-actions button { min-height: 38px; border: 1px solid #cfd6e2; border-radius: 9px; color: #374257; background: #fff; font-size: 13px; font-weight: 700; cursor: pointer; }
-.report-defect-actions button.active { border-color: #4f7cf7; color: #fff; background: #4f7cf7; box-shadow: 0 5px 14px rgba(79,124,247,.2); }
-.report-defect-actions button:disabled { border-color: #a9b4c7; color: #fff; background: #95a3bc; cursor: not-allowed; }
-.report-defect-actions .repair-status-toggle { position: relative; padding: 0 38px; display: grid; place-items: center; text-align: center; }
-.repair-status-toggle i { position: absolute; right: 14px; top: 50%; transform: translateY(-50%); font-size: 11px; font-style: normal; line-height: 1; transition: transform .18s ease; }
-.repair-status-toggle[aria-expanded="true"] { border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
-.repair-status-toggle[aria-expanded="true"] i { transform: translateY(-50%) rotate(180deg); }
-.repair-status-menu { position: absolute; z-index: 3; top: 100%; left: 0; right: 0; display: grid; gap: 5px; padding: 6px; border: 1px solid #cfd6e2; border-top: 0; border-radius: 0 0 10px 10px; background: #f8f9fc; box-shadow: 0 8px 20px rgba(31,45,72,.1); }
-.repair-status-menu button { width: 100%; }
 .report-defect-pagination { min-height: 52px; padding: 8px var(--card-pad) 10px; display: flex; align-items: center; justify-content: space-between; gap: var(--card-gap); border-top: 1px solid #edf0f5; color: #596477; font-size: 12px; }
 .report-defect-pagination > div { display: flex; align-items: center; gap: 6px; }
 .report-defect-pagination button, .report-defect-pagination strong { width: 32px; height: 32px; display: grid; place-items: center; border-radius: 8px; }
@@ -439,7 +437,9 @@ button:focus-visible, select:focus-visible { outline: 3px solid rgba(79, 124, 24
 .three-d-calendar-legend { display: flex; align-items: center; gap: 6px; margin: 0; color: #7c8698; font-size: 11px; font-weight: 600; }
 .three-d-calendar-legend i.has-report { width: 12px; height: 12px; border-radius: 4px; background: #e8efff; box-shadow: inset 0 0 0 1px #c3d4f7; }
 .three-d-empty { margin: 0; padding: 14px 12px; border: 1px dashed #dfe5ef; border-radius: 10px; color: #8a94a6; font-size: 12px; font-weight: 600; text-align: center; }
-.three-d-report-list { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
+/* align-content 를 주지 않으면 격자가 남는 높이를 항목에 나눠 줍니다. 보고서가
+   한두 건일 때 칸이 세로로 늘어나 아래로 흘러내려 보였습니다. 위에서부터 쌓습니다. */
+.three-d-report-list { display: grid; align-content: start; gap: 6px; margin: 0; padding: 0; list-style: none; }
 .three-d-report-list button { width: 100%; display: grid; gap: 2px; padding: 9px 11px; border: 1px solid #e6eaf1; border-radius: 10px; background: #fff; text-align: left; cursor: pointer; }
 .three-d-report-list button:hover { border-color: #c9d6f5; background: #f7f9ff; }
 .three-d-report-list button.selected { border-color: var(--blue); background: #eef3ff; box-shadow: inset 2px 0 var(--blue); }
@@ -568,8 +568,12 @@ button:focus-visible, select:focus-visible { outline: 3px solid rgba(79, 124, 24
 .inspection-field input:focus, .inspection-field select:focus { border-color: #7d9cf3; background: #fff; box-shadow: 0 0 0 3px rgba(79,124,247,.1); }
 .inspection-field input[readonly] { color: #7f8999; background: #f1f4f8; cursor: default; }
 .inspection-setup-actions { grid-column: 1 / -1; margin-top: 5px; padding-top: 20px; display: grid; grid-template-columns: 1fr 1.2fr; gap: 14px; border-top: 1px solid #edf0f5; }
-.inspection-setup-actions button { min-height: 52px; border-radius: 11px; font: 750 11px "Noto Sans KR", sans-serif; cursor: pointer; transition: transform .18s ease, background .18s ease, opacity .18s ease; }
-.inspection-setup-actions button:hover:not(:disabled) { transform: translateY(-1px); }
+/* 점검 시작 모달과 종료 팝업이 같은 버튼을 쓴다. 예전에는 종료 팝업이 색만
+   빌려 쓰고 크기·모서리·hover 는 브라우저 기본값이라 두 팝업의 버튼이 달라 보였다. */
+.inspection-setup-actions button,
+.inspection-result-actions button { min-height: 52px; border-radius: 11px; font: 750 11px "Noto Sans KR", sans-serif; cursor: pointer; transition: transform .18s ease, background .18s ease, opacity .18s ease; }
+.inspection-setup-actions button:hover:not(:disabled),
+.inspection-result-actions button:hover:not(:disabled) { transform: translateY(-1px); }
 .inspection-cancel { border: 1px solid #d5dbe7; color: #596477; background: #fff; }
 .inspection-submit { color: #fff; background: linear-gradient(135deg, #5b86f7, #416fe8); box-shadow: 0 8px 20px rgba(79,124,247,.2); }
 .inspection-submit:disabled { opacity: .38; cursor: not-allowed; box-shadow: none; }
@@ -585,8 +589,9 @@ button:focus-visible, select:focus-visible { outline: 3px solid rgba(79, 124, 24
 .inspection-result-icon { width: 62px; height: 62px; margin: 0 auto 18px; display: grid; place-items: center; border-radius: 50%; color: #1f8a53; background: #eaf8f0; }
 .inspection-result-modal h2 { margin: 0; color: #111722; font-size: 22px; font-weight: 800; }
 .inspection-result-summary { margin: 12px 0 24px; color: #4e596d; font-size: 14px; font-weight: 600; line-height: 1.65; }
-.inspection-result-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
-.inspection-result-actions button:disabled { opacity: .5; cursor: not-allowed; }
+/* 열 비율·간격도 점검 시작 모달과 같게 둡니다 — 주 동작(보고서 생성)이 더 넓습니다. */
+.inspection-result-actions { display: grid; grid-template-columns: 1fr 1.2fr; gap: 14px; }
+.inspection-result-actions button:disabled { opacity: .38; cursor: not-allowed; box-shadow: none; }
 .toast { position: fixed; z-index: 100; right: 24px; bottom: 24px; padding: 12px 15px; display: flex; align-items: center; gap: 9px; border: 1px solid #dcefe4; border-radius: 11px; color: #218a4d; background: white; box-shadow: 0 14px 35px rgba(24,37,65,.16); font-size: 9px; font-weight: 750; animation: toastIn .25s ease both; }.toast.danger { border-color: #f7d5d1; color: #d94334; }
 .toast.notice-toast { color: #111722; }
 
@@ -604,7 +609,7 @@ button:focus-visible, select:focus-visible { outline: 3px solid rgba(79, 124, 24
   .app-shell { min-width: 0; }
   .top-header { grid-template-columns: 1fr auto; }.top-cards { grid-template-columns: 1.12fr .88fr; }
   .dashboard-grid { grid-template-columns: minmax(0,1.4fr) minmax(310px,.8fr); }.monitoring-grid { grid-template-columns: 1fr; }.monitoring-grid > .log-card { min-width: 0; }.monitoring-grid > .log-card, .monitoring-grid > .defect-table-card { height: 620px; }.monitoring-right { grid-template-columns: 1fr; align-items: stretch; }
-  .report-defect-detail { grid-template-columns: 400px minmax(320px, 1fr); }
+  .report-defect-detail { grid-template-columns: 280px minmax(260px, 1fr); }
 }
 @media (max-width: 980px) and (hover: none) and (pointer: coarse) {
   .sidebar { transform: translateX(-105%); transition: transform .24s ease; }.sidebar.is-open { transform: translateX(0); }
@@ -614,7 +619,7 @@ button:focus-visible, select:focus-visible { outline: 3px solid rgba(79, 124, 24
 }
 @media (max-width: 720px) and (hover: none) and (pointer: coarse) {
   .top-header { height: 70px; padding: 0 16px; }.header-title h1 { font-size: 17px; }.datetime, .profile > div:not(.avatar), .profile > svg { display: none; }.page-content, .priority-page-shell { padding: 15px; }
-  .top-cards, .right-column, .monitoring-right, .statistics-card { grid-template-columns: 1fr; }.statistics-body { grid-template-columns: 1fr; }.donut-wrap { justify-items: center; padding-left: 0; }.camera-viewport { aspect-ratio: var(--media-aspect); }.dashboard-grid > .camera-card .camera-viewport { min-height: 0; }.severity-chart { border-top: 1px solid #edf0f5; border-left: 0; }.report-defect-actions { grid-template-columns: 1fr; }
+  .top-cards, .right-column, .monitoring-right, .statistics-card { grid-template-columns: 1fr; }.statistics-body { grid-template-columns: 1fr; }.donut-wrap { justify-items: center; padding-left: 0; }.camera-viewport { aspect-ratio: var(--media-aspect); }.dashboard-grid > .camera-card .camera-viewport { min-height: 0; }.severity-chart { border-top: 1px solid #edf0f5; border-left: 0; }
   .ai-summary-header { align-items: flex-start; }.ai-summary-header > div .heading-icon { display: none; }
   .report-hero { align-items: flex-start; flex-direction: column; gap: var(--card-gap); }.report-kpis { grid-template-columns: 1fr 1fr; gap: var(--card-gap); }.health-breakdown { grid-template-columns: 1fr; }
   .report-toolbar { align-items: stretch; flex-direction: column; }.report-filters { align-items: stretch; flex-direction: column; }.report-date-control input, .report-filter select { width: 100%; }.report-toolbar .report-actions { margin-left: 0; }
@@ -687,7 +692,9 @@ body { color: #10141d; font-weight: 500; }
 .defect-thumb span { color: #111722; font-size: 10px; }
 .badge { font-size: 10px; }
 .confidence-cell strong { color: #111722; font-size: 12px; }
-.status-text { color: #111722; }
+/* 심각도 색이 이 뒤에 오는 규칙에 덮이지 않도록 등급이 없을 때만 검정으로 둡니다. */
+.status-text:not([class*="severity-"]) { color: #111722; }
+.status-text[class*="severity-"] { font-weight: 700; }
 .empty-state { color: #8f98a8; font-size: 12px; font-weight: 500; }
 
 .report-hero h2 { font-size: 24px; }
@@ -708,7 +715,7 @@ body { color: #10141d; font-weight: 500; }
 .inspection-field input, .inspection-field select { color: #111722; font-size: 14px; }
 .inspection-field input::placeholder { color: #111722; opacity: 1; }
 .inspection-field input[readonly] { color: #111722; }
-.inspection-setup-actions button { font-size: 14px; }
+.inspection-setup-actions button, .inspection-result-actions button { font-size: 14px; }
 .inspection-cancel { color: #111722; }
 .toast { font-size: 12px; }
 
