@@ -2001,21 +2001,48 @@ export default function App() {
     return response.json().catch(() => ({}));
   }, []);
 
+  // 로봇 정지와 세션 종료를 **따로** 처리한다.
+  //
+  // 예전에는 `if (!stopped) throw` 로 정지에 실패하면 그 자리에서 빠져나갔다. 그래서
+  // Agent 가 STOP 을 확인해 주지 못하면 세션이 `RUNNING` 인 채로 남았고, 그 세션이
+  // 로봇을 잠가 다음 점검을 못 걸었다. 「안전 중지」 안내가 뜬 뒤 종료가 안 되던
+  // 것이 이것이다.
+  //
+  // 운영자가 「점검 종료」를 눌렀으면 그 점검은 끝난 것이다. 로봇이 멈췄는지는 별개
+  // 문제이므로 따로 알리고, 기록은 어느 쪽이든 닫는다.
   const handleEndInspection = useCallback(async () => {
     setEndingInspection(true);
     try {
       const stopped = await stopHermesInspection();
-      if (!stopped) throw new Error('STOP 확인 실패');
       if (session?.id === undefined) throw new Error('현재 점검 session 없음');
-      const response = await fetch(`${API_BASE_URL}/sessions/${String(session.id)}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ status: 'COMPLETED' }),
-      });
-      if (!response.ok) throw new Error('Cloud session 종료 기록 실패');
-      setSession(asRecord(await response.json()) as CloudSession);
+
+      // 종료 기록은 한 번 실패했다고 포기하면 세션이 영영 열린 채로 남는다.
+      // 자동 완료 경로와 같은 방식으로 세 번까지 다시 건다.
+      let closed: CloudSession | null = null;
+      let lastError: Error | null = null;
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        try {
+          const response = await fetch(`${API_BASE_URL}/sessions/${String(session.id)}`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ status: 'COMPLETED' }),
+          });
+          if (!response.ok) throw new Error(`Cloud session 종료 기록 실패 (${response.status})`);
+          closed = asRecord(await response.json()) as CloudSession;
+          break;
+        } catch (error) {
+          lastError = error instanceof Error ? error : new Error('Cloud session 종료 기록 실패');
+          if (attempt < 2) await new Promise((resolve) => window.setTimeout(resolve, 500 * (attempt + 1)));
+        }
+      }
+      if (!closed) throw lastError ?? new Error('Cloud session 종료 기록 실패');
+
+      setSession(closed);
       void loadAgentData();
       setInspectionResultOpen(true);
+      if (!stopped) {
+        setNotice('점검은 종료 처리했지만 로봇 정지 확인에 실패했습니다. 로봇 상태를 확인하세요.');
+      }
     } catch (error) {
       setNotice(`점검 종료 실패: ${error instanceof Error ? error.message : '응답 없음'}`);
     } finally {
