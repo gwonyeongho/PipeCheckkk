@@ -3,7 +3,12 @@ import * as GaussianSplats3D from '@mkkellogg/gaussian-splats-3d';
 import PriorityMap from './components/PriorityMap';
 import { useSessionState } from './hooks/useSessionState';
 import { sectionOptionsFor } from './data/inspectionSections';
-import { motorOutputPercent } from './services/agent.mjs';
+import {
+  explicitRunningInspectionIdentity,
+  inspectionIdentityKey,
+  motorOutputPercent,
+  shouldAcceptAutonomousCompletion,
+} from './services/agent.mjs';
 import {
   Activity, ArrowLeft, ArrowRight, Bot,
   Box, CalendarDays, CircleCheck, CircleStop, Clock3, FileBarChart, Home, LayoutDashboard, MapPin,
@@ -1599,6 +1604,10 @@ export default function App() {
   const [emergencyAlertOpen, setEmergencyAlertOpen] = useState(false);
   const [inspectionSetup, setInspectionSetup] = useState<InspectionSetupValues>(createInspectionSetupValues);
   const [configuredInspection, setConfiguredInspection] = useSessionState<InspectionSetupValues | null>('pipecheck.configured-inspection', null);
+  const [completionRunningIdentity, setCompletionRunningIdentity] = useSessionState<string | null>(
+    'pipecheck.completion-running-identity',
+    null,
+  );
   // 점검 종료 후 뜨는 결과 팝업. 여기서만 보고서 생성과 새 점검으로 갈라진다.
   const [inspectionResultOpen, setInspectionResultOpen] = useState(false);
   const [endingInspection, setEndingInspection] = useState(false);
@@ -1827,6 +1836,15 @@ export default function App() {
 
       const hermesState = textValue(hermes.state)?.toUpperCase();
       const missionState = textValue(mission.state)?.toUpperCase();
+      const explicitRunningIdentity = explicitRunningInspectionIdentity({
+        expectedSessionId,
+        expectedOperationId,
+        telemetrySessionId,
+        telemetryOperationId,
+        hermesState,
+        missionState,
+      });
+      if (explicitRunningIdentity) setCompletionRunningIdentity(explicitRunningIdentity);
       const cloudSessionState = textValue(session?.status)?.toUpperCase();
       const reportedState = hermesState === 'COMPLETED' || missionState === 'COMPLETED'
         ? 'COMPLETED'
@@ -1874,7 +1892,7 @@ export default function App() {
         console.warn('[cloud-agent] EC2 telemetry 연결 실패 — 폴링 간격을 늘립니다.', error);
       }
     }
-  }, [configuredInspection, session?.area, session?.region, session?.district_id, session?.status]);
+  }, [configuredInspection, session?.area, session?.region, session?.district_id, session?.status, setCompletionRunningIdentity]);
 
   useEffect(() => {
     void loadCloudData();
@@ -2128,9 +2146,18 @@ export default function App() {
   useEffect(() => {
     const current = live.missionState?.toUpperCase();
     previousMissionStateRef.current = current;
-    // identity가 일치하는 현재 검사라면 새로고침 후 첫 telemetry가 이미 COMPLETED여도
-    // Cloud session을 완료 상태로 복구해야 한다.
-    if (!configuredInspection || current !== 'COMPLETED') return;
+    const currentIdentity = inspectionIdentityKey(
+      configuredInspection?.sessionId,
+      configuredInspection?.operationId,
+    );
+    // 현재 session/operation의 원본 Agent telemetry에서 RUNNING을 실제 관측한 뒤의
+    // COMPLETED만 인정한다. 관측 identity는 sessionStorage에 남겨 reload도 안전하게
+    // 복구하되, 새 START의 다른 identity에는 절대 재사용하지 않는다.
+    if (!shouldAcceptAutonomousCompletion({
+      currentIdentity,
+      runningObservedIdentity: completionRunningIdentity,
+      missionState: current,
+    })) return;
     if (session?.status?.toUpperCase() === 'COMPLETED') {
       // 이 화면에서 끝냈다면 팝업은 `handleEndInspection` 이 이미 띄웠다. 여기서는
       // 아무것도 하지 않는다 — `configuredInspection` 을 지우면 팝업의 구간명이
@@ -2175,7 +2202,7 @@ export default function App() {
         autonomousCompletionInFlightRef.current = false;
       }
     })();
-  }, [live.missionState, configuredInspection, session?.id, session?.status, setConfiguredInspection]);
+  }, [completionRunningIdentity, live.missionState, configuredInspection, session?.id, session?.status, setConfiguredInspection]);
 
   // 미션 초기화. 성공하면 이번 점검 상태를 비워 다음 점검이 깨끗하게 시작되게 한다.
   //
@@ -2202,6 +2229,7 @@ export default function App() {
     setAiSummary(idleAiSummary());
     setServerEvents([]);
     previousMissionStateRef.current = undefined;
+    setCompletionRunningIdentity(null);
     endedByThisBrowserRef.current = false;
     try {
       await postMission('reset');
@@ -2209,7 +2237,7 @@ export default function App() {
       setNotice(`Agent 초기화에 실패했습니다: ${error instanceof Error ? error.message : '응답 없음'}`);
     }
     void loadAgentData();
-  }, [loadAgentData, postMission, setConfiguredInspection]);
+  }, [loadAgentData, postMission, setCompletionRunningIdentity, setConfiguredInspection]);
 
   const handleNewInspection = useCallback(async () => {
     try {
@@ -2336,7 +2364,9 @@ export default function App() {
     setAgentConnected(false);
     setAiSummary(idleAiSummary());
     setServerEvents([]);
+    setInspectionResultOpen(false);
     previousMissionStateRef.current = undefined;
+    setCompletionRunningIdentity(null);
     endedByThisBrowserRef.current = false;
 
     let createdSessionId: string | number | undefined;
@@ -2443,7 +2473,7 @@ export default function App() {
       setConfiguredInspection(null);
       setNotice(`점검 시작 실패: ${error instanceof Error ? error.message : '응답 없음'}`);
     }
-  }, [availableRobots, handleRobotAction, inspectionSetup, loadCloudData, sendRemoteHermesCommand, setConfiguredInspection, setPage]);
+  }, [availableRobots, handleRobotAction, inspectionSetup, loadCloudData, sendRemoteHermesCommand, setCompletionRunningIdentity, setConfiguredInspection, setPage]);
 
   // 고른 점검 위치·구간을 세션에 심는다. 보고서가 세션의 survey 에서 이 값을 읽어
   // 「점검 위치」·「점검 구간」 칸을 채우므로, 심지 않으면 보고서에 기본값이 나온다.

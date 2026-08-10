@@ -5,6 +5,8 @@ import {
   agentApiBaseUrl,
   agentWebSocketUrl,
   eventToInspectionLog,
+  explicitRunningInspectionIdentity,
+  inspectionIdentityKey,
   missionUiState,
   postMissionAction,
   progressAnnouncementUiState,
@@ -21,11 +23,67 @@ import {
   shouldApplyProgressRestSnapshot,
   driveCommandUiState,
   motorOutputPercent,
+  shouldAcceptAutonomousCompletion,
   obstaclePerceptionUiState,
   ultrasonicTelemetryUiState,
   yoloStatusUiState,
   yoloStreamUrl,
 } from '../src/services/agent.mjs'
+
+test('stale completion is rejected until the current inspection has reported running', () => {
+  const currentIdentity = inspectionIdentityKey(242, 'operation-new')
+  assert.equal(shouldAcceptAutonomousCompletion({
+    currentIdentity,
+    runningObservedIdentity: null,
+    missionState: 'COMPLETED',
+  }), false)
+  assert.equal(shouldAcceptAutonomousCompletion({
+    currentIdentity,
+    runningObservedIdentity: inspectionIdentityKey(241, 'operation-old'),
+    missionState: 'COMPLETED',
+  }), false)
+})
+
+test('missing telemetry state never counts as an explicit running observation', () => {
+  assert.equal(explicitRunningInspectionIdentity({
+    expectedSessionId: 242,
+    expectedOperationId: 'operation-new',
+    telemetrySessionId: 242,
+    telemetryOperationId: 'operation-new',
+  }), null)
+})
+
+test('only matching raw Agent running telemetry produces persisted completion evidence', () => {
+  const currentIdentity = inspectionIdentityKey(242, 'operation-new')
+  assert.equal(explicitRunningInspectionIdentity({
+    expectedSessionId: 242,
+    expectedOperationId: 'operation-new',
+    telemetrySessionId: 241,
+    telemetryOperationId: 'operation-old',
+    hermesState: 'RUNNING',
+  }), null)
+  assert.equal(explicitRunningInspectionIdentity({
+    expectedSessionId: 242,
+    expectedOperationId: 'operation-new',
+    telemetrySessionId: 242,
+    telemetryOperationId: 'operation-new',
+    missionState: 'RUNNING',
+  }), currentIdentity)
+})
+
+test('persisted running identity accepts completion after a reload', () => {
+  const persistedRunningIdentity = inspectionIdentityKey(242, 'operation-new')
+  assert.equal(shouldAcceptAutonomousCompletion({
+    currentIdentity: inspectionIdentityKey(242, 'operation-new'),
+    runningObservedIdentity: persistedRunningIdentity,
+    missionState: 'RUNNING',
+  }), false)
+  assert.equal(shouldAcceptAutonomousCompletion({
+    currentIdentity: inspectionIdentityKey(242, 'operation-new'),
+    runningObservedIdentity: persistedRunningIdentity,
+    missionState: 'COMPLETED',
+  }), true)
+})
 
 test('progress summary helper reads the canonical Qwen announcement endpoint', async () => {
   const calls = []
