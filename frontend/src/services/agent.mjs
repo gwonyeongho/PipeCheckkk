@@ -130,6 +130,42 @@ export function motorOutputPercent(output = null) {
   return Math.min(100, Math.max(0, Math.max(left, right) * 100))
 }
 
+export function inspectionIdentityKey(sessionId, operationId) {
+  if (sessionId === undefined || sessionId === null || typeof operationId !== 'string' || !operationId) {
+    return null
+  }
+  return JSON.stringify([String(sessionId), operationId])
+}
+
+export function explicitRunningInspectionIdentity({
+  expectedSessionId,
+  expectedOperationId,
+  telemetrySessionId,
+  telemetryOperationId,
+  hermesState,
+  missionState,
+} = {}) {
+  const expectedIdentity = inspectionIdentityKey(expectedSessionId, expectedOperationId)
+  const telemetryIdentity = inspectionIdentityKey(telemetrySessionId, telemetryOperationId)
+  const explicitlyRunning = [hermesState, missionState]
+    .some((state) => String(state ?? '').toUpperCase() === 'RUNNING')
+  return expectedIdentity && telemetryIdentity === expectedIdentity && explicitlyRunning
+    ? expectedIdentity
+    : null
+}
+
+export function shouldAcceptAutonomousCompletion({
+  currentIdentity,
+  runningObservedIdentity,
+  missionState,
+} = {}) {
+  return Boolean(
+    currentIdentity
+    && runningObservedIdentity === currentIdentity
+    && String(missionState ?? '').toUpperCase() === 'COMPLETED'
+  )
+}
+
 export async function readDrive(fetchImpl = fetch, env = {}) {
   const response = await fetchImpl(`${agentApiBaseUrl(env)}/api/drive`, {
     cache: 'no-store',

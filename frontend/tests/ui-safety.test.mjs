@@ -164,6 +164,8 @@ test('dashboard camera and status continuously read the deployed EC2 Agent telem
   assert.match(submit, /setAgentLive\(\{\}\)/)
   assert.match(submit, /setAiSummary\(idleAiSummary\(\)\)/)
   assert.match(submit, /previousMissionStateRef\.current = undefined/)
+  assert.match(submit, /setInspectionResultOpen\(false\)/)
+  assert.match(submit, /setCompletionRunningIdentity\(null\)/)
 
   const completion = app.slice(app.indexOf('const autonomousCompletionInFlightRef'), app.indexOf('// 미션 초기화'))
   const cloudComplete = completion.indexOf("body: JSON.stringify({ status: 'COMPLETED' })")
@@ -171,8 +173,11 @@ test('dashboard camera and status continuously read the deployed EC2 Agent telem
   assert.ok(cloudComplete >= 0)
   assert.ok(openResult > cloudComplete)
   assert.match(completion, /for \(let attempt = 0; attempt < 3; attempt \+= 1\)/)
-  assert.doesNotMatch(completion, /previous === undefined/)
-  assert.doesNotMatch(completion, /wasActive/)
+  assert.match(completion, /completionRunningIdentity/)
+  assert.match(completion, /shouldAcceptAutonomousCompletion/)
+
+  assert.match(loadAgentData, /explicitRunningInspectionIdentity/)
+  assert.match(loadAgentData, /setCompletionRunningIdentity/)
 
   const cloudPolling = app.slice(app.indexOf('const loadCloudData'), app.indexOf('const loadAgentData'))
   assert.match(cloudPolling, /requestId === cloudRequestRef\.current/)
