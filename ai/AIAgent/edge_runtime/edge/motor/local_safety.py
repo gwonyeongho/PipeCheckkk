@@ -9,6 +9,9 @@ from typing import Protocol
 
 
 class MotorBackend(Protocol):
+    @property
+    def current_speeds(self) -> tuple[float, float]: ...
+
     def set_speeds(self, left: float, right: float) -> None: ...
 
     def stop(self) -> None: ...
@@ -51,8 +54,12 @@ class CommandAck:
 class LocalSafetySupervisor:
     LOCAL_OPERATION_MAX_DEADLINE_S = 60.0
     LOCAL_OPERATION_COMMANDS = {
+        "YAW_STEP": {"V2_YAW_STEP"},
         "RECOVER_PATH": {"V2_PRIMARY_YAW", "V2_ROLL_RECOVERY", "V2_FINAL_YAW"},
         "YAW_SCAN_360": {"V2_YAW_SCAN_360"},
+        "YAW_TEMP_180": {"V2_YAW_TEMP_180"},
+        "FORWARD_UNTIL_DISTANCE": {"V2_FORWARD_UNTIL_DISTANCE"},
+        "FORWARD_TIMED_CONTINUOUS": {"V2_FORWARD_TIMED_CONTINUOUS"},
     }
     ALLOWED_ACTIONS = {
         "FOLLOW_PIPE",
@@ -87,10 +94,16 @@ class LocalSafetySupervisor:
         self.armed = False
         self.emergency_stop = False
         self.last_heartbeat: datetime | None = None
+        self.heartbeat_count = 0
+        self.last_heartbeat_gap_ms: float | None = None
+        self.max_heartbeat_gap_ms: float | None = None
+        self.heartbeat_timeout_gap_ms: float | None = None
         self.last_sequence = -1
         self.active_command_expires_at: datetime | None = None
         self.local_operation: str | None = None
         self.local_operation_deadline: datetime | None = None
+        self.local_operation_target_distance_m: float | None = None
+        self.last_terminal_reason: str | None = None
         self.front_distance_m: float | None = None
         self.ultrasonic_invalid = False
         self.motor.stop()
@@ -104,6 +117,7 @@ class LocalSafetySupervisor:
         self.motor.stop()
         self.last_sequence = -1
         self.last_heartbeat = now or datetime.now(timezone.utc)
+        self.heartbeat_timeout_gap_ms = None
         self.active_command_expires_at = None
         self.armed = True
 
@@ -114,6 +128,8 @@ class LocalSafetySupervisor:
         self.active_command_expires_at = None
         self.local_operation = None
         self.local_operation_deadline = None
+        self.local_operation_target_distance_m = None
+        self.last_terminal_reason = reason
         return reason
 
     @safety_locked
@@ -145,6 +161,7 @@ class LocalSafetySupervisor:
         self.active_command_expires_at = None
         self.local_operation = operation
         self.local_operation_deadline = current + timedelta(seconds=float(deadline_s))
+        self.last_terminal_reason = None
         self.armed = True
 
     @safety_locked
@@ -154,8 +171,78 @@ class LocalSafetySupervisor:
         return self.disarm(reason)
 
     @safety_locked
+    def begin_continuous_timed_forward(
+        self,
+        *,
+        speed: float,
+        duration_s: float,
+        now: datetime | None = None,
+    ) -> None:
+        values = (speed, duration_s)
+        if not all(
+            isinstance(value, (int, float)) and math.isfinite(value)
+            for value in values
+        ):
+            self.disarm("INVALID_TIMED_FORWARD_REQUEST")
+            raise ValueError("timed forward values must be finite")
+        if not 0 < speed <= min(self.max_speed, 0.40):
+            self.disarm("INVALID_TIMED_FORWARD_SPEED")
+            raise ValueError("timed forward speed must be at most 0.40")
+        if not 0 < duration_s <= self.LOCAL_OPERATION_MAX_DEADLINE_S:
+            self.disarm("INVALID_TIMED_FORWARD_DURATION")
+            raise ValueError("timed forward duration must be at most 60 seconds")
+        self.begin_local_operation(
+            "FORWARD_TIMED_CONTINUOUS", now=now, deadline_s=duration_s
+        )
+        self.motor.set_speeds(float(speed), float(speed))
+
+    @safety_locked
+    def begin_continuous_forward(
+        self,
+        *,
+        speed: float,
+        target_distance_m: float,
+        deadline_s: float,
+        now: datetime | None = None,
+    ) -> None:
+        values = (speed, target_distance_m, deadline_s)
+        if not all(
+            isinstance(value, (int, float)) and math.isfinite(value)
+            for value in values
+        ):
+            self.disarm("INVALID_CONTINUOUS_FORWARD_REQUEST")
+            raise ValueError("continuous forward values must be finite")
+        if not 0 < speed <= min(self.max_speed, 0.40):
+            self.disarm("INVALID_CONTINUOUS_FORWARD_SPEED")
+            raise ValueError("continuous forward speed must be at most 0.40")
+        if not 0.05 <= target_distance_m <= 2.0:
+            self.disarm("INVALID_CONTINUOUS_FORWARD_TARGET")
+            raise ValueError("continuous forward target must be between 0.05m and 2.0m")
+        if (
+            self.front_distance_m is not None
+            and not self.ultrasonic_invalid
+            and math.isfinite(self.front_distance_m)
+            and self.front_distance_m <= target_distance_m
+        ):
+            self.disarm("FORWARD_DISTANCE_ALREADY_REACHED")
+            return
+        self.begin_local_operation(
+            "FORWARD_UNTIL_DISTANCE", now=now, deadline_s=deadline_s
+        )
+        self.local_operation_target_distance_m = float(target_distance_m)
+        self.motor.set_speeds(float(speed), float(speed))
+
+    @safety_locked
     def heartbeat(self, *, now: datetime | None = None) -> None:
-        self.last_heartbeat = now or datetime.now(timezone.utc)
+        current = now or datetime.now(timezone.utc)
+        if self.last_heartbeat is not None:
+            gap_ms = round(
+                max(0.0, (current - self.last_heartbeat).total_seconds() * 1000.0), 3
+            )
+            self.last_heartbeat_gap_ms = gap_ms
+            self.max_heartbeat_gap_ms = max(self.max_heartbeat_gap_ms or 0.0, gap_ms)
+        self.last_heartbeat = current
+        self.heartbeat_count += 1
 
     @safety_locked
     def set_emergency_stop(self, active: bool) -> None:
@@ -169,17 +256,23 @@ class LocalSafetySupervisor:
         self.ultrasonic_invalid = distance_m is not None and (
             not math.isfinite(distance_m) or distance_m < 0.0
         )
-        if self.local_operation in {"RECOVER_PATH", "YAW_SCAN_360"}:
+        if self.local_operation in {"RECOVER_PATH", "YAW_SCAN_360", "YAW_TEMP_180"}:
             return
-        if self.ultrasonic_invalid:
-            self.motor.stop()
-            self.active_command_expires_at = None
-            if self.local_operation is not None:
-                self.disarm("ULTRASONIC_INVALID")
+        if (
+            self.local_operation == "FORWARD_UNTIL_DISTANCE"
+            and distance_m is not None
+            and not self.ultrasonic_invalid
+            and self.local_operation_target_distance_m is not None
+            and distance_m <= self.local_operation_target_distance_m
+        ):
+            self.finish_local_operation(
+                "FORWARD_UNTIL_DISTANCE", "V2_FORWARD_DISTANCE_REACHED"
+            )
             return
         if (
             self.ultrasonic_stop_m > 0.0
             and distance_m is not None
+            and not self.ultrasonic_invalid
             and distance_m <= self.ultrasonic_stop_m
         ):
             self.motor.stop()
@@ -203,12 +296,10 @@ class LocalSafetySupervisor:
         if self.emergency_stop:
             return self._reject(command, current, "EMERGENCY_STOP")
 
-        if self.ultrasonic_invalid:
-            return self._reject(command, current, "ULTRASONIC_INVALID")
-
         if (
             self.ultrasonic_stop_m > 0.0
             and self.front_distance_m is not None
+            and not self.ultrasonic_invalid
             and self.front_distance_m <= self.ultrasonic_stop_m
         ):
             return self._reject(command, current, "ULTRASONIC_HARD_STOP")
@@ -250,6 +341,20 @@ class LocalSafetySupervisor:
         self.active_command_expires_at = command.expires_at
         self.last_sequence = command.sequence
         return self._ack(command, current, True, "COMMAND_APPLIED", left, right)
+
+    @safety_locked
+    def refresh_motion_lease(
+        self, *, now: datetime, ttl_s: float = 0.25
+    ) -> bool:
+        if self.emergency_stop or not self.armed:
+            return False
+        if self.local_operation is not None and (
+            self.local_operation_deadline is None or now >= self.local_operation_deadline
+        ):
+            self.disarm("LOCAL_OPERATION_DEADLINE")
+            return False
+        self.active_command_expires_at = now + timedelta(seconds=ttl_s)
+        return True
 
     @safety_locked
     def stop_motion(self, reason: str = "LOCAL_STOP") -> None:
@@ -297,12 +402,10 @@ class LocalSafetySupervisor:
             self.disarm("LOCAL_OPERATION_NOT_ACTIVE")
             return False, "LOCAL_OPERATION_NOT_ACTIVE"
         else:
-            if self.ultrasonic_invalid:
-                self.stop_motion("ULTRASONIC_INVALID")
-                return False, "ULTRASONIC_INVALID"
             if (
                 self.ultrasonic_stop_m > 0.0
                 and self.front_distance_m is not None
+                and not self.ultrasonic_invalid
                 and self.front_distance_m <= self.ultrasonic_stop_m
             ):
                 self.stop_motion("ULTRASONIC_HARD_STOP")
@@ -321,8 +424,21 @@ class LocalSafetySupervisor:
             return None
         if self.local_operation is not None:
             if self.local_operation_deadline is None or current >= self.local_operation_deadline:
+                if self.local_operation == "FORWARD_UNTIL_DISTANCE":
+                    return self.finish_local_operation(
+                        "FORWARD_UNTIL_DISTANCE", "V2_FORWARD_DURATION_COMPLETED"
+                    )
+                if self.local_operation == "FORWARD_TIMED_CONTINUOUS":
+                    return self.finish_local_operation(
+                        "FORWARD_TIMED_CONTINUOUS", "V2_FORWARD_TIMED_COMPLETED"
+                    )
                 return self.disarm("LOCAL_OPERATION_DEADLINE")
         elif self.last_heartbeat is None or current - self.last_heartbeat > self.heartbeat_timeout:
+            if self.last_heartbeat is not None:
+                self.heartbeat_timeout_gap_ms = round(
+                    max(0.0, (current - self.last_heartbeat).total_seconds() * 1000.0),
+                    3,
+                )
             return self.disarm("HEARTBEAT_TIMEOUT")
         if (
             self.active_command_expires_at is not None

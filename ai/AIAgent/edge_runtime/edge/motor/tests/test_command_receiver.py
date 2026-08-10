@@ -11,7 +11,11 @@ import pytest
 from edge.motor.command_receiver import create_server
 from edge.motor.command_service import EdgeCommandService
 from edge.motor.local_safety import LocalSafetySupervisor
-from edge.motor.server import motor_network_config, ultrasonic_stop_m_config
+from edge.motor.server import (
+    motor_network_config,
+    trusted_lan_from_ip_json,
+    ultrasonic_stop_m_config,
+)
 
 
 class RecordingMotor:
@@ -57,6 +61,13 @@ class RecoverPathImu:
     def restore_reference_state(self, state, *, now, max_age_s):
         self.phase = "COMPLETED"
         return {**self.status(), "referenceRestored": True, "nonce": state["nonce"]}
+
+    def capture_temporary_reference(self, name):
+        return {**self.status(), "temporaryReference": {"name": name, "yawDeg": 8.8}}
+
+    def start_relative_yaw_step(self, direction):
+        self.phase = "PIVOT_YAW"
+        return {**self.status(), "yawTargetDeg": 18.8 if direction == "LEFT" else -1.2}
 
 
 def signed_reference_state() -> dict[str, object]:
@@ -208,10 +219,36 @@ def test_server_preserves_explicit_pi_lan_bind_and_laptop_cidr(monkeypatch) -> N
     )
 
 
+def test_trusted_lan_uses_default_route_interface_ipv4_subnet() -> None:
+    routes = [{"dst": "default", "dev": "wlan0", "gateway": "192.168.43.1"}]
+    addresses = [
+        {"ifname": "eth0", "addr_info": [{"family": "inet", "local": "10.0.0.8", "prefixlen": 24}]},
+        {"ifname": "wlan0", "addr_info": [{"family": "inet", "local": "192.168.43.169", "prefixlen": 24}]},
+    ]
+
+    assert trusted_lan_from_ip_json(routes, addresses) == ("192.168.43.169", "192.168.43.0/24")
+
+
+def test_server_auto_bind_uses_discovered_interface_and_subnet(monkeypatch) -> None:
+    monkeypatch.setenv("PIPECHECKKK_MOTOR_HOST", "auto")
+    monkeypatch.setenv("PIPECHECKKK_MOTOR_ALLOWED_CLIENTS", "auto")
+
+    assert motor_network_config(auto_resolver=lambda: ("192.168.43.169", "192.168.43.0/24")) == (
+        "192.168.43.169",
+        ("192.168.43.0/24",),
+    )
+
+
 def test_server_reads_five_centimeter_ultrasonic_stop_from_environment(monkeypatch) -> None:
     monkeypatch.setenv("PIPECHECKKK_ULTRASONIC_STOP_M", "0.05")
 
     assert ultrasonic_stop_m_config() == 0.05
+
+
+def test_server_accepts_zero_to_disable_ultrasonic_distance_hard_stop(monkeypatch) -> None:
+    monkeypatch.setenv("PIPECHECKKK_ULTRASONIC_STOP_M", "0.0")
+
+    assert ultrasonic_stop_m_config() == 0.0
 
 
 def test_http_receiver_exposes_dedicated_recover_path_atomic_start() -> None:
@@ -267,6 +304,33 @@ def test_http_receiver_exposes_reference_restore_and_yaw_scan_routes(tmp_path) -
         assert scan_status == 202
         assert scan["phase"] == "YAW_SCAN_360"
         assert post(base, "/yaw-scan-360", token="wrong")[0] == 401
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+
+
+def test_temporary_reference_and_relative_yaw_routes_are_exposed() -> None:
+    motor = RecordingMotor()
+    imu = RecoverPathImu()
+    service = EdgeCommandService(LocalSafetySupervisor(motor), token="secret", imu=imu)
+    server = create_server(service, host="127.0.0.1", port=0)
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base = f"http://127.0.0.1:{server.server_address[1]}"
+    try:
+        captured_status, captured = post(
+            base, "/imu/temporary-reference/capture", {"name": "AVOIDANCE"}
+        )
+        assert captured_status == 200
+        assert captured["temporaryReference"]["yawDeg"] == pytest.approx(8.8)
+
+        assert post(base, "/arm")[0] == 200
+        started_status, started = post(
+            base, "/imu/yaw-step-relative", {"direction": "LEFT"}
+        )
+        assert started_status == 200
+        assert started["yawTargetDeg"] == pytest.approx(18.8)
     finally:
         server.shutdown()
         server.server_close()

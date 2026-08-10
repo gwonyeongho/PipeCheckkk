@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import threading
 import torch
 import pytest
@@ -17,6 +18,7 @@ from pipecheckkk_ai.models import (
     utc_now,
 )
 from pipecheckkk_ai.progress_summary import (
+    DEFAULT_PERIODIC_PROGRESS_INTERVAL_S,
     PeriodicProgressTrigger,
     ProgressAnnouncementService,
     ProgressEvent,
@@ -27,7 +29,7 @@ from pipecheckkk_ai.progress_summary import (
 def test_qwen_progress_json_becomes_bounded_announcement() -> None:
     announcement = parse_progress_announcement_text(
         '{"eventType":"OBSTACLE_DETECTED",'
-        '"message":"전방 장애물을 인식해 우측 경로로 회피를 시작합니다."}',
+        '"message":"장애물 인식, 우측 회피 중"}',
         requested_event=ProgressEventType.OBSTACLE_DETECTED,
         mission_id="mission-1",
         mission_state=MissionState.RUNNING,
@@ -35,7 +37,7 @@ def test_qwen_progress_json_becomes_bounded_announcement() -> None:
     )
 
     assert announcement.event_type is ProgressEventType.OBSTACLE_DETECTED
-    assert announcement.message == "전방 장애물을 인식해 우측 경로로 회피를 시작합니다."
+    assert announcement.message == "장애물 인식, 우측 회피 중"
     assert announcement.source_model == "qwen2.5-vl-3b-instruct-awq"
     assert announcement.status == "ready"
     assert announcement.latency_ms == 42.0
@@ -68,7 +70,17 @@ def test_qwen_progress_parser_rejects_awkward_exploration_grammar() -> None:
 def test_qwen_provider_generates_progress_announcement_from_structured_event() -> None:
     class FakeProcessor:
         def apply_chat_template(self, messages, *, tokenize, add_generation_prompt):
-            assert messages[-1]["content"][0]["text"].find("OBSTACLE_DETECTED") >= 0
+            user_payload = json.loads(messages[-1]["content"][0]["text"])
+            assert user_payload["eventType"] == "OBSTACLE_DETECTED"
+            assert user_payload["outputConstraints"] == {
+                "language": "ko",
+                "singleLine": True,
+                "maxCharacters": 20,
+            }
+            system_text = messages[0]["content"][0]["text"]
+            assert isinstance(system_text, str)
+            assert "공백 포함 최대 20자" in system_text
+            assert "21자 이상은 절대 출력하지 않는다" in system_text
             assert tokenize is False
             assert add_generation_prompt is True
             return "prompt"
@@ -82,7 +94,7 @@ def test_qwen_provider_generates_progress_announcement_from_structured_event() -
         def batch_decode(self, outputs, *, skip_special_tokens, clean_up_tokenization_spaces):
             return [
                 '{"eventType":"OBSTACLE_DETECTED",'
-                '"message":"전방 장애물을 인식해 우측 회피를 시작합니다."}'
+                '"message":"장애물 인식, 우측 회피 중"}'
             ]
 
     class FakeModel:
@@ -90,7 +102,7 @@ def test_qwen_provider_generates_progress_announcement_from_structured_event() -
 
         def generate(self, **kwargs):
             assert kwargs["do_sample"] is False
-            assert kwargs["max_new_tokens"] <= 128
+            assert kwargs["max_new_tokens"] == 32
             return torch.tensor([[1, 2, 3, 4]])
 
     provider = Qwen25Vl3BAwqProvider()
@@ -119,6 +131,19 @@ def test_qwen_prompt_drops_untrusted_blocked_reason() -> None:
     )
 
     assert facts == {"explorationUnavailable": True}
+
+
+def test_qwen_robot_action_facts_are_tightly_bounded() -> None:
+    facts = sanitize_progress_facts(
+        ProgressEventType.ROBOT_ACTION,
+        {
+            "situation": "상" * 300,
+            "decidedAction": "동" * 100,
+        },
+    )
+
+    assert facts["situation"] == "상" * 120
+    assert facts["decidedAction"] == "동" * 60
 
 
 def test_obstacle_episode_emits_detected_once_and_completed_after_three_clear_frames() -> None:
@@ -202,7 +227,7 @@ def test_future_defect_hook_requires_explicit_detector_event() -> None:
     assert event.facts["defectType"] == "균열"
 
 
-def test_announcement_service_publishes_pending_then_qwen_result() -> None:
+def test_announcement_service_publishes_only_completed_qwen_result_by_default() -> None:
     updates: list[ProgressAnnouncement] = []
 
     class FakeProvider:
@@ -233,7 +258,7 @@ def test_announcement_service_publishes_pending_then_qwen_result() -> None:
 
     result = asyncio.run(exercise())
 
-    assert [item.status for item in updates] == ["pending", "ready"]
+    assert [item.status for item in updates] == ["ready"]
     assert result.status == "ready"
     assert updates[-1].message == "전방 장애물을 인식해 우측 회피를 시작합니다."
 
@@ -366,34 +391,11 @@ def test_terminal_invalidation_drops_inflight_running_result_and_advances_revisi
     assert all(item.status != "ready" for item in updates)
 
 
-def test_robot_action_progress_contract_is_status_only_and_bounded() -> None:
-    sanitized = sanitize_progress_facts(
-        ProgressEventType.ROBOT_ACTION,
-        {
-            "situation": "관로 점검 중",
-            "decidedAction": "FORWARD",
-            "motorOverride": "REVERSE",
-        },
-    )
-    announcement = parse_progress_announcement_text(
-        '{"eventType":"ROBOT_ACTION","message":"전방 확인 후 주행 중"}',
-        requested_event=ProgressEventType.ROBOT_ACTION,
-        mission_id="inspection-1",
-        mission_state=MissionState.RUNNING,
-        latency_ms=10.0,
-    )
-
-    assert set(sanitized) == {"situation", "decidedAction", "request"}
-    assert sanitized["decidedAction"] == "FORWARD"
-    assert announcement.message == "전방 확인 후 주행 중"
-
-
-def test_periodic_progress_trigger_requests_immediately_then_every_five_seconds() -> None:
-    trigger = PeriodicProgressTrigger(interval_s=5.0)
+def test_periodic_progress_trigger_requests_immediately_then_every_ten_seconds() -> None:
+    assert DEFAULT_PERIODIC_PROGRESS_INTERVAL_S == 10.0
+    trigger = PeriodicProgressTrigger(interval_s=DEFAULT_PERIODIC_PROGRESS_INTERVAL_S)
 
     assert trigger.due(now=100.0, active=True) is True
-    assert trigger.due(now=104.999, active=True) is False
-    assert trigger.due(now=105.0, active=True) is True
     assert trigger.due(now=109.999, active=True) is False
     assert trigger.due(now=110.0, active=True) is True
     assert trigger.due(now=111.0, active=False) is False
@@ -403,47 +405,34 @@ def test_periodic_progress_trigger_requests_immediately_then_every_five_seconds(
 def test_periodic_qwen_failure_preserves_last_success_without_failure_publish() -> None:
     updates: list[ProgressAnnouncement] = []
 
-    class FlakyProvider:
-        calls = 0
-
-        def generate_progress_announcement(self, **kwargs) -> ProgressAnnouncement:
-            self.calls += 1
-            if self.calls > 1:
-                raise RuntimeError("qwen unavailable")
-            return ProgressAnnouncement(
-                mission_id=kwargs["mission_id"],
-                mission_state=kwargs["mission_state"],
-                event_type=kwargs["event_type"],
-                message="전방 경로 확인 중",
-                generated_at=utc_now(),
-                status="ready",
-            )
+    class FailingProvider:
+        def generate_progress_announcement(self, **_kwargs) -> ProgressAnnouncement:
+            raise RuntimeError("Qwen unavailable")
 
     async def publish(announcement: ProgressAnnouncement) -> None:
         updates.append(announcement)
 
-    async def exercise() -> tuple[ProgressAnnouncement, ProgressAnnouncement]:
-        service = ProgressAnnouncementService(provider=FlakyProvider(), publisher=publish)
-        event = ProgressEvent(
-            event_type=ProgressEventType.ROBOT_ACTION,
-            facts={"situation": "전방 확인", "decidedAction": "직진"},
+    async def exercise() -> ProgressAnnouncement:
+        service = ProgressAnnouncementService(provider=FailingProvider(), publisher=publish)
+        successful = await service.publish_stage_message(
+            message="정상 주행 중",
+            mission_id="operation-17",
         )
-        previous = await service.generate(
-            event,
-            mission_id="inspection-1",
-            mission_state=MissionState.RUNNING,
-        )
-        updates.clear()
         result = await service.generate(
-            event,
-            mission_id="inspection-1",
+            ProgressEvent(
+                event_type=ProgressEventType.ROBOT_ACTION,
+                facts={"situation": "관로 점검 중", "decidedAction": "FORWARD"},
+            ),
+            mission_id="operation-17",
             mission_state=MissionState.RUNNING,
             publish_pending=False,
             preserve_on_error=True,
         )
-        return previous, result
+        assert result == successful
+        return service.current
 
-    previous, result = asyncio.run(exercise())
+    current = asyncio.run(exercise())
 
-    assert result == previous
-    assert updates == []
+    assert current.message == "정상 주행 중"
+    assert current.status == "ready"
+    assert [item.message for item in updates] == ["정상 주행 중"]

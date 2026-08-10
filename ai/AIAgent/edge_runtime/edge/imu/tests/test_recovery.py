@@ -76,7 +76,7 @@ def make_controller(observations, *, settle_samples=1):
         sensor=sensor,
         safety=safety,
         settle_samples=settle_samples,
-        phase_timeout_s=15.0,
+        phase_timeout_s=30.0,
     )
     return controller, sensor, safety
 
@@ -92,16 +92,15 @@ def test_calibration_captures_yaw_roll_pitch_as_relative_zero():
     assert status["yawDeg"] == pytest.approx(0.0)
     assert status["rollDeg"] == pytest.approx(0.0)
     assert status["pitchDeg"] == pytest.approx(0.0)
-    assert status["pitchStopDeg"] == pytest.approx(35.0)
-    assert status["warningPitchDeg"] == pytest.approx(34.0)
+    assert status["pitchStopDeg"] is None
+    assert status["warningPitchDeg"] is None
+    assert status["rollStopDeg"] is None
     assert status["yawLimitDeg"] is None
 
 
 @pytest.mark.parametrize(
     "override",
     [
-        {"pitch_stop_deg": 36.0},
-        {"roll_stop_deg": 44.0},
         {"yaw_step_deg": 5.0},
     ],
 )
@@ -114,7 +113,7 @@ def test_v2_imu_motion_contract_cannot_be_reconfigured(override):
         )
 
 
-def test_pitch_guard_stops_at_35_degrees_not_before():
+def test_pitch_is_monitor_only_and_never_stops_pitch_guard():
     controller, sensor, safety = make_controller(
         [obs(roll=1.0, pitch=2.0), obs(roll=1.0, pitch=36.99), obs(roll=1.0, pitch=37.0)]
     )
@@ -127,13 +126,17 @@ def test_pitch_guard_stops_at_35_degrees_not_before():
     assert controller.phase is ImuPhase.PITCH_GUARD
     assert safety.stop_reasons == []
 
-    controller.poll_once(now_monotonic=1.02, now=datetime.now(timezone.utc))
-    assert controller.phase is ImuPhase.PITCH_LIMIT_REACHED
-    assert controller.status()["advanceLimitTrigger"] == "PITCH"
-    assert safety.stop_reasons == ["V2_PITCH_LIMIT_REACHED"]
+    above_old_limit = controller.poll_once(
+        now_monotonic=1.02,
+        now=datetime.now(timezone.utc),
+    )
+    assert above_old_limit["phase"] == ImuPhase.PITCH_GUARD
+    assert above_old_limit["pitchDeg"] == pytest.approx(35.0)
+    assert above_old_limit["advanceLimitTrigger"] is None
+    assert safety.stop_reasons == []
 
 
-def test_pitch_guard_starts_recovery_when_roll_reaches_positive_or_negative_45_degrees():
+def test_roll_is_monitor_only_and_never_stops_pitch_guard():
     for limit_roll in (45.0, -45.0):
         controller, _sensor, safety = make_controller(
             [obs(roll=0.0, pitch=0.0), obs(roll=44.99 if limit_roll > 0 else -44.99), obs(roll=limit_roll)]
@@ -143,28 +146,24 @@ def test_pitch_guard_starts_recovery_when_roll_reaches_positive_or_negative_45_d
         safety.armed = True
         controller.start_pitch_guard()
 
-        before_limit = controller.poll_once(
+        before_old_limit = controller.poll_once(
             now_monotonic=1.0,
             now=datetime.now(timezone.utc),
         )
-        at_limit = controller.poll_once(
+        above_old_limit = controller.poll_once(
             now_monotonic=1.02,
             now=datetime.now(timezone.utc),
         )
 
-        assert before_limit["phase"] == ImuPhase.PITCH_GUARD
-        assert at_limit["phase"] == ImuPhase.ROLL_LIMIT_REACHED
-        assert at_limit["rollDeg"] == pytest.approx(limit_roll)
-        assert at_limit["rollStopDeg"] == pytest.approx(45.0)
-        assert at_limit["advanceLimitTrigger"] == "ROLL"
-        assert safety.stop_reasons == ["V2_ROLL_LIMIT_REACHED"]
-
-        recovery = controller.start_recovery(now_monotonic=1.04)
-        assert recovery["phase"] == ImuPhase.PRIMARY_YAW
-        assert recovery["advanceLimitTrigger"] == "ROLL"
+        assert before_old_limit["phase"] == ImuPhase.PITCH_GUARD
+        assert above_old_limit["phase"] == ImuPhase.PITCH_GUARD
+        assert above_old_limit["rollDeg"] == pytest.approx(limit_roll)
+        assert above_old_limit["rollStopDeg"] is None
+        assert above_old_limit["advanceLimitTrigger"] is None
+        assert safety.stop_reasons == []
 
 
-def test_pitch_guard_keeps_initial_calibration_reference_after_yaw_drift():
+def test_pitch_monitor_keeps_initial_calibration_reference_after_yaw_drift():
     controller, _sensor, safety = make_controller(
         [
             obs(yaw=0.0, pitch=0.0),
@@ -182,12 +181,13 @@ def test_pitch_guard_keeps_initial_calibration_reference_after_yaw_drift():
     )
     assert reached["phase"] == ImuPhase.YAW_STEP_REACHED
 
+    safety.armed = True
     started = controller.start_pitch_guard()
     before_limit = controller.poll_once(
         now_monotonic=0.04,
         now=datetime.now(timezone.utc),
     )
-    at_limit = controller.poll_once(
+    above_old_limit = controller.poll_once(
         now_monotonic=0.06,
         now=datetime.now(timezone.utc),
     )
@@ -195,11 +195,12 @@ def test_pitch_guard_keeps_initial_calibration_reference_after_yaw_drift():
     assert started["pitchDeg"] == pytest.approx(-5.27)
     assert before_limit["phase"] == ImuPhase.PITCH_GUARD
     assert before_limit["pitchDeg"] == pytest.approx(-34.99)
-    assert at_limit["phase"] == ImuPhase.PITCH_LIMIT_REACHED
-    assert at_limit["pitchDeg"] == pytest.approx(-35.0)
+    assert above_old_limit["phase"] == ImuPhase.PITCH_GUARD
+    assert above_old_limit["pitchDeg"] == pytest.approx(-35.0)
+    assert safety.disarm_reasons[-1] == "V2_YAW_STEP_REACHED"
 
 
-def test_yaw_step_turns_ten_degrees_then_stops_for_camera_assessment():
+def test_yaw_step_is_pi_owned_and_finishes_disarmed_for_camera_assessment():
     controller, _sensor, safety = make_controller(
         [obs(yaw=0.0), obs(yaw=5.0), obs(yaw=10.0)]
     )
@@ -212,11 +213,105 @@ def test_yaw_step_turns_ten_degrees_then_stops_for_camera_assessment():
 
     assert started["phase"] == ImuPhase.PIVOT_YAW
     assert started["yawTargetDeg"] == pytest.approx(10.0)
+    assert started["localOperation"] == "YAW_STEP"
+    assert safety.local_operation == "YAW_STEP" or reached["phase"] == ImuPhase.YAW_STEP_REACHED
     assert moving["phase"] == ImuPhase.PIVOT_YAW
+    assert moving["localOperation"] == "YAW_STEP"
     assert safety.commands[-1][:2] == pytest.approx((-0.65, 0.65))
     assert reached["phase"] == ImuPhase.YAW_STEP_REACHED
     assert reached["yawDeg"] == pytest.approx(10.0)
-    assert safety.stop_reasons[-1] == "V2_YAW_STEP_REACHED"
+    assert reached["localOperation"] is None
+    assert safety.armed is False
+    assert safety.local_operation is None
+    assert safety.disarm_reasons[-1] == "V2_YAW_STEP_REACHED"
+
+
+def test_right_yaw_step_keeps_standard_ten_degree_turn_power():
+    controller, _sensor, safety = make_controller(
+        [obs(yaw=0.0), obs(yaw=-5.0), obs(yaw=-10.0)]
+    )
+    controller.calibrate(samples=2)
+    safety.armed = True
+
+    started = controller.start_yaw_step("RIGHT", now_monotonic=0.0)
+    moving = controller.poll_once(now_monotonic=0.02, now=datetime.now(timezone.utc))
+    reached = controller.poll_once(now_monotonic=0.04, now=datetime.now(timezone.utc))
+
+    assert started["yawTargetDeg"] == pytest.approx(-10.0)
+    assert moving["phase"] == ImuPhase.PIVOT_YAW
+    assert safety.commands[-1][:2] == pytest.approx((0.65, -0.65))
+    assert reached["phase"] == ImuPhase.YAW_STEP_REACHED
+
+
+@pytest.mark.parametrize(
+    ("start_yaw", "direction", "expected_target", "expected_power"),
+    [
+        (179.0, "LEFT", -171.0, (-0.65, 0.65)),
+        (-179.0, "RIGHT", 171.0, (0.65, -0.65)),
+    ],
+)
+def test_yaw_step_crossing_wrap_boundary_starts_in_requested_direction(
+    start_yaw, direction, expected_target, expected_power
+):
+    controller, _sensor, safety = make_controller([obs(yaw=0.0), obs(yaw=start_yaw)])
+    controller.calibrate(samples=2)
+    controller.last_observation = obs(yaw=start_yaw)
+    safety.armed = True
+
+    started = controller.start_current_yaw_step(direction, now_monotonic=0.0)
+    moving = controller.poll_once(
+        now_monotonic=0.02, now=datetime.now(timezone.utc)
+    )
+
+    assert started["yawTargetDeg"] == pytest.approx(expected_target)
+    assert moving["phase"] == ImuPhase.PIVOT_YAW
+    assert safety.commands[-1][:2] == pytest.approx(expected_power)
+    assert safety.armed is True
+
+
+def test_yaw_step_dynamic_mode_start_failure_rolls_back_local_operation() -> None:
+    controller, sensor, safety = make_controller([obs(yaw=0.0)])
+    controller.calibrate(samples=2)
+    safety.armed = True
+
+    def fail_dynamic_mode(enabled):
+        assert enabled is True
+        assert safety.local_operation == "YAW_STEP"
+        raise OSError("dynamic mode failed")
+
+    sensor.set_dynamic_mode = fail_dynamic_mode
+
+    with pytest.raises(OSError, match="dynamic mode failed"):
+        controller.start_yaw_step("LEFT", now_monotonic=0.0)
+
+    assert controller.phase is ImuPhase.READY
+    assert controller.status()["localOperation"] is None
+    assert controller.status()["operationDeadlineS"] is None
+    assert controller.status()["yawTargetDeg"] is None
+    assert safety.local_operation is None
+    assert safety.armed is False
+    assert safety.disarm_reasons[-1] == "V2_YAW_STEP_START_FAILED"
+
+
+def test_yaw_step_allows_loaded_turn_past_old_fifteen_second_timeout() -> None:
+    controller, _sensor, safety = make_controller(
+        [obs(yaw=0.0), obs(yaw=-2.0), obs(yaw=-3.0)]
+    )
+    controller.calibrate(samples=2)
+    safety.armed = True
+    controller.start_yaw_step("RIGHT", now_monotonic=0.0)
+
+    still_turning = controller.poll_once(
+        now_monotonic=16.0, now=datetime.now(timezone.utc)
+    )
+    timed_out = controller.poll_once(
+        now_monotonic=30.1, now=datetime.now(timezone.utc)
+    )
+
+    assert still_turning["phase"] == ImuPhase.PIVOT_YAW
+    assert safety.commands[-1][:2] == pytest.approx((0.65, -0.65))
+    assert timed_out["phase"] == ImuPhase.ERROR
+    assert timed_out["reason"] == "V2_YAW_STEP_DEADLINE"
 
 
 def test_yaw_step_targets_stay_on_ten_degree_grid_despite_detection_yaw_offset():
@@ -232,6 +327,90 @@ def test_yaw_step_targets_stay_on_ten_degree_grid_despite_detection_yaw_offset()
         targets.append(controller.start_yaw_step("RIGHT")["yawTargetDeg"])
 
     assert targets == pytest.approx([-10.0, -20.0, -30.0, -40.0])
+
+
+@pytest.mark.parametrize("operation", ["capture", "clear", "restore"])
+def test_temporary_reference_changes_hold_shared_safety_lock(operation):
+    class TrackingLock:
+        def __init__(self):
+            self.held = False
+            self.enter_count = 0
+
+        def __enter__(self):
+            assert self.held is False
+            self.held = True
+            self.enter_count += 1
+
+        def __exit__(self, *_args):
+            self.held = False
+
+    controller, _sensor, safety = make_controller([obs(yaw=0.0)])
+    controller.calibrate(samples=2)
+    controller.last_observation = obs(yaw=8.8, roll=1.2, pitch=-0.4)
+    lock = TrackingLock()
+    safety.safety_lock = lock
+    original_status = controller.status
+    controller.status = lambda: (assert_lock_held(lock), original_status())[1]
+
+    if operation == "capture":
+        controller.capture_temporary_reference("AVOIDANCE")
+    elif operation == "clear":
+        controller.clear_temporary_reference()
+    else:
+        controller.restore_temporary_reference(
+            "AVOIDANCE", yaw_deg=8.8, roll_deg=1.2, pitch_deg=-0.4
+        )
+
+    assert lock.enter_count == 1
+    assert lock.held is False
+
+
+def test_temporary_reference_is_reusable_without_replacing_mission_calibration():
+    controller, _sensor, safety = make_controller([obs(yaw=0.0)])
+    controller.calibrate(samples=2)
+    mission_reference = (
+        controller.reference_yaw_deg,
+        controller.reference_roll_deg,
+        controller.reference_pitch_deg,
+    )
+    controller.last_observation = obs(yaw=8.8, roll=1.2, pitch=-0.4)
+
+    captured = controller.capture_temporary_reference("AVOIDANCE")
+
+    assert captured["temporaryReference"] == {
+        "name": "AVOIDANCE",
+        "yawDeg": pytest.approx(8.8),
+        "rollDeg": pytest.approx(1.2),
+        "pitchDeg": pytest.approx(-0.4),
+    }
+    assert (
+        controller.reference_yaw_deg,
+        controller.reference_roll_deg,
+        controller.reference_pitch_deg,
+    ) == mission_reference
+
+    safety.armed = True
+    left = controller.start_relative_yaw_step("LEFT")
+    controller.phase = ImuPhase.YAW_STEP_REACHED
+    controller.last_observation = obs(yaw=18.8)
+    right = controller.start_relative_yaw_step("RIGHT")
+
+    assert left["yawTargetDeg"] == pytest.approx(18.8)
+    assert right["yawTargetDeg"] == pytest.approx(-1.2)
+    assert right["temporaryReference"]["yawDeg"] == pytest.approx(8.8)
+
+
+def test_current_yaw_step_uses_live_heading_without_temporary_reference() -> None:
+    controller, _sensor, safety = make_controller([obs(yaw=0.0)])
+    controller.calibrate(samples=2)
+    controller.last_observation = obs(yaw=23.4)
+    safety.armed = True
+
+    result = controller.start_current_yaw_step("LEFT")
+
+    assert result["yawTargetDeg"] == pytest.approx(33.4)
+    assert result["temporaryReference"] is None
+    assert result["phase"] == ImuPhase.PIVOT_YAW
 
 
 def test_yaw_step_direction_reversal_walks_target_back_to_original_heading():
@@ -295,6 +474,42 @@ def test_recovery_can_start_from_ready_for_normal_cruise_yaw_drift() -> None:
     assert safety.stop_reasons[-1] == "V2_RECOVERY_START"
 
 
+def test_roll_recovery_uses_thirty_second_phase_timeout() -> None:
+    controller, _sensor, safety = make_controller(
+        [
+            obs(yaw=0.0, roll=0.0),
+            obs(yaw=0.0, roll=0.0),
+            obs(yaw=0.0, roll=20.0),
+            obs(yaw=0.0, roll=20.0),
+            obs(yaw=0.0, roll=20.0),
+        ]
+    )
+    controller.calibrate(samples=2)
+    safety.armed = True
+    controller.start_local_recovery(
+        now=datetime.now(timezone.utc),
+        now_monotonic=0.0,
+        deadline_s=60.0,
+    )
+
+    entered_roll = controller.poll_once(
+        now_monotonic=0.02, now=datetime.now(timezone.utc)
+    )
+    still_recovering = controller.poll_once(
+        now_monotonic=16.0, now=datetime.now(timezone.utc)
+    )
+    armed_at_16_seconds = safety.armed
+    timed_out = controller.poll_once(
+        now_monotonic=30.1, now=datetime.now(timezone.utc)
+    )
+
+    assert entered_roll["phase"] == ImuPhase.ROLL_RECOVERY
+    assert still_recovering["phase"] == ImuPhase.ROLL_RECOVERY
+    assert armed_at_16_seconds is True
+    assert timed_out["phase"] == ImuPhase.ERROR
+    assert timed_out["reason"] == "V2_RECOVERY_TIMEOUT"
+
+
 def test_recovery_runs_primary_yaw_roll_final_yaw_and_keeps_session_armed_for_next_cycle():
     controller, sensor, safety = make_controller(
         [
@@ -338,21 +553,44 @@ def test_wrap_boundary_uses_shortest_yaw_error():
     assert wrap_degrees(179.0 - (-170.0)) == pytest.approx(-11.0)
 
 
-def test_stale_imu_fails_closed_and_disarms():
+def test_stale_imu_is_ignored_without_stop_or_disarm_during_motion():
     controller, sensor, safety = make_controller([obs(), obs(age=0.21)])
     controller.calibrate(samples=2)
     safety.armed = True
     controller.start_pitch_guard()
 
-    controller.poll_once(now_monotonic=1.0, now=datetime.now(timezone.utc))
+    status = controller.poll_once(
+        now_monotonic=1.0, now=datetime.now(timezone.utc)
+    )
 
-    assert controller.phase is ImuPhase.ERROR
-    assert safety.armed is False
-    assert safety.disarm_reasons[-1] == "V2_IMU_STALE"
-    assert sensor.dynamic_modes[-1] is False
+    assert status["phase"] == ImuPhase.PITCH_GUARD
+    assert status["reason"] == "V2_IMU_STALE_IGNORED_1"
+    assert safety.armed is True
+    assert safety.disarm_reasons == []
+    assert sensor.dynamic_modes[-1] is True
 
 
-def test_single_invalid_imu_read_stops_then_resumes_on_next_valid_sample():
+def test_negative_imu_age_is_ignored_without_disarm_during_active_motion():
+    controller, sensor, safety = make_controller([obs(), obs(age=-0.01)])
+    controller.calibrate(samples=2)
+    safety.stop_reasons.clear()
+    safety.armed = True
+    controller.start_yaw_step("LEFT", now_monotonic=0.0)
+
+    status = controller.poll_once(
+        now_monotonic=0.02, now=datetime.now(timezone.utc)
+    )
+
+    assert status["phase"] == ImuPhase.PIVOT_YAW
+    assert status["reason"] == "V2_IMU_STALE_IGNORED_1"
+    assert safety.armed is True
+    assert safety.local_operation == "YAW_STEP"
+    assert safety.stop_reasons == []
+    assert safety.disarm_reasons == []
+    assert sensor.dynamic_modes[-1] is True
+
+
+def test_single_invalid_imu_read_is_ignored_and_next_valid_sample_resumes_control():
     controller, _sensor, safety = make_controller(
         [obs(yaw=0.0), obs(yaw=0.0, valid=False), obs(yaw=5.0)]
     )
@@ -360,59 +598,58 @@ def test_single_invalid_imu_read_stops_then_resumes_on_next_valid_sample():
     safety.armed = True
     controller.start_yaw_step("LEFT", now_monotonic=0.0)
 
-    retry = controller.poll_once(now_monotonic=0.02, now=datetime.now(timezone.utc))
+    ignored = controller.poll_once(now_monotonic=0.02, now=datetime.now(timezone.utc))
     resumed = controller.poll_once(now_monotonic=0.04, now=datetime.now(timezone.utc))
 
-    assert retry["phase"] == ImuPhase.PIVOT_YAW
-    assert retry["reason"] == "V2_IMU_INVALID_RETRY_1"
+    assert ignored["phase"] == ImuPhase.PIVOT_YAW
+    assert ignored["reason"] == "V2_IMU_INVALID_IGNORED_1"
     assert safety.armed is True
     assert resumed["phase"] == ImuPhase.PIVOT_YAW
     assert safety.commands[-1][:2] == pytest.approx((-0.65, 0.65))
 
 
-def test_four_invalid_imu_reads_stop_then_valid_sample_resumes_without_disarm():
+def test_repeated_invalid_imu_reads_never_fail_closed():
     controller, _sensor, safety = make_controller(
-        [obs(yaw=0.0), *[obs(yaw=0.0, valid=False) for _ in range(4)], obs(yaw=5.0)]
+        [obs(yaw=0.0), *[obs(yaw=0.0, valid=False) for _ in range(20)]]
     )
     controller.calibrate(samples=2)
     safety.armed = True
     controller.start_yaw_step("LEFT", now_monotonic=0.0)
 
-    retries = [
+    statuses = [
         controller.poll_once(now_monotonic=index * 0.02, now=datetime.now(timezone.utc))
-        for index in range(1, 5)
+        for index in range(1, 21)
     ]
-    resumed = controller.poll_once(now_monotonic=0.10, now=datetime.now(timezone.utc))
 
-    assert [status["reason"] for status in retries] == [
-        "V2_IMU_INVALID_RETRY_1",
-        "V2_IMU_INVALID_RETRY_2",
-        "V2_IMU_INVALID_RETRY_3",
-        "V2_IMU_INVALID_RETRY_4",
-    ]
-    assert resumed["phase"] == ImuPhase.PIVOT_YAW
+    assert statuses[-1]["phase"] == ImuPhase.PIVOT_YAW
+    assert statuses[-1]["reason"] == "V2_IMU_INVALID_IGNORED_20"
     assert safety.armed is True
+    assert "V2_IMU_INVALID" not in safety.disarm_reasons
 
 
-def test_five_consecutive_invalid_imu_reads_fail_closed_and_preserve_reason():
+def test_valid_imu_sample_resets_ignored_invalid_counter():
     controller, _sensor, safety = make_controller(
-        [obs(yaw=0.0), *[obs(yaw=0.0, valid=False) for _ in range(5)], obs(yaw=5.0)]
+        [
+            obs(yaw=0.0),
+            obs(yaw=0.0, valid=False),
+            obs(yaw=0.0, valid=False),
+            obs(yaw=5.0),
+            obs(yaw=5.0, valid=False),
+        ]
     )
     controller.calibrate(samples=2)
     safety.armed = True
     controller.start_yaw_step("LEFT", now_monotonic=0.0)
 
-    for index in range(1, 5):
-        controller.poll_once(now_monotonic=index * 0.02, now=datetime.now(timezone.utc))
-    failed = controller.poll_once(now_monotonic=0.10, now=datetime.now(timezone.utc))
-    terminal = controller.poll_once(now_monotonic=0.12, now=datetime.now(timezone.utc))
+    controller.poll_once(now_monotonic=0.02, now=datetime.now(timezone.utc))
+    controller.poll_once(now_monotonic=0.04, now=datetime.now(timezone.utc))
+    controller.poll_once(now_monotonic=0.06, now=datetime.now(timezone.utc))
+    ignored_after_valid = controller.poll_once(
+        now_monotonic=0.08, now=datetime.now(timezone.utc)
+    )
 
-    assert failed["phase"] == ImuPhase.ERROR
-    assert failed["reason"] == "V2_IMU_INVALID"
-    assert terminal["phase"] == ImuPhase.ERROR
-    assert terminal["reason"] == "V2_IMU_INVALID"
-    assert safety.armed is False
-    assert safety.disarm_reasons[-1] == "V2_IMU_INVALID"
+    assert ignored_after_valid["reason"] == "V2_IMU_INVALID_IGNORED_1"
+    assert safety.armed is True
 
 
 def test_recovery_retries_watchdog_disarm_without_losing_original_reference():
@@ -591,7 +828,7 @@ def test_recover_path_startup_with_stale_imu_fails_closed_without_lease() -> Non
     assert sensor.dynamic_modes[-1] is False
 
 
-def test_recover_path_single_invalid_imu_sample_is_terminal_without_retry() -> None:
+def test_recover_path_single_invalid_imu_sample_pauses_without_disarm() -> None:
     controller, _sensor, safety = make_controller([obs(), obs(), obs(valid=False)])
     controller.calibrate(samples=2)
     controller.start_local_recovery(
@@ -605,11 +842,11 @@ def test_recover_path_single_invalid_imu_sample_is_terminal_without_retry() -> N
         now=datetime(2026, 8, 6, tzinfo=timezone.utc),
     )
 
-    assert status["phase"] == ImuPhase.ERROR
-    assert status["reason"] == "V2_IMU_INVALID"
-    assert safety.armed is False
-    assert safety.local_operation is None
-    assert status["localOperation"] is None
+    assert status["phase"] == ImuPhase.PRIMARY_YAW
+    assert status["reason"] == "V2_IMU_INVALID_IGNORED_1"
+    assert safety.armed is True
+    assert safety.local_operation == "RECOVER_PATH"
+    assert status["localOperation"] == "RECOVER_PATH"
 
 
 def test_recover_path_absolute_deadline_fails_closed_even_between_phase_timeouts() -> None:
@@ -762,31 +999,92 @@ def test_yaw_scan_360_starts_from_completed_and_tracks_clockwise_wraps_until_hom
     assert sensor.dynamic_modes[-1] is False
 
 
-@pytest.mark.parametrize(
-    ("bad_observation", "reason"),
-    [
-        (obs(valid=False), "V2_IMU_INVALID"),
-        (obs(roll=45.0), "V2_YAW_SCAN_ROLL_LIMIT"),
-        (obs(pitch=35.0), "V2_YAW_SCAN_PITCH_LIMIT"),
-    ],
-)
-def test_yaw_scan_360_invalid_imu_or_attitude_limit_fails_closed_without_retry(
-    bad_observation, reason
-) -> None:
+def test_temp_yaw_180_turns_left_continuously_at_point_eight_and_stops() -> None:
+    now = datetime(2026, 8, 8, 12, 0, tzinfo=timezone.utc)
+    controller, _sensor, safety = make_controller(
+        [obs(yaw=0.0), obs(yaw=20.0), obs(yaw=80.0), obs(yaw=177.0)]
+    )
+    controller.calibrate(samples=2)
+    controller.capture_temporary_reference("AVOIDANCE")
+    controller.phase = ImuPhase.YAW_STEP_REACHED
+
+    started = controller.start_yaw_scan_360(
+        now=now,
+        deadline_s=60.0,
+        now_monotonic=0.0,
+        temporary_reference_name="AVOIDANCE",
+    )
+    moving = controller.poll_once(now=now, now_monotonic=0.02)
+    completed = controller.poll_once(now=now, now_monotonic=0.04)
+
+    assert started["localOperation"] == "YAW_TEMP_180"
+    assert started["scanTargetYawDeg"] == pytest.approx(-180.0)
+    assert started["scanRequiredClockwiseDeg"] == pytest.approx(160.0)
+    assert moving["phase"] == ImuPhase.YAW_SCAN_360
+    assert safety.commands[0][:2] == pytest.approx((-0.80, 0.80))
+    assert completed["phase"] == ImuPhase.COMPLETED
+    assert completed["reason"] == "V2_YAW_TEMP_180_COMPLETED"
+    assert safety.armed is False
+    assert safety.local_operation is None
+
+
+def test_yaw_scan_360_ignores_invalid_and_resumes_on_next_valid_sample() -> None:
     now = datetime(2026, 8, 6, 12, 0, tzinfo=timezone.utc)
-    controller, _sensor, safety = make_controller([obs(), obs(), bad_observation, obs()])
+    controller, _sensor, safety = make_controller(
+        [obs(), obs(), obs(valid=False), obs(yaw=-1.0), obs(yaw=-1.0), obs(yaw=-2.0)]
+    )
     controller.calibrate(samples=2)
     controller.phase = ImuPhase.COMPLETED
     controller.start_yaw_scan_360(now=now, now_monotonic=0.0, deadline_s=45.0)
 
-    failed = controller.poll_once(now=now, now_monotonic=0.02)
-    terminal = controller.poll_once(now=now, now_monotonic=0.04)
+    paused = controller.poll_once(now=now, now_monotonic=0.02)
+    resumed_1 = controller.poll_once(now=now, now_monotonic=0.20)
+    resumed_2 = controller.poll_once(now=now, now_monotonic=0.22)
+    resumed = controller.poll_once(now=now, now_monotonic=0.24)
 
-    assert failed["phase"] == ImuPhase.ERROR
-    assert failed["reason"] == reason
-    assert terminal["phase"] == ImuPhase.ERROR
-    assert safety.armed is False
-    assert safety.local_operation is None
+    assert paused["phase"] == ImuPhase.YAW_SCAN_360
+    assert paused["reason"] == "V2_IMU_INVALID_IGNORED_1"
+    assert resumed_1["phase"] == ImuPhase.YAW_SCAN_360
+    assert resumed_2["phase"] == ImuPhase.YAW_SCAN_360
+    assert resumed["phase"] == ImuPhase.YAW_SCAN_360
+    assert safety.armed is True
+    assert safety.local_operation == "YAW_SCAN_360"
+    assert safety.commands[-1][:2] == pytest.approx((0.80, -0.80))
+
+
+def test_yaw_scan_360_invalid_imu_does_not_fail_before_operation_deadline() -> None:
+    now = datetime(2026, 8, 6, 12, 0, tzinfo=timezone.utc)
+    controller, _sensor, safety = make_controller(
+        [obs(), obs(), obs(valid=False), obs(valid=False)]
+    )
+    controller.calibrate(samples=2)
+    controller.phase = ImuPhase.COMPLETED
+    controller.start_yaw_scan_360(now=now, now_monotonic=0.0, deadline_s=45.0)
+
+    controller.poll_once(now=now, now_monotonic=0.02)
+    ignored = controller.poll_once(now=now, now_monotonic=10.02)
+
+    assert ignored["phase"] == ImuPhase.YAW_SCAN_360
+    assert ignored["reason"] == "V2_IMU_INVALID_IGNORED_2"
+    assert safety.armed is True
+    assert safety.local_operation == "YAW_SCAN_360"
+
+
+def test_yaw_scan_360_ignores_pitch_and_roll_above_removed_limits() -> None:
+    now = datetime(2026, 8, 6, 12, 0, tzinfo=timezone.utc)
+    controller, _sensor, safety = make_controller(
+        [obs(), obs(), obs(yaw=-10.0, pitch=35.1, roll=-47.0)]
+    )
+    controller.calibrate(samples=2)
+    controller.phase = ImuPhase.COMPLETED
+    controller.start_yaw_scan_360(now=now, now_monotonic=0.0, deadline_s=45.0)
+
+    moving = controller.poll_once(now=now, now_monotonic=0.02)
+
+    assert moving["phase"] == ImuPhase.YAW_SCAN_360
+    assert moving["pitchDeg"] == pytest.approx(35.1)
+    assert moving["rollDeg"] == pytest.approx(-47.0)
+    assert safety.commands[-1][:2] == pytest.approx((0.80, -0.80))
 
 
 def test_yaw_scan_360_sensor_exception_fails_closed_without_retry() -> None:

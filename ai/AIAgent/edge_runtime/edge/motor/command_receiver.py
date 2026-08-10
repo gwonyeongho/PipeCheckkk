@@ -80,14 +80,32 @@ def create_server(
                 status, response = service.imu_calibrate(token, payload)
             elif self.path == "/imu/yaw-step":
                 status, response = service.imu_start_yaw_step(token, payload)
+            elif self.path == "/imu/yaw-step-current":
+                status, response = service.imu_start_current_yaw_step(token, payload)
+            elif self.path == "/imu/temporary-reference/capture":
+                status, response = service.imu_capture_temporary_reference(token, payload)
+            elif self.path == "/imu/temporary-reference/clear":
+                status, response = service.imu_clear_temporary_reference(token)
+            elif self.path == "/imu/temporary-reference/restore":
+                status, response = service.imu_restore_temporary_reference(token, payload)
+            elif self.path == "/imu/yaw-step-relative":
+                status, response = service.imu_start_relative_yaw_step(token, payload)
             elif self.path == "/imu/pitch-guard":
                 status, response = service.imu_start_pitch_guard(token)
             elif self.path == "/imu/recover":
                 status, response = service.imu_start_recovery(token)
+            elif self.path == "/forward-timed-continuous":
+                status, response = service.forward_timed_continuous(token, payload)
+            elif self.path == "/forward-until-distance":
+                status, response = service.forward_until_distance(token, payload)
             elif self.path == "/recover-path":
                 status, response = service.recover_path(token, payload)
             elif self.path == "/yaw-scan-360":
                 status, response = service.yaw_scan_360(token, payload)
+            elif self.path == "/yaw-temp-180":
+                status, response = service.yaw_scan_360(
+                    token, {**payload, "temporaryReferenceName": "AVOIDANCE"}
+                )
             elif self.path == "/imu/reference/restore":
                 status, response = service.imu_restore_reference(token, payload)
             elif self.path == "/imu/reset":

@@ -65,6 +65,10 @@ class SafeMotorDriver:
             self.gpio.setup_output(pin, initial=0)
         self.stop()
 
+    @property
+    def current_speeds(self) -> tuple[float, float]:
+        return self._last_speeds or (0.0, 0.0)
+
     def set_speeds(self, left: float, right: float) -> None:
         if self._closed:
             raise RuntimeError("motor driver is closed")

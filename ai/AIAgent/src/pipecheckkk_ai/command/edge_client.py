@@ -95,6 +95,16 @@ class HttpEdgeClient:
     def imu_start_yaw_step(self, direction: str) -> dict[str, object]:
         return self._request("POST", "/imu/yaw-step", {"direction": direction})
 
+    def imu_capture_temporary_reference(self, name: str) -> dict[str, object]:
+        return self._request(
+            "POST", "/imu/temporary-reference/capture", {"name": name}
+        )
+
+    def imu_start_relative_yaw_step(self, direction: str) -> dict[str, object]:
+        return self._request(
+            "POST", "/imu/yaw-step-relative", {"direction": direction}
+        )
+
     def imu_start_recovery(self) -> dict[str, object]:
         return self._request("POST", "/imu/recover", {})
 

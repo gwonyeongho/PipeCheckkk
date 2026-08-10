@@ -94,6 +94,33 @@ def test_authenticated_stop_revokes_recover_path_lease_and_prevents_restart() ->
     assert motor.applied == before
 
 
+def test_pi_owned_yaw_step_ignores_laptop_heartbeat_until_bounded_completion() -> None:
+    now = datetime(2026, 8, 10, tzinfo=timezone.utc)
+    motor = RecordingMotor()
+    safety = LocalSafetySupervisor(motor, heartbeat_timeout_ms=100)
+    safety.arm(now=now)
+
+    safety.begin_local_operation("YAW_STEP", now=now, deadline_s=30.0)
+    accepted, reason = safety.apply_local_signed(
+        -0.65,
+        0.65,
+        reason="V2_YAW_STEP",
+        now=now + timedelta(seconds=5),
+        local_operation="YAW_STEP",
+    )
+
+    assert accepted is True
+    assert reason == "COMMAND_APPLIED"
+    assert safety.watchdog_tick(now=now + timedelta(seconds=5)) is None
+    assert safety.armed is True
+    assert safety.local_operation == "YAW_STEP"
+
+    safety.finish_local_operation("YAW_STEP", "V2_YAW_STEP_REACHED")
+    assert safety.armed is False
+    assert safety.local_operation is None
+    assert motor.stop_count >= 3
+
+
 def test_expired_or_replayed_command_fails_closed() -> None:
     now = datetime(2026, 7, 23, tzinfo=timezone.utc)
     motor = RecordingMotor()
@@ -263,7 +290,7 @@ def test_default_ultrasonic_hard_stop_blocks_motion_at_ten_centimeters() -> None
 
 
 @pytest.mark.parametrize("invalid_distance", [float("nan"), float("inf"), -0.01])
-def test_invalid_ultrasonic_reading_stops_and_rejects_motion(invalid_distance) -> None:
+def test_invalid_ultrasonic_reading_is_telemetry_only(invalid_distance) -> None:
     now = datetime(2026, 8, 5, tzinfo=timezone.utc)
     motor = RecordingMotor()
     safety = LocalSafetySupervisor(motor)
@@ -273,13 +300,13 @@ def test_invalid_ultrasonic_reading_stops_and_rejects_motion(invalid_distance) -
     safety.update_ultrasonic(invalid_distance)
     ack = safety.apply(command(now), now=now)
 
-    assert ack.accepted is False
-    assert ack.reason == "ULTRASONIC_INVALID"
-    assert motor.applied == []
+    assert safety.ultrasonic_invalid is True
+    assert ack.accepted is True
+    assert ack.reason == "COMMAND_APPLIED"
 
 
-@pytest.mark.parametrize("distance", [float("nan"), float("inf"), -0.01, 0.10])
-def test_ultrasonic_safety_also_blocks_pi_local_imu_motion(distance) -> None:
+@pytest.mark.parametrize("distance", [float("nan"), float("inf"), -0.01])
+def test_invalid_ultrasonic_does_not_block_pi_local_imu_motion(distance) -> None:
     now = datetime(2026, 8, 5, tzinfo=timezone.utc)
     motor = RecordingMotor()
     safety = LocalSafetySupervisor(motor)
@@ -294,8 +321,28 @@ def test_ultrasonic_safety_also_blocks_pi_local_imu_motion(distance) -> None:
         now=now,
     )
 
+    assert accepted is True
+    assert reason == "COMMAND_APPLIED"
+    assert motor.applied[-1] == pytest.approx((-0.65, 0.65))
+
+
+def test_valid_ultrasonic_hard_stop_still_blocks_pi_local_imu_motion() -> None:
+    now = datetime(2026, 8, 5, tzinfo=timezone.utc)
+    motor = RecordingMotor()
+    safety = LocalSafetySupervisor(motor)
+    safety.arm(now=now)
+    safety.heartbeat(now=now)
+    safety.update_ultrasonic(0.10)
+
+    accepted, reason = safety.apply_local_signed(
+        -0.65,
+        0.65,
+        reason="V2_PRIMARY_YAW",
+        now=now,
+    )
+
     assert accepted is False
-    assert reason in {"ULTRASONIC_INVALID", "ULTRASONIC_HARD_STOP"}
+    assert reason == "ULTRASONIC_HARD_STOP"
     assert motor.applied == []
 
 
@@ -490,6 +537,91 @@ def test_recover_path_lease_arms_without_heartbeat_and_is_absolutely_bounded() -
     assert safety.armed is False
     assert safety.local_operation is None
     assert motor.applied == [(-0.65, 0.65)]
+
+
+def test_yaw_temp_180_local_operation_accepts_continuous_left_pivot() -> None:
+    now = datetime(2026, 8, 8, tzinfo=timezone.utc)
+    motor = RecordingMotor()
+    safety = LocalSafetySupervisor(motor)
+
+    safety.begin_local_operation("YAW_TEMP_180", now=now, deadline_s=60.0)
+
+    assert safety.apply_local_signed(
+        -0.80,
+        0.80,
+        reason="V2_YAW_TEMP_180",
+        now=now,
+        local_operation="YAW_TEMP_180",
+    ) == (True, "COMMAND_APPLIED")
+    assert safety.local_operation == "YAW_TEMP_180"
+
+
+def test_continuous_timed_forward_stops_at_pi_local_deadline() -> None:
+    now = datetime(2026, 8, 8, tzinfo=timezone.utc)
+    motor = RecordingMotor()
+    safety = LocalSafetySupervisor(motor, ultrasonic_stop_m=0.0)
+    safety.update_ultrasonic(0.80)
+
+    safety.begin_continuous_timed_forward(speed=0.40, duration_s=10.0, now=now)
+
+    assert safety.armed is True
+    assert safety.local_operation == "FORWARD_TIMED_CONTINUOUS"
+    assert motor.applied[-1] == pytest.approx((0.40, 0.40))
+    assert safety.watchdog_tick(now=now + timedelta(seconds=9.9)) is None
+
+    reason = safety.watchdog_tick(now=now + timedelta(seconds=10.0))
+
+    assert reason == "V2_FORWARD_TIMED_COMPLETED"
+    assert safety.armed is False
+    assert safety.local_operation is None
+    assert motor.stop_count >= 2
+
+
+def test_continuous_forward_local_operation_stops_at_target_distance() -> None:
+    now = datetime(2026, 8, 8, tzinfo=timezone.utc)
+    motor = RecordingMotor()
+    safety = LocalSafetySupervisor(motor, ultrasonic_stop_m=0.0)
+    safety.update_ultrasonic(0.80)
+
+    safety.begin_continuous_forward(
+        speed=0.40,
+        target_distance_m=0.20,
+        now=now,
+        deadline_s=60.0,
+    )
+    safety.update_ultrasonic(0.21)
+
+    assert safety.armed is True
+    assert safety.local_operation == "FORWARD_UNTIL_DISTANCE"
+    assert motor.applied[-1] == pytest.approx((0.40, 0.40))
+
+    safety.update_ultrasonic(0.20)
+
+    assert safety.armed is False
+    assert safety.local_operation is None
+    assert motor.stop_count >= 2
+
+
+def test_continuous_forward_local_operation_allows_invalid_start_and_uses_deadline() -> None:
+    now = datetime(2026, 8, 6, tzinfo=timezone.utc)
+    motor = RecordingMotor()
+    safety = LocalSafetySupervisor(motor, ultrasonic_stop_m=0.0)
+    safety.update_ultrasonic(float("nan"))
+
+    safety.begin_continuous_forward(
+        speed=0.40,
+        target_distance_m=0.20,
+        deadline_s=7.0,
+        now=now,
+    )
+
+    assert safety.armed is True
+    assert safety.local_operation == "FORWARD_UNTIL_DISTANCE"
+    assert motor.applied[-1] == pytest.approx((0.40, 0.40))
+    assert safety.watchdog_tick(now=now + timedelta(seconds=7.0)) == (
+        "V2_FORWARD_DURATION_COMPLETED"
+    )
+    assert safety.armed is False
 
 
 def test_local_operation_rejects_oversized_deadline_and_fails_closed() -> None:

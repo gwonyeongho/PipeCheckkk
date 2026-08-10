@@ -72,9 +72,7 @@ def parse_progress_announcement_text(
             for forbidden in ("하세요", "하십시오", "피하세요", "탐사를 불가능")
         ):
             raise ValueError("Qwen response did not contain required status terms")
-        if event_type is ProgressEventType.ROBOT_ACTION and (
-            "\n" in message or len(message) > 20
-        ):
+        if "\n" in message or len(message) > 20:
             raise ValueError("Qwen status message must be one line and at most 20 characters")
         return ProgressAnnouncement(
             mission_id=mission_id,
@@ -105,8 +103,8 @@ def sanitize_progress_facts(
     """Return only application-owned facts that are safe to place in a model prompt."""
     if event_type is ProgressEventType.ROBOT_ACTION:
         return {
-            "situation": str(facts.get("situation", ""))[:300],
-            "decidedAction": str(facts.get("decidedAction", ""))[:100],
+            "situation": str(facts.get("situation", ""))[:120],
+            "decidedAction": str(facts.get("decidedAction", ""))[:60],
             "request": "상황과 확정 동작을 20자 이내 한 줄로 요약해줘",
         }
     if event_type is ProgressEventType.OBSTACLE_DETECTED:
@@ -221,22 +219,23 @@ class Qwen25Vl3BAwqProvider:
         assert self._processor is not None
         assert self._model is not None
         system_prompt = (
-            "너는 하수관 점검 로봇 관제 화면의 상태 보고 문구 생성기다. "
-            "로봇에게 지시하지 말고 운영자에게 이미 발생한 상태를 보고한다. "
-            "입력 사실만 사용해 한국어 한 줄, 20자 이내로 짧게 작성한다. "
-            "ROBOT_ACTION은 situation과 이미 확정된 decidedAction을 요약할 뿐, 새 동작을 제안하지 않는다. "
-            "OBSTACLE_DETECTED에는 반드시 '장애물'과 '인식'을 사용한다. "
-            "OBSTACLE_AVOIDANCE_COMPLETED에는 반드시 '장애물'과 '회피 완료'를 사용한다. "
-            "EXPLORATION_UNAVAILABLE에는 반드시 '탐사'와 '불가'를 사용하고 "
-            "'탐사 진행이 불가능합니다'처럼 자연스럽게 표현한다. "
-            "DEFECT_DETECTED에는 반드시 '결함'과 '발견'을 사용한다. "
-            "입력에 없는 거리, 방향, 수치, 결함을 만들지 않는다. "
-            "'하세요', '하십시오' 같은 지시형 표현을 사용하지 않는다. "
+            "관제 상태를 입력 사실만으로 보고한다. 새 동작 지시 금지. "
+            "message 값은 한국어 한 줄, 공백 포함 최대 20자다. "
+            "출력 전 글자 수를 확인하고 21자 이상은 절대 출력하지 않는다. 필수어: "
+            "OBSTACLE_DETECTED=장애물·인식, "
+            "OBSTACLE_AVOIDANCE_COMPLETED=장애물·회피 완료, "
+            "EXPLORATION_UNAVAILABLE=탐사·불가, DEFECT_DETECTED=결함·발견. "
+            "없는 정보와 지시형 표현을 만들지 않는다. "
             '반드시 {"eventType":"이벤트","message":"보고 문장"} JSON만 출력한다.'
         )
         request_payload = {
             "eventType": event_type.value,
             "facts": sanitize_progress_facts(event_type, facts),
+            "outputConstraints": {
+                "language": "ko",
+                "singleLine": True,
+                "maxCharacters": 20,
+            },
         }
         messages = [
             {
@@ -264,7 +263,7 @@ class Qwen25Vl3BAwqProvider:
         with torch.inference_mode():
             generated = self._model.generate(
                 **inputs,
-                max_new_tokens=128,
+                max_new_tokens=32,
                 do_sample=False,
                 temperature=None,
                 top_p=None,

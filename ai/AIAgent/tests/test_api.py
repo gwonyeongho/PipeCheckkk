@@ -6,6 +6,9 @@ from fastapi.testclient import TestClient
 
 from pipecheckkk_ai.api import (
     EventHub,
+    _automatic_yolo_db_publish_allowed,
+    _cloud_robot_log_payload,
+    _normalize_cloud_event_cursor,
     _parse_front_distance,
     _sanitize_dashboard_log_text,
     _validate_v2_imu_status,
@@ -25,6 +28,53 @@ from pipecheckkk_ai.models import (
 )
 
 
+def test_cloud_robot_log_contains_only_image_analysis() -> None:
+    payload = _cloud_robot_log_payload(
+        category="VL_DECISION",
+        level="info",
+        message=(
+            "이미지 분석 : 장애물 측정 거리 기반, 장애물 회피가 아직 완료되지 않았다고 판단, "
+            "현재 front=1.019m, IMU yaw=-16.4°, roll=-3.4°, pitch=8.5°\n"
+            "대처 동작 : 총 3초 전진 중 첫 1.5초"
+        ),
+        timestamp="2026-08-09T13:28:51Z",
+    )
+
+    assert payload == {
+        "command_source": "이미지 분석",
+        "agent_state": "info",
+        "note": (
+            "이미지 분석 : 장애물 측정 거리 기반, 장애물 회피가 아직 완료되지 않았다고 판단, "
+            "현재 front=1.019m, IMU yaw=-16.4°, roll=-3.4°, pitch=8.5°"
+        ),
+        "logged_at": "2026-08-09T13:28:51Z",
+    }
+    assert _cloud_robot_log_payload(
+        category="QWEN", level="info", message="요약", timestamp="now"
+    ) is None
+
+
+def test_cloud_event_cursor_resets_for_new_inspection_and_bounded_history() -> None:
+    assert _normalize_cloud_event_cursor(
+        uploaded_cursor=37,
+        current_cursor=4,
+        buffered_event_count=4,
+        identity_changed=True,
+    ) == 0
+    assert _normalize_cloud_event_cursor(
+        uploaded_cursor=0,
+        current_cursor=510,
+        buffered_event_count=500,
+        identity_changed=False,
+    ) == 10
+    assert _normalize_cloud_event_cursor(
+        uploaded_cursor=15,
+        current_cursor=20,
+        buffered_event_count=20,
+        identity_changed=False,
+    ) == 15
+
+
 def test_yolo_detection_event_id_deduplicates_small_bbox_jitter() -> None:
     first = [{"label": "class_1", "confidence": 0.8, "bbox": [95, 100, 159, 164]}]
     jittered = [{"label": "class_1", "confidence": 0.9, "bbox": [96, 100, 160, 164]}]
@@ -33,6 +83,15 @@ def test_yolo_detection_event_id_deduplicates_small_bbox_jitter() -> None:
     assert _yolo_detection_event_id(first) != _yolo_detection_event_id(elsewhere)
     pair = [first[0], elsewhere[0]]
     assert _yolo_detection_event_id(pair) == _yolo_detection_event_id(list(reversed(pair)))
+
+
+def test_automatic_yolo_detection_and_db_publish_stop_at_return_phase() -> None:
+    assert _automatic_yolo_db_publish_allowed(0) is True
+    assert _automatic_yolo_db_publish_allowed(19) is True
+    assert _automatic_yolo_db_publish_allowed(20) is False
+    assert _automatic_yolo_db_publish_allowed(21) is False
+    assert _automatic_yolo_db_publish_allowed(22) is False
+    assert _automatic_yolo_db_publish_allowed(999) is False
 
 
 def test_dashboard_log_text_hides_internal_replay_names() -> None:
@@ -80,21 +139,21 @@ def test_api_rejects_a_finite_pi_yaw_limit() -> None:
             {
                 "yawStepDeg": 10.0,
                 "yawLimitDeg": 40.0,
-                "pitchStopDeg": 35.0,
-                "warningPitchDeg": 34.0,
-                "rollStopDeg": 45.0,
+                "pitchStopDeg": None,
+                "warningPitchDeg": None,
+                "rollStopDeg": None,
             }
         )
 
 
-def test_api_accepts_exact_unlimited_yaw_pi_imu_motion_contract() -> None:
+def test_api_accepts_monitor_only_pitch_and_roll_pi_imu_motion_contract() -> None:
     _validate_v2_imu_status(
         {
             "yawStepDeg": 10.0,
             "yawLimitDeg": None,
-            "pitchStopDeg": 35.0,
-            "warningPitchDeg": 34.0,
-            "rollStopDeg": 45.0,
+            "pitchStopDeg": None,
+            "warningPitchDeg": None,
+            "rollStopDeg": None,
         }
     )
 
@@ -104,6 +163,7 @@ def test_api_accepts_exact_unlimited_yaw_pi_imu_motion_contract() -> None:
 class FakeProgressProvider:
     def generate_progress_announcement(self, **kwargs) -> ProgressAnnouncement:
         messages = {
+            "ROBOT_ACTION": "왼쪽 회전 중",
             "OBSTACLE_DETECTED": "전방 장애물을 인식해 우측 회피를 시작합니다.",
             "OBSTACLE_AVOIDANCE_COMPLETED": "장애물 회피 완료 후 탐사를 계속합니다.",
             "EXPLORATION_UNAVAILABLE": "경로가 차단되어 현재 구간은 탐사 불가 상태입니다.",
@@ -141,6 +201,80 @@ def test_progress_summary_api_and_websocket_start_with_idle_snapshot() -> None:
     assert mission_message["type"] == "mission.snapshot"
     assert progress_message["type"] == "progress.summary"
     assert progress_message["summary"]["status"] == "idle"
+
+
+def test_hermes_stage_records_latest_facts_without_immediate_qwen_publish() -> None:
+    class CountingProgressProvider(FakeProgressProvider):
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def generate_progress_announcement(self, **kwargs) -> ProgressAnnouncement:
+            self.calls += 1
+            return super().generate_progress_announcement(**kwargs)
+
+    provider = CountingProgressProvider()
+    app = create_app(progress_provider=provider)
+    with TestClient(app) as client:
+        app.state.inspection_context = {
+            "area": "관로 A",
+            "session_id": 17,
+            "operation_id": "operation-17",
+        }
+        response = client.post(
+            "/api/hermes/stage",
+            json={
+                "analysis": "왼쪽에 장애물 확인, 현재 front=1.228m",
+                "action": "왼쪽으로 10도 회전",
+                "step": 1,
+            },
+        )
+        summary = client.get("/api/progress-summary").json()
+        logs = client.get("/api/logs").json()
+
+    expected = (
+        "이미지 분석 : 왼쪽에 장애물 확인, 현재 front=1.228m\n"
+        "대처 동작 : 왼쪽으로 10도 회전"
+    )
+    assert response.status_code == 202
+    assert response.json()["sessionId"] == 17
+    assert response.json()["operationId"] == "operation-17"
+    assert summary["status"] == "idle"
+    assert provider.calls == 0
+    assert app.state.latest_progress_facts == {
+        "situation": "왼쪽에 장애물 확인, 현재 front=1.228m",
+        "decidedAction": "왼쪽으로 10도 회전",
+    }
+    assert logs[-1]["category"] == "VL_DECISION"
+    assert logs[-1]["message"] == expected
+
+
+def test_hermes_stage_does_not_start_slow_qwen_summary() -> None:
+    class SlowProgressProvider(FakeProgressProvider):
+        def generate_progress_announcement(self, **kwargs) -> ProgressAnnouncement:
+            time.sleep(0.25)
+            return super().generate_progress_announcement(**kwargs)
+
+    app = create_app(progress_provider=SlowProgressProvider())
+    with TestClient(app) as client:
+        app.state.inspection_context = {
+            "area": "관로 A",
+            "session_id": 18,
+            "operation_id": "operation-18",
+        }
+        started = time.monotonic()
+        response = client.post(
+            "/api/hermes/stage",
+            json={
+                "analysis": "전방 장애물 확인",
+                "action": "장애물 회피",
+                "step": 2,
+            },
+        )
+        elapsed = time.monotonic() - started
+
+        assert response.status_code == 202
+        assert elapsed < 0.15
+        assert client.get("/api/progress-summary").json()["status"] == "idle"
 
 
 def test_websocket_subscribes_before_sending_initial_snapshots() -> None:
@@ -281,6 +415,9 @@ class ApiFakeEdgeClient:
         self.imu_phase = "UNCALIBRATED"
         self.imu_calls: list[str] = []
         self.yaw_target_deg = 0.0
+        self.motor_output = {"left": 0.0, "right": 0.0}
+        self.pitch_deg = 0.0
+        self.roll_deg = 0.0
 
     def health(self):
         return {
@@ -289,15 +426,17 @@ class ApiFakeEdgeClient:
             "emergencyStop": False,
             "frontDistanceM": self.front_distance_m,
             "ultrasonicStopM": self.ultrasonic_stop_m,
+            "motorOutput": self.motor_output,
             "imu": {
                 "available": True,
                 "calibrated": self.imu_phase != "UNCALIBRATED",
                 "phase": self.imu_phase,
-                "pitchDeg": 0.0,
-                "pitchStopDeg": 35.0,
-                "warningPitchDeg": 34.0,
-                "rollStopDeg": 45.0,
+                "pitchDeg": self.pitch_deg,
+                "rollDeg": self.roll_deg,
                 "yawDeg": self.yaw_target_deg,
+                "pitchStopDeg": None,
+                "warningPitchDeg": None,
+                "rollStopDeg": None,
                 "yawTargetDeg": self.yaw_target_deg,
                 "yawStepDeg": 10.0,
                 "yawLimitDeg": None,
@@ -543,6 +682,10 @@ def test_default_app_uses_general_depth_freespace_perception() -> None:
 
 def test_drive_status_reports_continuous_real_motor_mode_when_bridge_is_configured() -> None:
     edge = ApiFakeEdgeClient()
+    edge.motor_output = {"left": 0.65, "right": -0.65}
+    edge.pitch_deg = 12.5
+    edge.roll_deg = -4.0
+    edge.yaw_target_deg = 27.0
     client = TestClient(
         create_app(
             command_bridge=CommandBridge(edge),
@@ -555,6 +698,12 @@ def test_drive_status_reports_continuous_real_motor_mode_when_bridge_is_configur
     assert response.status_code == 200
     assert response.json()["loopMode"] == "continuous"
     assert response.json()["controlMode"] == "real-motor"
+    assert response.json()["motorOutput"] == {"left": 0.65, "right": -0.65}
+    assert response.json()["imu"] == {
+        "pitchDeg": 12.5,
+        "rollDeg": -4.0,
+        "yawDeg": 27.0,
+    }
 
 
 def test_autonomy_loop_dispatches_commands_after_start_and_stops_after_completion() -> None:
