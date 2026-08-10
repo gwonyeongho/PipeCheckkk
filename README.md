@@ -7,7 +7,7 @@ AIoT 기반 하수관로 점검 우선순위 산정 및 자율 점검 시스템
 - frontend: React 19 + Vite
 - backend: FastAPI
 - database: MongoDB 7
-- AI Agent: Python 3.11
+- AI Agent: VLM GPT VL
 - AI Detection: YOLO26n
 - Infra: Docker Compose + Jenkins + Nginx
 - Edge: Raspberry Pi 5
@@ -58,8 +58,6 @@ Pi Motor Edge
         │
         └──────────────→ 다음 행동 재판단
 ```
-
-> 원격 연속 명령은 TTL과 Heartbeat·Watchdog의 보호를 받습니다. Pi가 소유하는 회전·경로 복귀 같은 제한 동작은 노트북 Heartbeat에 의존하지 않고, Pi 내부의 목표 도달 또는 기존 bounded deadline으로 종료됩니다.
 
 ### 1. Depth Anything V2
 
