@@ -74,22 +74,26 @@ def wrap_degrees(angle: float) -> float:
 
 
 class V2ImuRecoveryController:
-    """Pi-local V2 pitch guard and yaw→roll→yaw pose recovery controller."""
+    """Pi-local V2 attitude monitor and yaw→roll→yaw pose recovery controller."""
+
+    LOCAL_INVALID_GRACE_S = 10.0
+    LOCAL_VALID_RESUME_SAMPLES = 3
 
     def __init__(
         self,
         *,
         sensor: ImuSensor,
         safety: ImuSafety,
-        pitch_stop_deg: float = 35.0,
-        roll_stop_deg: float = 45.0,
+        pitch_stop_deg: None = None,
+        roll_stop_deg: None = None,
         yaw_step_deg: float = 10.0,
         yaw_tolerance_deg: float = 3.0,
         roll_tolerance_deg: float = 3.0,
         settle_samples: int = 10,
         stale_after_s: float = 0.2,
         invalid_retry_limit: int = 5,
-        phase_timeout_s: float = 15.0,
+        phase_timeout_s: float = 30.0,
+        yaw_step_timeout_s: float = 30.0,
         turn_power: float = 0.65,
         slow_turn_power: float = 0.45,
         slow_threshold_deg: float = 15.0,
@@ -97,13 +101,12 @@ class V2ImuRecoveryController:
         roll_inner_power: float = 0.05,
     ) -> None:
         finite_positive = (
-            pitch_stop_deg,
-            roll_stop_deg,
             yaw_step_deg,
             yaw_tolerance_deg,
             roll_tolerance_deg,
             stale_after_s,
             phase_timeout_s,
+            yaw_step_timeout_s,
             turn_power,
             slow_turn_power,
             slow_threshold_deg,
@@ -117,15 +120,15 @@ class V2ImuRecoveryController:
             or not 0 <= roll_inner_power < roll_outer_power <= 0.70
         ):
             raise ValueError("invalid V2 IMU settling or roll powers")
-        if max(turn_power, slow_turn_power) > 0.70 or phase_timeout_s > 15.0:
-            raise ValueError("V2 IMU power or timeout exceeds hard limit")
-        if (pitch_stop_deg, roll_stop_deg, yaw_step_deg) != (
-            35.0,
-            45.0,
-            10.0,
+        if (
+            max(turn_power, slow_turn_power) > 0.70
+            or phase_timeout_s > 30.0
+            or yaw_step_timeout_s > 30.0
         ):
+            raise ValueError("V2 IMU power or timeout exceeds hard limit")
+        if (pitch_stop_deg, roll_stop_deg, yaw_step_deg) != (None, None, 10.0):
             raise ValueError(
-                "V2 fixed motion contract requires pitch=35, roll=45, "
+                "V2 fixed motion contract requires monitor-only pitch/roll, "
                 "yaw-step=10"
             )
         self.sensor = sensor
@@ -140,6 +143,7 @@ class V2ImuRecoveryController:
         self.stale_after_s = stale_after_s
         self.invalid_retry_limit = invalid_retry_limit
         self.phase_timeout_s = phase_timeout_s
+        self.yaw_step_timeout_s = yaw_step_timeout_s
         self.turn_power = turn_power
         self.slow_turn_power = slow_turn_power
         self.slow_threshold_deg = slow_threshold_deg
@@ -155,6 +159,8 @@ class V2ImuRecoveryController:
         self.last_reason = "IMU_NOT_CALIBRATED"
         self._settled = 0
         self._invalid_reads = 0
+        self._local_invalid_started_at: float | None = None
+        self._local_valid_recovery_reads = 0
         self._phase_started_at: float | None = None
         self._yaw_target_deg: float | None = None
         self._yaw_direction = 0
@@ -165,6 +171,13 @@ class V2ImuRecoveryController:
         self._restored_nonce: str | None = None
         self._scan_previous_yaw_deg: float | None = None
         self._scan_accumulated_clockwise_deg: float | None = None
+        self._scan_required_deg = 357.0
+        self._scan_direction = 1
+        self._scan_target_yaw_deg = 0.0
+        self._temporary_reference_name: str | None = None
+        self._temporary_reference_yaw_deg: float | None = None
+        self._temporary_reference_roll_deg: float | None = None
+        self._temporary_reference_pitch_deg: float | None = None
 
     def calibrate(self, *, samples: int = 100) -> dict[str, object]:
         recovery_cycle_resume = self.safety.armed and self.phase is ImuPhase.COMPLETED
@@ -194,6 +207,7 @@ class V2ImuRecoveryController:
         self._yaw_direction = 0
         self._reference_restored = False
         self._restored_nonce = None
+        self._clear_temporary_reference()
         return self.status()
 
     def restore_reference_state(
@@ -243,11 +257,6 @@ class V2ImuRecoveryController:
             relative_pitch = float(values[2])  # type: ignore[arg-type]
             if not -180.0 <= relative_yaw <= 180.0:
                 raise RuntimeError("reference transfer yaw is outside wrapped range")
-            if (
-                abs(relative_roll) >= self.roll_stop_deg
-                or abs(relative_pitch) >= self.pitch_stop_deg
-            ):
-                raise RuntimeError("reference transfer pose exceeds hard attitude limits")
             self.safety.stop_motion("V2_IMU_REFERENCE_RESTORE")
             self.sensor.set_dynamic_mode(False)
             # A process restart loses the MPU6050 gyro bias. Re-estimate only
@@ -275,27 +284,43 @@ class V2ImuRecoveryController:
         now: datetime,
         deadline_s: float = 60.0,
         now_monotonic: float | None = None,
+        temporary_reference_name: str | None = None,
     ) -> dict[str, object]:
-        """Start one right-pivot full scan owned entirely by the Pi."""
+        """Start a Pi-owned continuous yaw operation."""
         with self.safety.safety_lock:
             monotonic_now = time.monotonic() if now_monotonic is None else now_monotonic
             try:
                 self._require_calibrated()
-                if self.phase is not ImuPhase.COMPLETED:
-                    raise RuntimeError("V2 yaw scan requires COMPLETED phase")
+                if self.phase not in {ImuPhase.COMPLETED, ImuPhase.YAW_STEP_REACHED}:
+                    raise RuntimeError("V2 yaw operation requires terminal yaw phase")
                 observation = self.sensor.read()
                 self._validate_observation(observation)
                 self.last_observation = observation
-                roll = self.relative_roll_deg
-                pitch = self.relative_pitch_deg
-                if roll is None or abs(roll) >= self.roll_stop_deg:
-                    raise RuntimeError("V2_YAW_SCAN_ROLL_LIMIT")
-                if pitch is None or abs(pitch) >= self.pitch_stop_deg:
-                    raise RuntimeError("V2_YAW_SCAN_PITCH_LIMIT")
+                operation = "YAW_SCAN_360"
+                if temporary_reference_name is not None:
+                    normalized = temporary_reference_name.strip().upper()
+                    if normalized != self._temporary_reference_name:
+                        raise RuntimeError("V2 temporary IMU reference is unavailable")
+                    current_yaw = self.relative_yaw_deg
+                    temporary_yaw = self._temporary_reference_yaw_deg
+                    if current_yaw is None or temporary_yaw is None:
+                        raise RuntimeError("V2 temporary IMU reference is unavailable")
+                    self._scan_target_yaw_deg = wrap_degrees(temporary_yaw + 180.0)
+                    self._scan_required_deg = (
+                        self._scan_target_yaw_deg - current_yaw
+                    ) % 360.0
+                    self._scan_direction = -1
+                    operation = "YAW_TEMP_180"
+                else:
+                    self._scan_target_yaw_deg = 0.0
+                    self._scan_required_deg = 357.0
+                    self._scan_direction = 1
                 self.safety.begin_local_operation(
-                    "YAW_SCAN_360", now=now, deadline_s=deadline_s
+                    operation, now=now, deadline_s=deadline_s
                 )
-                self._local_operation = "YAW_SCAN_360"
+                self._local_invalid_started_at = None
+                self._local_valid_recovery_reads = 0
+                self._local_operation = operation
                 self._operation_started_at = monotonic_now
                 self._operation_deadline_s = float(deadline_s)
                 self.sensor.set_dynamic_mode(True)
@@ -305,11 +330,87 @@ class V2ImuRecoveryController:
                     reason = f"V2_YAW_SCAN_START_FAILED:{reason}"
                 return self._fail(reason)
             self.phase = ImuPhase.YAW_SCAN_360
-            self.last_reason = "V2_YAW_SCAN_360"
+            self.last_reason = f"V2_{self._local_operation}"
             self._scan_previous_yaw_deg = self.relative_yaw_deg
             self._scan_accumulated_clockwise_deg = 0.0
             self._phase_started_at = monotonic_now
             return self.status()
+
+    def capture_temporary_reference(self, name: str) -> dict[str, object]:
+        with self.safety.safety_lock:
+            self._require_calibrated()
+            if self.safety.armed:
+                raise RuntimeError("disarm before capturing temporary IMU reference")
+            normalized_name = name.strip().upper()
+            if not normalized_name or len(normalized_name) > 64:
+                raise ValueError("temporary IMU reference name is invalid")
+            yaw = self.relative_yaw_deg
+            roll = self.relative_roll_deg
+            pitch = self.relative_pitch_deg
+            if yaw is None or roll is None or pitch is None:
+                raise RuntimeError("temporary IMU reference values are unavailable")
+            self._temporary_reference_name = normalized_name
+            self._temporary_reference_yaw_deg = yaw
+            self._temporary_reference_roll_deg = roll
+            self._temporary_reference_pitch_deg = pitch
+            return self.status()
+
+    def clear_temporary_reference(self) -> dict[str, object]:
+        with self.safety.safety_lock:
+            if self.safety.armed:
+                raise RuntimeError("disarm before clearing temporary IMU reference")
+            self._clear_temporary_reference()
+            return self.status()
+
+    def restore_temporary_reference(
+        self, name: str, *, yaw_deg: float, roll_deg: float, pitch_deg: float
+    ) -> dict[str, object]:
+        with self.safety.safety_lock:
+            self._require_calibrated()
+            if self.safety.armed:
+                raise RuntimeError("disarm before restoring temporary IMU reference")
+            normalized_name = name.strip().upper()
+            values = (yaw_deg, roll_deg, pitch_deg)
+            if not normalized_name or len(normalized_name) > 64 or not all(
+                isinstance(value, (int, float)) and math.isfinite(value) for value in values
+            ):
+                raise ValueError("temporary IMU reference restore payload is invalid")
+            self._temporary_reference_name = normalized_name
+            self._temporary_reference_yaw_deg = wrap_degrees(float(yaw_deg))
+            self._temporary_reference_roll_deg = float(roll_deg)
+            self._temporary_reference_pitch_deg = float(pitch_deg)
+            return self.status()
+
+    def start_current_yaw_step(
+        self,
+        direction: str,
+        *,
+        step_degrees: float | None = None,
+        now_monotonic: float | None = None,
+    ) -> dict[str, object]:
+        current_yaw = self.relative_yaw_deg
+        if current_yaw is None:
+            raise RuntimeError("current IMU yaw is unavailable")
+        return self._start_yaw_step_toward(
+            direction,
+            base_target_deg=current_yaw,
+            step_degrees=step_degrees,
+            now_monotonic=now_monotonic,
+        )
+
+    def start_relative_yaw_step(
+        self,
+        direction: str,
+        *,
+        now_monotonic: float | None = None,
+    ) -> dict[str, object]:
+        if self._temporary_reference_yaw_deg is None:
+            raise RuntimeError("capture temporary IMU reference before relative yaw step")
+        return self._start_yaw_step_toward(
+            direction,
+            base_target_deg=self._temporary_reference_yaw_deg,
+            now_monotonic=now_monotonic,
+        )
 
     def start_yaw_step(
         self,
@@ -317,30 +418,85 @@ class V2ImuRecoveryController:
         *,
         now_monotonic: float | None = None,
     ) -> dict[str, object]:
-        self._require_calibrated()
-        if not self.safety.armed:
-            raise RuntimeError("arm before starting V2 yaw step")
-        if self.phase not in {ImuPhase.READY, ImuPhase.YAW_STEP_REACHED}:
-            raise RuntimeError(f"cannot start yaw step from {self.phase}")
-        normalized = direction.upper()
-        if normalized not in {"LEFT", "RIGHT"}:
-            raise ValueError("V2 yaw direction must be LEFT or RIGHT")
-        current = self.relative_yaw_deg
-        if current is None:
-            raise RuntimeError("V2 relative yaw is unavailable")
-        sign = 1 if normalized == "LEFT" else -1
-        if self._yaw_target_deg is not None:
-            candidate = self._yaw_target_deg + sign * self.yaw_step_deg
-        else:
-            candidate = sign * self.yaw_step_deg
-        self._yaw_target_deg = candidate
-        self._yaw_direction = sign
-        self.sensor.set_dynamic_mode(True)
-        self.phase = ImuPhase.PIVOT_YAW
-        self.last_reason = "V2_YAW_STEP_ACTIVE"
-        self._settled = 0
-        self._phase_started_at = time.monotonic() if now_monotonic is None else now_monotonic
-        return self.status()
+        base_target = self._yaw_target_deg if self._yaw_target_deg is not None else 0.0
+        return self._start_yaw_step_toward(
+            direction,
+            base_target_deg=base_target,
+            now_monotonic=now_monotonic,
+        )
+
+    def _start_yaw_step_toward(
+        self,
+        direction: str,
+        *,
+        base_target_deg: float,
+        step_degrees: float | None = None,
+        now_monotonic: float | None,
+    ) -> dict[str, object]:
+        with self.safety.safety_lock:
+            self._require_calibrated()
+            if not self.safety.armed:
+                raise RuntimeError("arm before starting V2 yaw step")
+            if self.phase not in {ImuPhase.READY, ImuPhase.YAW_STEP_REACHED}:
+                raise RuntimeError(f"cannot start yaw step from {self.phase}")
+            normalized = direction.upper()
+            if normalized not in {"LEFT", "RIGHT"}:
+                raise ValueError("V2 yaw direction must be LEFT or RIGHT")
+            degrees = self.yaw_step_deg if step_degrees is None else float(step_degrees)
+            if not math.isfinite(degrees) or not 1.0 <= degrees <= 30.0:
+                raise ValueError("V2 yaw step degrees must be finite and between 1 and 30")
+            current = self.relative_yaw_deg
+            if current is None:
+                raise RuntimeError("V2 relative yaw is unavailable")
+            monotonic_now = time.monotonic() if now_monotonic is None else now_monotonic
+            self.safety.begin_local_operation(
+                "YAW_STEP",
+                now=datetime.now(timezone.utc),
+                deadline_s=self.yaw_step_timeout_s,
+            )
+            self._local_operation = "YAW_STEP"
+            self._operation_started_at = monotonic_now
+            self._operation_deadline_s = self.yaw_step_timeout_s
+            sign = 1 if normalized == "LEFT" else -1
+            previous_target = self._yaw_target_deg
+            previous_direction = self._yaw_direction
+            self._yaw_target_deg = wrap_degrees(base_target_deg + sign * degrees)
+            self._yaw_direction = sign
+            try:
+                self.sensor.set_dynamic_mode(True)
+            except Exception:
+                try:
+                    self.safety.finish_local_operation(
+                        "YAW_STEP", "V2_YAW_STEP_START_FAILED"
+                    )
+                finally:
+                    self._local_operation = None
+                    self._operation_started_at = None
+                    self._operation_deadline_s = None
+                    self._yaw_target_deg = previous_target
+                    self._yaw_direction = previous_direction
+                raise
+            self.phase = ImuPhase.PIVOT_YAW
+            self.last_reason = "V2_YAW_STEP_ACTIVE"
+            self._settled = 0
+            self._phase_started_at = monotonic_now
+            return self.status()
+
+    def _clear_temporary_reference(self) -> None:
+        self._temporary_reference_name = None
+        self._temporary_reference_yaw_deg = None
+        self._temporary_reference_roll_deg = None
+        self._temporary_reference_pitch_deg = None
+
+    def _temporary_reference_status(self) -> dict[str, object] | None:
+        if self._temporary_reference_name is None:
+            return None
+        return {
+            "name": self._temporary_reference_name,
+            "yawDeg": self._temporary_reference_yaw_deg,
+            "rollDeg": self._temporary_reference_roll_deg,
+            "pitchDeg": self._temporary_reference_pitch_deg,
+        }
 
     def start_pitch_guard(self) -> dict[str, object]:
         self._require_calibrated()
@@ -467,11 +623,11 @@ class V2ImuRecoveryController:
             and self._operation_deadline_s is not None
             and monotonic_now - self._operation_started_at >= self._operation_deadline_s
         ):
-            return self._fail(
-                "V2_RECOVER_PATH_DEADLINE"
-                if self._local_operation == "RECOVER_PATH"
-                else "V2_YAW_SCAN_360_DEADLINE"
-            )
+            deadline_reason = {
+                "RECOVER_PATH": "V2_RECOVER_PATH_DEADLINE",
+                "YAW_STEP": "V2_YAW_STEP_DEADLINE",
+            }.get(self._local_operation, "V2_YAW_SCAN_360_DEADLINE")
+            return self._fail(deadline_reason)
         if self._local_operation is not None and (
             not self.safety.armed
             or getattr(self.safety, "local_operation", self._local_operation)
@@ -489,50 +645,61 @@ class V2ImuRecoveryController:
                 observation.age_s,
             )
         )
-        if not observation.valid and finite_observation:
-            if self._local_operation is not None:
-                return self._fail("V2_IMU_INVALID")
+        stale_observation = finite_observation and (
+            observation.age_s < 0.0 or observation.age_s > self.stale_after_s
+        )
+        if not observation.valid or not finite_observation or stale_observation:
             self._invalid_reads += 1
-            if self._invalid_reads >= self.invalid_retry_limit:
-                return self._fail("V2_IMU_INVALID")
-            retry_reason = f"V2_IMU_INVALID_RETRY_{self._invalid_reads}"
-            self.safety.stop_motion(retry_reason)
-            self.last_reason = retry_reason
+            self._local_invalid_started_at = None
+            self._local_valid_recovery_reads = 0
+            refresh_lease = getattr(self.safety, "refresh_motion_lease", None)
+            if callable(refresh_lease):
+                refresh_lease(now=now, ttl_s=0.25)
+            quality = "STALE" if stale_observation else "INVALID"
+            self.last_reason = f"V2_IMU_{quality}_IGNORED_{self._invalid_reads}"
             return self.status()
         self._invalid_reads = 0
+        self._local_invalid_started_at = None
+        self._local_valid_recovery_reads = 0
         try:
             self._validate_observation(observation)
         except RuntimeError as error:
             return self._fail(str(error))
 
         if self.phase is ImuPhase.YAW_SCAN_360:
-            roll = self.relative_roll_deg
-            pitch = self.relative_pitch_deg
-            if roll is None or abs(roll) >= self.roll_stop_deg:
-                return self._fail("V2_YAW_SCAN_ROLL_LIMIT")
-            if pitch is None or abs(pitch) >= self.pitch_stop_deg:
-                return self._fail("V2_YAW_SCAN_PITCH_LIMIT")
             current_yaw = self.relative_yaw_deg
             previous_yaw = self._scan_previous_yaw_deg
             accumulated = self._scan_accumulated_clockwise_deg
             assert current_yaw is not None and previous_yaw is not None and accumulated is not None
-            accumulated += -wrap_degrees(current_yaw - previous_yaw)
+            delta = wrap_degrees(current_yaw - previous_yaw)
+            accumulated += -delta if self._scan_direction > 0 else delta
             self._scan_previous_yaw_deg = current_yaw
             self._scan_accumulated_clockwise_deg = accumulated
-            if accumulated >= 357.0 and abs(current_yaw) <= self.yaw_tolerance_deg:
-                self.safety.stop_motion("V2_YAW_SCAN_360_COMPLETED")
+            target_reached = accumulated >= max(
+                0.0, self._scan_required_deg - self.yaw_tolerance_deg
+            )
+            if self._scan_direction > 0:
+                target_reached = target_reached and abs(
+                    wrap_degrees(current_yaw - self._scan_target_yaw_deg)
+                ) <= self.yaw_tolerance_deg
+            if target_reached:
+                operation = self._local_operation or "YAW_SCAN_360"
+                completed_reason = f"V2_{operation}_COMPLETED"
+                self.safety.stop_motion(completed_reason)
                 self.sensor.set_dynamic_mode(False)
                 self.phase = ImuPhase.COMPLETED
-                self.last_reason = "V2_YAW_SCAN_360_COMPLETED"
+                self.last_reason = completed_reason
                 self.safety.finish_local_operation(
-                    "YAW_SCAN_360", "V2_YAW_SCAN_360_COMPLETED"
+                    operation, completed_reason
                 )
                 self._local_operation = None
                 self._operation_started_at = None
                 self._operation_deadline_s = None
                 self._phase_started_at = None
                 return self.status()
-            return self._apply(0.80, -0.80, "V2_YAW_SCAN_360", now)
+            if self._scan_direction > 0:
+                return self._apply(0.80, -0.80, "V2_YAW_SCAN_360", now)
+            return self._apply(-0.80, 0.80, "V2_YAW_TEMP_180", now)
 
         if self.phase in {
             ImuPhase.READY,
@@ -544,24 +711,16 @@ class V2ImuRecoveryController:
         }:
             return self.status()
         if self.phase is ImuPhase.PITCH_GUARD:
-            roll = self.relative_roll_deg
-            if roll is not None and abs(roll) >= self.roll_stop_deg:
-                self.safety.stop_motion("V2_ROLL_LIMIT_REACHED")
-                self.phase = ImuPhase.ROLL_LIMIT_REACHED
-                self.last_reason = "V2_ROLL_LIMIT_REACHED"
-                self._advance_limit_trigger = "ROLL"
-                return self.status()
-            pitch = self.relative_pitch_deg
-            if pitch is not None and abs(pitch) >= self.pitch_stop_deg:
-                self.safety.stop_motion("V2_PITCH_LIMIT_REACHED")
-                self.phase = ImuPhase.PITCH_LIMIT_REACHED
-                self.last_reason = "V2_PITCH_LIMIT_REACHED"
-                self._advance_limit_trigger = "PITCH"
             return self.status()
 
+        active_phase_timeout_s = (
+            self.yaw_step_timeout_s
+            if self.phase is ImuPhase.PIVOT_YAW
+            else self.phase_timeout_s
+        )
         if (
             self._phase_started_at is not None
-            and monotonic_now - self._phase_started_at > self.phase_timeout_s
+            and monotonic_now - self._phase_started_at > active_phase_timeout_s
         ):
             return self._fail("V2_RECOVERY_TIMEOUT")
 
@@ -572,13 +731,21 @@ class V2ImuRecoveryController:
             error = wrap_degrees(target - current)
             reached = (
                 abs(error) <= self.yaw_tolerance_deg
-                or (self._yaw_direction > 0 and current >= target)
-                or (self._yaw_direction < 0 and current <= target)
+                or (self._yaw_direction > 0 and error <= 0.0)
+                or (self._yaw_direction < 0 and error >= 0.0)
             )
             if reached:
-                self.safety.stop_motion("V2_YAW_STEP_REACHED")
                 self.phase = ImuPhase.YAW_STEP_REACHED
                 self.last_reason = "V2_YAW_STEP_REACHED"
+                if self._local_operation == "YAW_STEP":
+                    self.safety.finish_local_operation(
+                        "YAW_STEP", "V2_YAW_STEP_REACHED"
+                    )
+                    self._local_operation = None
+                    self._operation_started_at = None
+                    self._operation_deadline_s = None
+                else:
+                    self.safety.stop_motion("V2_YAW_STEP_REACHED")
                 self._phase_started_at = None
                 return self.status()
             power = self.turn_power
@@ -697,12 +864,14 @@ class V2ImuRecoveryController:
             "yawTargetDeg": self._yaw_target_deg,
             "yawStepDeg": self.yaw_step_deg,
             "yawLimitDeg": self.yaw_limit_deg,
-            "warningPitchDeg": max(0.0, self.pitch_stop_deg - 1.0),
+            "warningPitchDeg": None,
             "localOperation": self._local_operation,
             "operationDeadlineS": self._operation_deadline_s,
             "referenceRestored": self._reference_restored,
+            "temporaryReference": self._temporary_reference_status(),
             "scanAccumulatedClockwiseDeg": self._scan_accumulated_clockwise_deg,
-            "scanRequiredClockwiseDeg": 357.0,
+            "scanRequiredClockwiseDeg": self._scan_required_deg,
+            "scanTargetYawDeg": self._scan_target_yaw_deg,
             "valid": self.last_observation.valid if self.last_observation else False,
             "ageS": self.last_observation.age_s if self.last_observation else None,
         }

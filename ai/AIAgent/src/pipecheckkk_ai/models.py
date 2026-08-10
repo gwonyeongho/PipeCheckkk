@@ -81,7 +81,7 @@ class ProgressAnnouncement(ApiModel):
     mission_id: str | None = None
     mission_state: MissionState = MissionState.IDLE
     event_type: ProgressEventType | None = None
-    message: str = Field(default="", max_length=100)
+    message: str = Field(default="", max_length=1500)
     source_model: str = "qwen2.5-vl-3b-instruct-awq"
     generated_at: datetime | None = None
     latency_ms: float | None = Field(default=None, ge=0)
@@ -177,6 +177,17 @@ class CommandBridgeStatus(ApiModel):
     reason: str = "EDGE_NOT_CONNECTED"
 
 
+class MotorOutput(ApiModel):
+    left: float = Field(ge=-1, le=1)
+    right: float = Field(ge=-1, le=1)
+
+
+class ImuTelemetry(ApiModel):
+    pitch_deg: float
+    roll_deg: float
+    yaw_deg: float
+
+
 class DriveStatus(ApiModel):
     loop_mode: str = "manual-step"
     control_mode: str = "simulation-no-motor"
@@ -186,6 +197,8 @@ class DriveStatus(ApiModel):
     latest_perception: PerceptionResult | None = None
     latest_plan: LocalPlan | None = None
     latest_command: DriveCommand | None = None
+    motor_output: MotorOutput | None = None
+    imu: ImuTelemetry | None = None
 
 
 class AgentEvent(ApiModel):

@@ -37,8 +37,9 @@ PIPECHECKKK_IMU_ADDRESS=0x68
 ```
 
 V2 motion safety limits are code-fixed, not environment-configurable: yaw steps
-`10° → 10° → 10° → 5°` with a `35°` limit, pitch warning/stop at `34°/35°`,
-roll stop at `45°`, and a Pi-local ultrasonic hard stop at `0.10 m`.
+`10° → 10° → 10° → 5°` with a `35°` limit and pitch warning/stop at `34°/35°`.
+For the operator-taught replay, the Pi-local ultrasonic distance hard stop is disabled with
+`PIPECHECKKK_ULTRASONIC_STOP_M=0.0`; invalid sensor data, E-stop, command expiry, and explicit STOP/disarm remain active.
 
 Mission-start calibration occurs while disarmed. The recovery-cycle recalibration is the controlled exception: it happens after local STOP while the same armed mission session is retained, then V2 resumes `SEARCH`.
 

@@ -43,16 +43,20 @@ from pipecheckkk_ai.models import (
     CommandBridgeStatus,
     DriveObservation,
     DriveStatus,
+    ImuTelemetry,
     MissionState,
     MissionSnapshot,
     ModelRuntimeStatus,
+    MotorOutput,
     ProgressAnnouncement,
     ProgressEventType,
     TelemetryObservation,
+    utc_now,
 )
 from pipecheckkk_ai.perception.base import PerceptionProvider
 from pipecheckkk_ai.perception.registry import create_perception_provider
 from pipecheckkk_ai.progress_summary import (
+    DEFAULT_PERIODIC_PROGRESS_INTERVAL_S,
     PeriodicProgressTrigger,
     ProgressAnnouncementProvider,
     ProgressAnnouncementService,
@@ -94,6 +98,11 @@ def _yolo_detection_event_id(detections: list[dict[str, object]]) -> str | None:
     return f"yolo-{hashlib.sha256(canonical.encode('ascii')).hexdigest()[:20]}"
 
 
+def _automatic_yolo_db_publish_allowed(step: object) -> bool:
+    """Allow automatic defect detection only before the 180-degree return phase."""
+    return not isinstance(step, int) or isinstance(step, bool) or step <= 19
+
+
 def _sanitize_dashboard_log_text(value: object) -> str:
     text = str(value or "")
     for source, replacement in (
@@ -106,6 +115,54 @@ def _sanitize_dashboard_log_text(value: object) -> str:
     ):
         text = text.replace(source, replacement)
     return " ".join(text.split())
+
+
+def _cloud_robot_log_payload(
+    *, category: str, level: str, message: str, timestamp: str
+) -> dict[str, object] | None:
+    """Map only VL image analysis into the Cloud robot-log surface."""
+    if category != "VL_DECISION":
+        return None
+    analysis = message.split("\n대처 동작 :", 1)[0].strip()
+    return {
+        "command_source": "이미지 분석",
+        "agent_state": level,
+        "note": analysis,
+        "logged_at": timestamp,
+    }
+
+
+def _normalize_cloud_event_cursor(
+    *,
+    uploaded_cursor: int,
+    current_cursor: int,
+    buffered_event_count: int,
+    identity_changed: bool,
+) -> int:
+    """Align a publisher cursor with a resettable, bounded per-mission event buffer."""
+    buffer_start = max(0, current_cursor - buffered_event_count)
+    if identity_changed or uploaded_cursor < buffer_start or uploaded_cursor > current_cursor:
+        return buffer_start
+    return uploaded_cursor
+
+
+def _short_stage_status(action: str) -> str:
+    compact = "".join(action.split())
+    if "회피" in compact:
+        return "장애물 회피 중"
+    if "복구" in compact:
+        return "경로 복구 중"
+    if "360" in compact or "주변" in compact or "탐색" in compact:
+        return "주변 탐색 중"
+    if "왼쪽" in compact and "회전" in compact:
+        return "왼쪽 회전 중"
+    if "오른쪽" in compact and "회전" in compact:
+        return "오른쪽 회전 중"
+    if "전진" in compact:
+        return "전진 중"
+    if "정지" in compact or "중단" in compact:
+        return "안전 정지"
+    return "점검 진행 중"
 
 
 def _parse_front_distance(raw_distance: object) -> float | None:
@@ -122,9 +179,6 @@ def _parse_front_distance(raw_distance: object) -> float | None:
 def _validate_v2_imu_status(imu_status: dict[str, object]) -> None:
     expected = {
         "yawStepDeg": 10.0,
-        "pitchStopDeg": 35.0,
-        "warningPitchDeg": 34.0,
-        "rollStopDeg": 45.0,
     }
     for key, required in expected.items():
         value = imu_status.get(key)
@@ -135,6 +189,12 @@ def _validate_v2_imu_status(imu_status: dict[str, object]) -> None:
             or float(value) != required
         ):
             raise RuntimeError("Pi Edge violates the fixed V2 IMU contract")
+    if (
+        imu_status.get("pitchStopDeg") is not None
+        or imu_status.get("warningPitchDeg") is not None
+        or imu_status.get("rollStopDeg") is not None
+    ):
+        raise RuntimeError("Pi Edge violates the monitor-only attitude V2 IMU contract")
     if imu_status.get("yawLimitDeg") is not None:
         raise RuntimeError("Pi Edge violates the unlimited-yaw V2 IMU contract")
 
@@ -147,6 +207,17 @@ class HermesStartRequest(ApiModel):
     area: str = Field(min_length=1, max_length=200)
     session_id: int = Field(gt=0)
     operation_id: str = Field(min_length=1, max_length=200, pattern=r"^[A-Za-z0-9._:-]+$")
+
+
+class HermesDecisionRequest(ApiModel):
+    analysis: str = Field(min_length=1, max_length=1000)
+    action: str = Field(min_length=1, max_length=500)
+    step: int = Field(ge=0, le=1000)
+
+
+class HermesCompleteRequest(ApiModel):
+    operation_id: str = Field(min_length=1, max_length=200, pattern=r"^[A-Za-z0-9._:-]+$")
+    message: str = Field(default="기록1 점검을 완료했습니다.", min_length=1, max_length=500)
 
 
 class BlockedMissionRequest(ApiModel):
@@ -352,7 +423,9 @@ def create_app(
         publisher=publish_progress,
     )
     progress_detector = ProgressEventDetector()
-    periodic_progress_trigger = PeriodicProgressTrigger(interval_s=5.0)
+    periodic_progress_trigger = PeriodicProgressTrigger(
+        interval_s=DEFAULT_PERIODIC_PROGRESS_INTERVAL_S
+    )
     app = FastAPI(title="PipeCheckkk Integrated Agent", version="0.1.0")
     app.add_middleware(
         CORSMiddleware,
@@ -387,17 +460,85 @@ def create_app(
     app.state.cloud_publish_task = None
     app.state.frame_stream_publish_task = None
     app.state.defect_publish_task = None
+    app.state.blockage_publish_tasks = set()
+    app.state.blockage_publish_keys = set()
+    app.state.latest_source_frame = None
+    app.state.latest_source_frame_identity = None
+    app.state.inspection_step = 0
     app.state.inspection_context = {
         "area": None,
         "session_id": None,
         "operation_id": None,
     }
+    app.state.latest_progress_facts = {
+        "situation": "관로 점검 상태 확인 중",
+        "decidedAction": "상태 모니터링",
+    }
+
+    def cancel_pending_defect_publish() -> None:
+        defect_task = app.state.defect_publish_task
+        app.state.defect_publish_task = None
+        if defect_task is not None and not defect_task.done():
+            defect_task.cancel()
+
+    def schedule_blockage_publish(
+        *,
+        session_id: int,
+        operation_id: str,
+    ) -> None:
+        """Send BLOCKAGE evidence without coupling failure to robot control."""
+        if active_cloud_publisher is None:
+            return
+        publisher = active_cloud_publisher
+        publish_key = (session_id, operation_id, 20)
+        if publish_key in app.state.blockage_publish_keys:
+            return
+        app.state.blockage_publish_keys.add(publish_key)
+        cached_frame = (
+            app.state.latest_source_frame
+            if app.state.latest_source_frame_identity == (session_id, operation_id)
+            else None
+        )
+
+        async def publish() -> None:
+            try:
+                frame = cached_frame
+                if not isinstance(frame, bytes) or not frame:
+                    frame = await asyncio.to_thread(
+                        active_snapshot_fetcher,
+                        drive_snapshot_url,
+                    )
+                await publisher.upload_blockage(
+                    frame,
+                    session_id=session_id,
+                    operation_id=operation_id,
+                    event_id=f"operator-blockage-step20-{operation_id}",
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception as error:
+                LOGGER.warning(
+                    "BLOCKAGE evidence publish unavailable; motion continues: %s",
+                    type(error).__name__,
+                )
+
+        task = asyncio.create_task(publish())
+        app.state.blockage_publish_tasks.add(task)
+        task.add_done_callback(app.state.blockage_publish_tasks.discard)
 
     def clear_inspection_context() -> None:
+        cancel_pending_defect_publish()
+        app.state.inspection_step = 0
+        app.state.latest_source_frame = None
+        app.state.latest_source_frame_identity = None
         app.state.inspection_context = {
             "area": None,
             "session_id": None,
             "operation_id": None,
+        }
+        app.state.latest_progress_facts = {
+            "situation": "관로 점검 상태 확인 중",
+            "decidedAction": "상태 모니터링",
         }
     app.state.progress_trusted_hosts = {
         host.strip()
@@ -436,8 +577,56 @@ def create_app(
                 [detection.model_dump(mode="json") for detection in detections],
             )
 
+    async def live_drive_snapshot() -> DriveStatus:
+        snapshot = drive_status.model_copy(deep=True)
+        if command_bridge is None:
+            return snapshot
+        try:
+            health_payload = await asyncio.to_thread(command_bridge.health)
+        except Exception:
+            return snapshot
+
+        raw_motor = health_payload.get("motorOutput")
+        if isinstance(raw_motor, dict):
+            left = raw_motor.get("left")
+            right = raw_motor.get("right")
+            if (
+                isinstance(left, (int, float))
+                and not isinstance(left, bool)
+                and isinstance(right, (int, float))
+                and not isinstance(right, bool)
+                and math.isfinite(float(left))
+                and math.isfinite(float(right))
+                and abs(float(left)) <= 1.0
+                and abs(float(right)) <= 1.0
+            ):
+                snapshot.motor_output = MotorOutput(left=float(left), right=float(right))
+
+        raw_imu = health_payload.get("imu")
+        if isinstance(raw_imu, dict):
+            pitch = raw_imu.get("pitchDeg")
+            roll = raw_imu.get("rollDeg")
+            yaw = raw_imu.get("yawDeg")
+            if (
+                isinstance(pitch, (int, float))
+                and not isinstance(pitch, bool)
+                and isinstance(roll, (int, float))
+                and not isinstance(roll, bool)
+                and isinstance(yaw, (int, float))
+                and not isinstance(yaw, bool)
+                and math.isfinite(float(pitch))
+                and math.isfinite(float(roll))
+                and math.isfinite(float(yaw))
+            ):
+                snapshot.imu = ImuTelemetry(
+                    pitch_deg=float(pitch),
+                    roll_deg=float(roll),
+                    yaw_deg=float(yaw),
+                )
+        return snapshot
+
     async def run_cloud_publish_loop() -> None:
-        assert active_cloud_publisher is not None
+        assert active_cloud_publisher is not None or active_frame_stream_publisher is not None
         # 기본 0.1초(10fps). 예전 기본값 0.2초는 「작업 + 0.2초」로 돌던 시절의
         # 값이라 어차피 지켜지지 않았다(실측 주기 345ms). 이제 아래 마감시각 방식이라
         # 작업이 오래 걸리면 그만큼만 느려지고, 빠르면 이 값까지 올라간다 — 즉 줄여도
@@ -464,41 +653,49 @@ def create_app(
         last_fallback_upload = 0.0
         last_scoped_upload = 0.0
         last_telemetry_publish = 0.0
-        side_upload: asyncio.Task | None = None
+        side_uploads: dict[str, asyncio.Task | None] = {
+            "fallback": None,
+            "scoped": None,
+        }
 
-        def spawn_side_upload(coroutine) -> None:
+        def spawn_side_upload(slot: str, coroutine) -> bool:
             """업로드를 뒤에서 돌린다. 앞의 것이 안 끝났으면 이번 것은 버린다.
 
             기다리지 않는 것이 요점이다. 버려도 되는 이유는 둘 다 "최신 한 장"만
             의미가 있어서다 — 밀린 프레임을 굳이 따라잡을 필요가 없다.
             """
-            nonlocal side_upload
+            side_upload = side_uploads[slot]
             if side_upload is not None and not side_upload.done():
                 coroutine.close()      # 안 기다린 코루틴 경고를 막는다
-                return
+                return False
             task = asyncio.create_task(coroutine)
-            # 예외를 아무도 안 읽으면 "task exception was never retrieved" 가 뜬다.
-            task.add_done_callback(
-                lambda done: done.exception() is not None
-                and LOGGER.warning(
-                    "EC2 보조 업로드 실패: %s", type(done.exception()).__name__
-                )
-            )
-            side_upload = task
+
+            def report_result(done: asyncio.Task) -> None:
+                if done.cancelled():
+                    return
+                error = done.exception()
+                if error is not None:
+                    LOGGER.warning("EC2 보조 업로드 실패: %s", type(error).__name__)
+
+            task.add_done_callback(report_result)
+            side_uploads[slot] = task
+            return True
 
         # 다음 주기의 마감시각. `sleep(interval)` 을 작업 **뒤에** 두면 실제 주기가
         # 「작업시간 + interval」이 된다. 마감시각 기준으로 재우면 작업이 빨라진 만큼
-        # 주기가 줄어 설정값(기본 0.2초 = 5fps)에 실제로 가까워진다.
+        # 주기가 줄어 설정값(기본 0.1초 = 10fps)에 실제로 가까워진다.
         next_deadline = monotonic()
 
-        last_hermes_signature: tuple[object, ...] | None = None
         last_qwen_revision: object = None
         event_cursor = 0
+        active_event_identity: tuple[int, str] | None = None
         frame_error_active = False
         telemetry_error_active = False
-        published_detection_events: set[tuple[str, str]] = set()
-        active_detection_operation: str | None = None
-        detection_publish_key: tuple[str, str] | None = None
+        published_detection_signatures: dict[tuple[int, str, str], float] = {}
+        active_detection_identity: tuple[int, str] | None = None
+        candidate_detection_signature: str | None = None
+        candidate_detection_count = 0
+        detection_publish_signature: tuple[int, str, str] | None = None
         while True:
             detection_task = app.state.defect_publish_task
             if detection_task is not None and detection_task.done():
@@ -510,19 +707,22 @@ def create_app(
                 except Exception as error:
                     LOGGER.warning("EC2 defect publish unavailable: %s", type(error).__name__)
                 else:
-                    if detection_publish_key is not None:
-                        published_detection_events.add(detection_publish_key)
-                detection_publish_key = None
+                    if detection_publish_signature is not None:
+                        published_detection_signatures[detection_publish_signature] = monotonic()
+                detection_publish_signature = None
             context = dict(app.state.inspection_context)
             session_id = context.get("session_id")
             operation_id = context.get("operation_id")
+            inspection_identity = (
+                (session_id, operation_id)
+                if isinstance(session_id, int) and session_id > 0
+                and isinstance(operation_id, str) and operation_id
+                else None
+            )
             mission_snapshot = mission_agent.snapshot
             hermes_status = active_hermes_relay.status()
             periodic_progress_active = (
-                isinstance(session_id, int)
-                and session_id > 0
-                and isinstance(operation_id, str)
-                and bool(operation_id)
+                inspection_identity is not None
                 and (
                     mission_snapshot.state is MissionState.RUNNING
                     or hermes_status.state == "RUNNING"
@@ -532,99 +732,157 @@ def create_app(
                 now=monotonic(),
                 active=periodic_progress_active,
             ):
+                assert inspection_identity is not None
+                latest_progress_facts = dict(app.state.latest_progress_facts)
                 schedule_progress_event(
                     ProgressEvent(
                         event_type=ProgressEventType.ROBOT_ACTION,
                         facts={
                             "situation": (
-                                mission_snapshot.agent_reason
+                                latest_progress_facts.get("situation")
+                                or mission_snapshot.agent_reason
                                 or hermes_status.message
                                 or "관로 점검 상태 확인 중"
                             ),
                             "decidedAction": (
-                                mission_snapshot.agent_action
+                                latest_progress_facts.get("decidedAction")
+                                or mission_snapshot.agent_action
                                 or "상태 모니터링"
                             ),
                         },
                     ),
                     mission_snapshot,
-                    mission_id=str(operation_id),
+                    mission_id=str(inspection_identity[1]),
                     mission_state=MissionState.RUNNING,
                     publish_pending=False,
                     preserve_on_error=True,
                     only_if_idle=True,
                 )
+            source_frame: bytes | None = None
+            rendered: bytes | None = None
+            detections: list[dict[str, object]] = []
+            frame_had_error = False
             try:
-                source_frame, rendered, detections = await produce_yolo_frame()
-                if active_frame_stream_publisher is not None:
-                    active_frame_stream_publisher.submit(rendered)
-
-                # WebSocket 이 없는 구성에서는 폴백 업로드가 유일한 화면 경로이므로
-                # 그때만 매 프레임 올린다. 있으면 폴백은 낮은 주기로 충분하다.
-                captured_at = monotonic()
-                if active_frame_stream_publisher is None:
-                    await active_cloud_publisher.upload_live_frame(rendered)
-                elif captured_at - last_fallback_upload >= FALLBACK_UPLOAD_PERIOD_S:
-                    last_fallback_upload = captured_at
-                    spawn_side_upload(active_cloud_publisher.upload_live_frame(rendered))
-
-                if (
-                    isinstance(session_id, int)
-                    and session_id > 0
-                    and isinstance(operation_id, str)
-                    and operation_id
-                ):
-                    if captured_at - last_scoped_upload >= SCOPED_UPLOAD_PERIOD_S:
-                        last_scoped_upload = captured_at
-                        spawn_side_upload(
-                            active_cloud_publisher.upload_frame(
-                                rendered,
-                                session_id=session_id,
-                                operation_id=operation_id,
-                            )
-                        )
-                    if operation_id != active_detection_operation:
-                        published_detection_events.clear()
-                        active_detection_operation = operation_id
-                    event_id = _yolo_detection_event_id(detections)
-                    detection_key = (operation_id, event_id) if event_id is not None else None
-                    if (
-                        detection_key is not None
-                        and detection_key not in published_detection_events
-                        and app.state.defect_publish_task is None
-                    ):
-                        mission_payload = _dump(mission_agent.snapshot)
-                        approx_position = mission_payload.get("distanceM", mission_payload.get("distance_m"))
-                        app.state.defect_publish_task = asyncio.create_task(
-                            active_cloud_publisher.upload_detections(
-                                source_frame,
-                                session_id=session_id,
-                                operation_id=operation_id,
-                                event_id=detection_key[1],
-                                detections=detections,
-                                approx_position_m=(
-                                    float(approx_position)
-                                    if isinstance(approx_position, (int, float))
-                                    and not isinstance(approx_position, bool)
-                                    else None
-                                ),
-                            )
-                        )
-                        detection_publish_key = detection_key
-                frame_error_active = False
+                if _automatic_yolo_db_publish_allowed(app.state.inspection_step):
+                    source_frame, rendered, detections = await produce_yolo_frame()
+                else:
+                    # Step 20 starts the 180-degree turn and return journey. Keep the
+                    # operator's live camera available, but do not run YOLO, create
+                    # detections, or publish defect records during the return phase.
+                    source_frame = await asyncio.to_thread(
+                        active_snapshot_fetcher,
+                        drive_snapshot_url,
+                    )
+                    rendered = source_frame
+                    detections = []
             except asyncio.CancelledError:
                 raise
             except Exception as error:
                 if not frame_error_active:
-                    LOGGER.warning(
-                        "EC2 YOLO frame publish unavailable: %s", type(error).__name__
+                    LOGGER.warning("YOLO inference unavailable: %s", type(error).__name__)
+                frame_had_error = True
+
+            if source_frame is not None and inspection_identity is not None:
+                latest_context = dict(app.state.inspection_context)
+                latest_identity = (
+                    latest_context.get("session_id"),
+                    latest_context.get("operation_id"),
+                )
+                if latest_identity == inspection_identity:
+                    app.state.latest_source_frame = source_frame
+                    app.state.latest_source_frame_identity = inspection_identity
+
+            if rendered is not None:
+                if active_frame_stream_publisher is not None:
+                    active_frame_stream_publisher.submit(rendered)
+                captured_at = monotonic()
+                if active_cloud_publisher is not None:
+                    # WebSocket이 화면을 담당할 때 legacy HTTP fallback 업로드는 낮은
+                    # 주기로 background 처리해 다음 frame 생성을 막지 않는다.
+                    if active_frame_stream_publisher is None:
+                        await active_cloud_publisher.upload_live_frame(rendered)
+                    elif captured_at - last_fallback_upload >= FALLBACK_UPLOAD_PERIOD_S:
+                        if spawn_side_upload(
+                            "fallback",
+                            active_cloud_publisher.upload_live_frame(rendered),
+                        ):
+                            last_fallback_upload = captured_at
+
+                    context = dict(app.state.inspection_context)
+                    current_session_id = context.get("session_id")
+                    current_operation_id = context.get("operation_id")
+                    current_identity = (
+                        (current_session_id, current_operation_id)
+                        if isinstance(current_session_id, int) and current_session_id > 0
+                        and isinstance(current_operation_id, str) and current_operation_id
+                        else None
                     )
-                    frame_error_active = True
+                    if inspection_identity is not None and current_identity == inspection_identity:
+                        if captured_at - last_scoped_upload >= SCOPED_UPLOAD_PERIOD_S:
+                            if spawn_side_upload(
+                                "scoped",
+                                active_cloud_publisher.upload_frame(
+                                    rendered,
+                                    session_id=inspection_identity[0],
+                                    operation_id=inspection_identity[1],
+                                ),
+                            ):
+                                last_scoped_upload = captured_at
+
+                        if inspection_identity != active_detection_identity:
+                            published_detection_signatures.clear()
+                            active_detection_identity = inspection_identity
+                            candidate_detection_signature = None
+                            candidate_detection_count = 0
+                        association_id = _yolo_detection_event_id(detections)
+                        if association_id == candidate_detection_signature:
+                            candidate_detection_count += 1
+                        else:
+                            candidate_detection_signature = association_id
+                            candidate_detection_count = 1 if association_id is not None else 0
+                        signature_key = (
+                            inspection_identity[0], inspection_identity[1], association_id
+                        ) if association_id is not None else None
+                        last_published_at = (
+                            published_detection_signatures.get(signature_key)
+                            if signature_key is not None else None
+                        )
+                        if (
+                            source_frame is not None
+                            and _automatic_yolo_db_publish_allowed(app.state.inspection_step)
+                            and signature_key is not None
+                            and candidate_detection_count >= 2
+                            and (last_published_at is None or monotonic() - last_published_at >= 30.0)
+                            and app.state.defect_publish_task is None
+                        ):
+                            mission_payload = _dump(mission_agent.snapshot)
+                            approx_position = mission_payload.get("distanceM", mission_payload.get("distance_m"))
+                            backend_event_id = f"{association_id}-{time_ns()}"
+                            app.state.defect_publish_task = asyncio.create_task(
+                                active_cloud_publisher.upload_detections(
+                                    rendered,
+                                    session_id=inspection_identity[0],
+                                    operation_id=inspection_identity[1],
+                                    event_id=backend_event_id,
+                                    detections=detections,
+                                    approx_position_m=(
+                                        float(approx_position)
+                                        if isinstance(approx_position, (int, float))
+                                        and not isinstance(approx_position, bool)
+                                        else None
+                                    ),
+                                )
+                            )
+                            detection_publish_signature = signature_key
+            frame_error_active = frame_had_error
 
             # 텔레메트리·주행로그는 대시보드 상태이지 영상이 아니다. 프레임마다 보내면
             # 그 HTTP PUT(연결 재사용 없음) 이 루프를 붙잡아 프레임 주기를 정해 버린다.
             # 프론트는 이 값을 2초마다 읽으므로 1초에 한 번이면 넉넉하다.
-            if monotonic() - last_telemetry_publish < TELEMETRY_PERIOD_S:
+            if (
+                active_cloud_publisher is None
+                or monotonic() - last_telemetry_publish < TELEMETRY_PERIOD_S
+            ):
                 next_deadline += interval_s
                 now = monotonic()
                 if next_deadline < now:
@@ -636,6 +894,7 @@ def create_app(
             try:
                 hermes_payload = asdict(active_hermes_relay.status())
                 qwen_payload = _dump(progress_service.current)
+                live_drive = await live_drive_snapshot()
                 await active_cloud_publisher.upload_telemetry(
                     {
                         "agent_id": agent_id,
@@ -644,28 +903,12 @@ def create_app(
                         "hermes": hermes_payload,
                         "mission": _dump(mission_agent.snapshot),
                         "qwen_summary": qwen_payload,
-                        "drive": _dump(drive_status),
+                        "drive": _dump(live_drive),
                     }
                 )
 
                 session_id = context.get("session_id")
                 if isinstance(session_id, int):
-                    hermes_signature = (
-                        hermes_payload.get("state"),
-                        hermes_payload.get("message"),
-                        hermes_payload.get("ended_at"),
-                    )
-                    if hermes_signature != last_hermes_signature:
-                        await active_cloud_publisher.upload_log(
-                            session_id,
-                            {
-                                "command_source": "AIagent",
-                                "agent_state": str(hermes_payload.get("state") or "UNKNOWN"),
-                                "note": _sanitize_dashboard_log_text(hermes_payload.get("message")),
-                            },
-                        )
-                        last_hermes_signature = hermes_signature
-
                     qwen_revision = qwen_payload.get("revision")
                     if qwen_revision != last_qwen_revision:
                         await active_cloud_publisher.upload_log(
@@ -679,17 +922,32 @@ def create_app(
                         last_qwen_revision = qwen_revision
 
                     events = mission_agent.events
-                    for index, event in enumerate(events[event_cursor:], start=event_cursor):
-                        await active_cloud_publisher.upload_log(
-                            session_id,
-                            {
-                                "command_source": event.category,
-                                "agent_state": event.level,
-                                "note": event.message,
-                                "logged_at": event.timestamp.isoformat(),
-                            },
+                    current_event_cursor = mission_agent.event_cursor
+                    operation_id = context.get("operation_id")
+                    event_identity = (
+                        (session_id, operation_id)
+                        if isinstance(operation_id, str) and operation_id
+                        else None
+                    )
+                    event_cursor = _normalize_cloud_event_cursor(
+                        uploaded_cursor=event_cursor,
+                        current_cursor=current_event_cursor,
+                        buffered_event_count=len(events),
+                        identity_changed=event_identity != active_event_identity,
+                    )
+                    active_event_identity = event_identity
+                    buffer_start = max(0, current_event_cursor - len(events))
+                    pending_events = events[event_cursor - buffer_start :]
+                    for event in pending_events:
+                        payload = _cloud_robot_log_payload(
+                            category=event.category,
+                            level=event.level,
+                            message=event.message,
+                            timestamp=event.timestamp.isoformat(),
                         )
-                        event_cursor = index + 1
+                        if payload is not None:
+                            await active_cloud_publisher.upload_log(session_id, payload)
+                        event_cursor += 1
                 telemetry_error_active = False
             except asyncio.CancelledError:
                 raise
@@ -715,7 +973,7 @@ def create_app(
             load_progress = getattr(active_progress_provider, "load", None)
             if callable(load_progress):
                 await asyncio.to_thread(load_progress)
-        if active_cloud_publisher is not None:
+        if active_cloud_publisher is not None or active_frame_stream_publisher is not None:
             app.state.cloud_publish_task = asyncio.create_task(run_cloud_publish_loop())
         if active_frame_stream_publisher is not None:
             app.state.frame_stream_publish_task = asyncio.create_task(
@@ -735,7 +993,7 @@ def create_app(
         *,
         mission_id: str | None = None,
         mission_state: MissionState | None = None,
-        publish_pending: bool = True,
+        publish_pending: bool = False,
         preserve_on_error: bool = False,
         only_if_idle: bool = False,
     ) -> bool:
@@ -1177,6 +1435,10 @@ def create_app(
     async def start_hermes_vl(
         request: HermesStartRequest,
     ) -> dict[str, object]:
+        if active_hermes_relay.status().state == "RUNNING":
+            raise HTTPException(status_code=409, detail="Hermes inspection already running")
+        app.state.latest_source_frame = None
+        app.state.latest_source_frame_identity = None
         if command_bridge is not None:
             try:
                 if command_bridge.status.armed:
@@ -1215,13 +1477,25 @@ def create_app(
                 status_code=503,
                 detail="failed to capture VL inspection context",
             ) from error
+        cancel_pending_defect_publish()
+        app.state.inspection_step = 0
         app.state.inspection_context = request.model_dump()
+        app.state.latest_progress_facts = {
+            "situation": "관로 점검 시작",
+            "decidedAction": "상태 모니터링",
+        }
         try:
             status = await active_hermes_relay.start(
                 {
                     "image_path": str(image_path.resolve()),
                     "edge_status": edge_status,
                 }
+            )
+            mission_agent.start_mission(request.area)
+            app.state.latest_source_frame = frame
+            app.state.latest_source_frame_identity = (
+                request.session_id,
+                request.operation_id,
             )
         except RuntimeError as error:
             clear_inspection_context()
@@ -1242,8 +1516,76 @@ def create_app(
                 command_bridge.stop_and_disarm,
                 "HERMES_DASHBOARD_STOP",
             )
+        if mission_agent.snapshot.state is MissionState.RUNNING:
+            mission_agent.complete_mission()
+        if mission_agent.snapshot.state is not MissionState.IDLE:
+            mission_agent.reset()
         clear_inspection_context()
         return asdict(relay_status)
+
+    @app.post("/api/hermes/complete")
+    async def complete_hermes_vl(request: HermesCompleteRequest) -> dict[str, object]:
+        if app.state.inspection_context.get("operation_id") != request.operation_id:
+            raise HTTPException(status_code=409, detail="inspection operation does not match")
+        try:
+            relay_status = await active_hermes_relay.complete(request.message)
+        except RuntimeError as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
+        if relay_status.state == "IDLE":
+            if mission_agent.snapshot.state is MissionState.RUNNING:
+                mission_agent.complete_mission()
+            if mission_agent.snapshot.state is not MissionState.IDLE:
+                mission_agent.reset()
+        elif mission_agent.snapshot.state is MissionState.RUNNING:
+            mission_agent.snapshot.state = MissionState.ERROR
+            mission_agent.snapshot.reason_code = "REPLAY_STOP_UNVERIFIED"
+            mission_agent.snapshot.message = (
+                "Replay ended without verified STOP/DISARM confirmation."
+            )
+            mission_agent.snapshot.agent_action = "AWAIT_OPERATOR_VERIFICATION"
+            mission_agent.snapshot.agent_reason = request.message
+            mission_agent.snapshot.ended_at = utc_now()
+        clear_inspection_context()
+        await progress_service.reset()
+        return asdict(relay_status)
+
+    @app.post("/api/hermes/stage", status_code=202)
+    async def publish_hermes_stage(
+        request: HermesDecisionRequest,
+    ) -> dict[str, object]:
+        context = dict(app.state.inspection_context)
+        session_id = context.get("session_id")
+        operation_id = context.get("operation_id")
+        if not isinstance(session_id, int) or session_id <= 0 or not isinstance(
+            operation_id, str
+        ) or not operation_id:
+            raise HTTPException(status_code=409, detail="no active inspection identity")
+        app.state.inspection_step = request.step
+        if not _automatic_yolo_db_publish_allowed(request.step):
+            cancel_pending_defect_publish()
+        if request.step == 20 and "BLOCKAGE" in request.action.upper():
+            schedule_blockage_publish(
+                session_id=session_id,
+                operation_id=operation_id,
+            )
+        message = f"이미지 분석 : {request.analysis}\n대처 동작 : {request.action}"
+        event_index = mission_agent.event_cursor
+        mission_agent.record_event(
+            "VL_DECISION",
+            message,
+            {"step": request.step, "operationId": operation_id},
+        )
+        publish_new_events(event_index, mission_agent.snapshot)
+        app.state.latest_progress_facts = {
+            "situation": request.analysis,
+            "decidedAction": request.action,
+        }
+        return {
+            "accepted": True,
+            "sessionId": session_id,
+            "operationId": operation_id,
+            "revision": progress_service.current.revision,
+        }
 
     @app.get("/api/yolo/status")
     async def yolo_status() -> dict[str, object]:
@@ -1406,7 +1748,7 @@ def create_app(
 
     @app.get("/api/drive", response_model=DriveStatus)
     async def drive() -> DriveStatus:
-        return drive_status.model_copy(deep=True)
+        return await live_drive_snapshot()
 
     @app.get("/api/navigation", response_model=NavigationStatusResponse)
     async def navigation_status() -> NavigationStatusResponse:

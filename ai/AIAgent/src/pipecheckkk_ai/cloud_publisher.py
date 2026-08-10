@@ -4,7 +4,10 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import Callable
+from io import BytesIO
 from urllib.request import Request, urlopen
+
+from PIL import Image
 
 Transport = Callable[[str, str, bytes, str, dict[str, str]], bytes | None]
 
@@ -160,6 +163,31 @@ class CloudTelemetryPublisher:
             payload,
         )
         self._pending_detection_captures.pop(pending_key, None)
+
+    async def upload_blockage(
+        self,
+        frame: bytes,
+        *,
+        session_id: int,
+        operation_id: str,
+        event_id: str,
+    ) -> None:
+        """Best-effort caller API for an operator-confirmed full-frame blockage."""
+        with Image.open(BytesIO(frame)) as image:
+            width, height = image.size
+        await self.upload_detections(
+            frame,
+            session_id=session_id,
+            operation_id=operation_id,
+            event_id=event_id,
+            detections=[
+                {
+                    "label": "BLOCKAGE",
+                    "confidence": 0.87,
+                    "bbox": [0, 0, width, height],
+                }
+            ],
+        )
 
     async def upload_log(self, session_id: int, payload: dict[str, object]) -> None:
         await self._send_json(

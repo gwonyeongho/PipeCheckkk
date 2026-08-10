@@ -23,7 +23,7 @@ class EdgeCommandService:
         *,
         token: str,
         imu: Any | None = None,
-        reference_nonce_store: str | os.PathLike[str] = "/run/pipecheckkk-reference-nonces.json",
+        reference_nonce_store: str | os.PathLike[str] = "/run/user/1000/pipecheckkk-reference-nonces.json",
     ) -> None:
         if not token:
             raise ValueError("edge command token must not be empty")
@@ -32,8 +32,21 @@ class EdgeCommandService:
         self._reference_nonce_store = Path(reference_nonce_store)
         self.imu = imu
 
+    def _active_operation_rejection(self) -> tuple[int, dict[str, object]] | None:
+        with self.safety.safety_lock:
+            operation = self.safety.local_operation
+            if operation is None:
+                return None
+            return 409, {
+                "ok": False,
+                "accepted": False,
+                "reason": "LOCAL_OPERATION_ACTIVE",
+                "localOperation": operation,
+            }
+
     def health(self) -> dict[str, object]:
         with self.safety.safety_lock:
+            left_output, right_output = self.safety.motor.current_speeds
             payload: dict[str, object] = {
                 "ok": True,
                 "service": "pipecheckkk-edge-motor",
@@ -44,6 +57,26 @@ class EdgeCommandService:
                 "frontDistanceM": self.safety.front_distance_m,
                 "ultrasonicStopM": self.safety.ultrasonic_stop_m,
                 "lastSequence": self.safety.last_sequence,
+                "localOperation": self.safety.local_operation,
+                "lastTerminalReason": self.safety.last_terminal_reason,
+                "localOperationTargetDistanceM": (
+                    self.safety.local_operation_target_distance_m
+                ),
+                "motorOutput": {
+                    "left": left_output,
+                    "right": right_output,
+                },
+                "heartbeat": {
+                    "count": self.safety.heartbeat_count,
+                    "lastReceivedAt": (
+                        self.safety.last_heartbeat.isoformat()
+                        if self.safety.last_heartbeat is not None
+                        else None
+                    ),
+                    "lastGapMs": self.safety.last_heartbeat_gap_ms,
+                    "maxGapMs": self.safety.max_heartbeat_gap_ms,
+                    "timeoutGapMs": self.safety.heartbeat_timeout_gap_ms,
+                },
             }
             payload["imu"] = (
                 self.imu.status()
@@ -85,6 +118,8 @@ class EdgeCommandService:
     ) -> tuple[int, dict[str, object]]:
         if not self._authorized(token):
             return self._unauthorized()
+        if rejection := self._active_operation_rejection():
+            return rejection
         if self.imu is None:
             return 409, {"ok": False, "reason": "IMU_UNAVAILABLE"}
         direction = payload.get("direction")
@@ -101,9 +136,144 @@ class EdgeCommandService:
                 "detail": str(error),
             }
 
+    def imu_start_current_yaw_step(
+        self, token: str, payload: dict[str, Any]
+    ) -> tuple[int, dict[str, object]]:
+        if not self._authorized(token):
+            return self._unauthorized()
+        if rejection := self._active_operation_rejection():
+            return rejection
+        if self.imu is None:
+            return 409, {"ok": False, "reason": "IMU_UNAVAILABLE"}
+        direction = payload.get("direction")
+        degrees = payload.get("degrees", 10.0)
+        if direction not in {"LEFT", "RIGHT"}:
+            self.safety.stop_motion("IMU_CURRENT_YAW_STEP_INVALID_DIRECTION")
+            return 400, {
+                "ok": False,
+                "reason": "IMU_CURRENT_YAW_STEP_INVALID_DIRECTION",
+            }
+        if (
+            not isinstance(degrees, (int, float))
+            or isinstance(degrees, bool)
+            or not math.isfinite(degrees)
+            or not 1.0 <= float(degrees) <= 30.0
+        ):
+            self.safety.stop_motion("IMU_CURRENT_YAW_STEP_INVALID_DEGREES")
+            return 400, {
+                "ok": False,
+                "reason": "IMU_CURRENT_YAW_STEP_INVALID_DEGREES",
+            }
+        try:
+            return 200, dict(
+                self.imu.start_current_yaw_step(direction, step_degrees=float(degrees))
+            )
+        except Exception as error:
+            self.safety.stop_motion("IMU_CURRENT_YAW_STEP_REJECTED")
+            return 409, {
+                "ok": False,
+                "reason": "IMU_CURRENT_YAW_STEP_REJECTED",
+                "detail": str(error),
+            }
+
+    def imu_capture_temporary_reference(
+        self,
+        token: str,
+        payload: dict[str, Any],
+    ) -> tuple[int, dict[str, object]]:
+        if not self._authorized(token):
+            return self._unauthorized()
+        if self.imu is None:
+            return 409, {"ok": False, "reason": "IMU_UNAVAILABLE"}
+        if self.safety.armed:
+            return 409, {"ok": False, "reason": "DISARM_BEFORE_TEMP_REFERENCE_CAPTURE"}
+        name = payload.get("name")
+        if not isinstance(name, str) or not name.strip() or len(name) > 64:
+            return 400, {"ok": False, "reason": "INVALID_TEMP_REFERENCE_NAME"}
+        try:
+            return 200, dict(self.imu.capture_temporary_reference(name))
+        except Exception as error:
+            return 409, {
+                "ok": False,
+                "reason": "IMU_TEMP_REFERENCE_CAPTURE_REJECTED",
+                "detail": str(error),
+            }
+
+    def imu_clear_temporary_reference(
+        self, token: str
+    ) -> tuple[int, dict[str, object]]:
+        if not self._authorized(token):
+            return self._unauthorized()
+        if rejection := self._active_operation_rejection():
+            return rejection
+        if self.imu is None:
+            return 409, {"ok": False, "reason": "IMU_UNAVAILABLE"}
+        try:
+            return 200, dict(self.imu.clear_temporary_reference())
+        except Exception as error:
+            self.safety.stop_motion("IMU_TEMP_REFERENCE_CLEAR_REJECTED")
+            return 409, {
+                "ok": False,
+                "reason": "IMU_TEMP_REFERENCE_CLEAR_REJECTED",
+                "detail": str(error),
+            }
+
+    def imu_restore_temporary_reference(
+        self, token: str, payload: dict[str, Any]
+    ) -> tuple[int, dict[str, object]]:
+        if not self._authorized(token):
+            return self._unauthorized()
+        if rejection := self._active_operation_rejection():
+            return rejection
+        if self.imu is None:
+            return 409, {"ok": False, "reason": "IMU_UNAVAILABLE"}
+        try:
+            return 200, dict(
+                self.imu.restore_temporary_reference(
+                    str(payload.get("name", "")),
+                    yaw_deg=float(payload["yawDeg"]),
+                    roll_deg=float(payload["rollDeg"]),
+                    pitch_deg=float(payload["pitchDeg"]),
+                )
+            )
+        except Exception as error:
+            self.safety.stop_motion("TEMP_REFERENCE_RESTORE_REJECTED")
+            return 409, {
+                "ok": False,
+                "reason": "TEMP_REFERENCE_RESTORE_REJECTED",
+                "detail": str(error),
+            }
+
+    def imu_start_relative_yaw_step(
+        self,
+        token: str,
+        payload: dict[str, Any],
+    ) -> tuple[int, dict[str, object]]:
+        if not self._authorized(token):
+            return self._unauthorized()
+        if rejection := self._active_operation_rejection():
+            return rejection
+        if self.imu is None:
+            return 409, {"ok": False, "reason": "IMU_UNAVAILABLE"}
+        direction = payload.get("direction")
+        if direction not in {"LEFT", "RIGHT"}:
+            self.safety.stop_motion("IMU_RELATIVE_YAW_STEP_INVALID_DIRECTION")
+            return 400, {"ok": False, "reason": "IMU_RELATIVE_YAW_STEP_INVALID_DIRECTION"}
+        try:
+            return 200, dict(self.imu.start_relative_yaw_step(direction))
+        except Exception as error:
+            self.safety.stop_motion("IMU_RELATIVE_YAW_STEP_REJECTED")
+            return 409, {
+                "ok": False,
+                "reason": "IMU_RELATIVE_YAW_STEP_REJECTED",
+                "detail": str(error),
+            }
+
     def imu_start_pitch_guard(self, token: str) -> tuple[int, dict[str, object]]:
         if not self._authorized(token):
             return self._unauthorized()
+        if rejection := self._active_operation_rejection():
+            return rejection
         if self.imu is None:
             return 409, {"ok": False, "reason": "IMU_UNAVAILABLE"}
         try:
@@ -119,6 +289,8 @@ class EdgeCommandService:
     def imu_start_recovery(self, token: str) -> tuple[int, dict[str, object]]:
         if not self._authorized(token):
             return self._unauthorized()
+        if rejection := self._active_operation_rejection():
+            return rejection
         if self.imu is None:
             return 409, {"ok": False, "reason": "IMU_UNAVAILABLE"}
         try:
@@ -131,6 +303,71 @@ class EdgeCommandService:
                 "detail": str(error),
             }
 
+    def forward_timed_continuous(
+        self,
+        token: str,
+        payload: dict[str, Any],
+        *,
+        now: datetime | None = None,
+    ) -> tuple[int, dict[str, object]]:
+        if not self._authorized(token):
+            return self._unauthorized()
+        if rejection := self._active_operation_rejection():
+            return rejection
+        try:
+            self.safety.begin_continuous_timed_forward(
+                speed=float(payload.get("speed", 0.40)),
+                duration_s=float(payload.get("durationSeconds", 10.0)),
+                now=now,
+            )
+        except Exception as error:
+            self.safety.disarm("FORWARD_TIMED_START_FAILED")
+            return 409, {
+                "ok": False,
+                "reason": "FORWARD_TIMED_START_FAILED",
+                "detail": str(error),
+            }
+        return 202, {
+            "ok": True,
+            "accepted": True,
+            "reason": "V2_FORWARD_TIMED_CONTINUOUS",
+            "localOperation": self.safety.local_operation,
+            "durationSeconds": float(payload.get("durationSeconds", 10.0)),
+        }
+
+    def forward_until_distance(
+        self,
+        token: str,
+        payload: dict[str, Any],
+        *,
+        now: datetime | None = None,
+    ) -> tuple[int, dict[str, object]]:
+        if not self._authorized(token):
+            return self._unauthorized()
+        if rejection := self._active_operation_rejection():
+            return rejection
+        try:
+            self.safety.begin_continuous_forward(
+                speed=float(payload.get("speed", 0.40)),
+                target_distance_m=float(payload.get("targetDistanceM", 0.20)),
+                deadline_s=float(payload.get("deadlineSeconds", 60.0)),
+                now=now,
+            )
+        except Exception as error:
+            self.safety.disarm("FORWARD_UNTIL_DISTANCE_START_FAILED")
+            return 409, {
+                "ok": False,
+                "reason": "FORWARD_UNTIL_DISTANCE_START_FAILED",
+                "detail": str(error),
+            }
+        return 202, {
+            "ok": True,
+            "accepted": True,
+            "reason": "V2_FORWARD_UNTIL_DISTANCE",
+            "localOperation": self.safety.local_operation,
+            "targetDistanceM": self.safety.local_operation_target_distance_m,
+        }
+
     def recover_path(
         self,
         token: str,
@@ -140,6 +377,8 @@ class EdgeCommandService:
     ) -> tuple[int, dict[str, object]]:
         if not self._authorized(token):
             return self._unauthorized()
+        if rejection := self._active_operation_rejection():
+            return rejection
         if self.imu is None:
             self.safety.disarm("RECOVER_PATH_IMU_UNAVAILABLE")
             return 409, {"ok": False, "reason": "IMU_UNAVAILABLE"}
@@ -180,10 +419,18 @@ class EdgeCommandService:
     ) -> tuple[int, dict[str, object]]:
         if not self._authorized(token):
             return self._unauthorized()
+        if rejection := self._active_operation_rejection():
+            return rejection
         if self.imu is None:
             self.safety.disarm("YAW_SCAN_360_IMU_UNAVAILABLE")
             return 409, {"ok": False, "reason": "IMU_UNAVAILABLE"}
         deadline_s = payload.get("deadlineSeconds", 60.0)
+        temporary_reference_name = payload.get("temporaryReferenceName")
+        if temporary_reference_name is not None and not isinstance(
+            temporary_reference_name, str
+        ):
+            self.safety.disarm("INVALID_TEMPORARY_REFERENCE_NAME")
+            return 400, {"ok": False, "reason": "INVALID_TEMPORARY_REFERENCE_NAME"}
         if (
             not isinstance(deadline_s, (int, float))
             or isinstance(deadline_s, bool)
@@ -193,12 +440,13 @@ class EdgeCommandService:
             self.safety.disarm("INVALID_YAW_SCAN_360_DEADLINE")
             return 400, {"ok": False, "reason": "INVALID_YAW_SCAN_360_DEADLINE"}
         try:
-            status = dict(
-                self.imu.start_yaw_scan_360(
-                    now=now or datetime.now(timezone.utc),
-                    deadline_s=float(deadline_s),
-                )
-            )
+            start_kwargs: dict[str, object] = {
+                "now": now or datetime.now(timezone.utc),
+                "deadline_s": float(deadline_s),
+            }
+            if temporary_reference_name is not None:
+                start_kwargs["temporary_reference_name"] = temporary_reference_name
+            status = dict(self.imu.start_yaw_scan_360(**start_kwargs))
         except Exception as error:
             self.safety.disarm("YAW_SCAN_360_START_FAILED")
             return 409, {
@@ -206,9 +454,12 @@ class EdgeCommandService:
                 "reason": "YAW_SCAN_360_START_FAILED",
                 "detail": str(error),
             }
+        expected_operation = (
+            "YAW_TEMP_180" if temporary_reference_name is not None else "YAW_SCAN_360"
+        )
         if (
             str(status.get("phase")) != "YAW_SCAN_360"
-            or status.get("localOperation") != "YAW_SCAN_360"
+            or status.get("localOperation") != expected_operation
         ):
             self.safety.disarm(str(status.get("reason", "YAW_SCAN_360_START_FAILED")))
             return 409, status
@@ -306,8 +557,10 @@ class EdgeCommandService:
         now: datetime | None = None,
     ) -> tuple[int, dict[str, object]]:
         if not self._authorized(token):
-            self.safety.disarm("UNAUTHORIZED")
             return self._unauthorized()
+        if payload.get("action") != "STOP":
+            if rejection := self._active_operation_rejection():
+                return rejection
         current = now or datetime.now(timezone.utc)
         try:
             command = self._parse_command(payload)

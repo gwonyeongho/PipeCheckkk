@@ -78,7 +78,7 @@ def test_yolo_status_analyzes_latest_pi_frame(tmp_path: Path) -> None:
     assert capture_response.content == b"fresh-jpeg"
 
 
-def test_yolo_frame_draws_bbox_and_colored_defect_mask(tmp_path: Path) -> None:
+def test_yolo_frame_draws_only_colored_defect_mask(tmp_path: Path) -> None:
     detector = FakeYoloDetector()
 
     def infer_with_mask(frame_bytes: bytes, frame_id: str):
@@ -109,4 +109,6 @@ def test_yolo_frame_draws_bbox_and_colored_defect_mask(tmp_path: Path) -> None:
     assert response.headers["content-type"].startswith("image/jpeg")
     rendered = Image.open(BytesIO(response.content)).convert("RGB")
     assert rendered.getpixel((30, 30)) != (255, 255, 255)
-    assert rendered.getpixel((10, 10)) != (255, 255, 255)
+    corner = rendered.getpixel((10, 10))
+    assert isinstance(corner, tuple)
+    assert sum(corner) > 700

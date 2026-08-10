@@ -13,6 +13,7 @@ from pipecheckkk_ai.models import (
 )
 
 LOGGER = logging.getLogger(__name__)
+DEFAULT_PERIODIC_PROGRESS_INTERVAL_S = 10.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -32,9 +33,12 @@ class ProgressAnnouncementProvider(Protocol):
     ) -> ProgressAnnouncement: ...
 
 
+AnnouncementPublisher = Callable[[ProgressAnnouncement], Awaitable[None]]
+
+
 @dataclass(slots=True)
 class PeriodicProgressTrigger:
-    interval_s: float = 5.0
+    interval_s: float = DEFAULT_PERIODIC_PROGRESS_INTERVAL_S
     _last_requested_at: float | None = field(default=None, init=False)
 
     def __post_init__(self) -> None:
@@ -46,15 +50,12 @@ class PeriodicProgressTrigger:
             self._last_requested_at = None
             return False
         if (
-            self._last_requested_at is None
-            or now - self._last_requested_at >= self.interval_s
+            self._last_requested_at is not None
+            and now - self._last_requested_at < self.interval_s
         ):
-            self._last_requested_at = now
-            return True
-        return False
-
-
-AnnouncementPublisher = Callable[[ProgressAnnouncement], Awaitable[None]]
+            return False
+        self._last_requested_at = now
+        return True
 
 
 class ProgressAnnouncementService:
@@ -104,13 +105,14 @@ class ProgressAnnouncementService:
         mission_id: str | None,
         mission_state: MissionState,
         generation_token: int | None = None,
-        publish_pending: bool = True,
+        publish_pending: bool = False,
         preserve_on_error: bool = False,
     ) -> ProgressAnnouncement:
         epoch = self._epoch if generation_token is None else generation_token
         async with self._lock:
             if epoch != self._epoch:
                 return self.current
+            previous = self.current
             if publish_pending:
                 self._revision += 1
                 pending = ProgressAnnouncement(
@@ -134,6 +136,8 @@ class ProgressAnnouncementService:
             except Exception:
                 LOGGER.exception("Qwen progress announcement generation failed")
                 if preserve_on_error:
+                    if epoch == self._epoch:
+                        self.current = previous
                     return self.current
                 announcement = ProgressAnnouncement(
                     mission_id=mission_id,
@@ -149,6 +153,28 @@ class ProgressAnnouncementService:
             self.current = announcement
             await self.publisher(announcement)
             return announcement
+
+    async def publish_stage_message(
+        self,
+        *,
+        message: str,
+        mission_id: str,
+        mission_state: MissionState = MissionState.RUNNING,
+    ) -> ProgressAnnouncement:
+        """Immediately publish a display fallback and supersede older Qwen work."""
+        self._epoch += 1
+        self._revision += 1
+        announcement = ProgressAnnouncement(
+            revision=self._revision,
+            mission_id=mission_id,
+            mission_state=mission_state,
+            message=message,
+            generated_at=utc_now(),
+            status="ready",
+        )
+        self.current = announcement
+        await self.publisher(announcement)
+        return announcement
 
 
 class ProgressEventDetector:

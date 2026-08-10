@@ -117,6 +117,31 @@ def test_yaw_scan_and_reference_restore_use_dedicated_authenticated_routes() -> 
     ]
 
 
+def test_temporary_reference_client_uses_dedicated_authenticated_routes() -> None:
+    observed = []
+
+    def opener(request, timeout):
+        observed.append((request.full_url, json.loads(request.data), request.headers["X-edge-token"]))
+        return FakeResponse({"ok": True})
+
+    client = HttpEdgeClient("http://edge:8765", "secret", opener=opener)
+    client.imu_capture_temporary_reference("AVOIDANCE")
+    client.imu_start_relative_yaw_step("LEFT")
+
+    assert observed == [
+        (
+            "http://edge:8765/imu/temporary-reference/capture",
+            {"name": "AVOIDANCE"},
+            "secret",
+        ),
+        (
+            "http://edge:8765/imu/yaw-step-relative",
+            {"direction": "LEFT"},
+            "secret",
+        ),
+    ]
+
+
 def test_imu_yaw_step_posts_direction_to_pi_endpoint() -> None:
     observed: list[tuple[str, dict[str, object]]] = []
 

@@ -84,8 +84,8 @@ class HermesInspectionRelay:
         return replace(self._status)
 
     async def start(self, payload: dict[str, object]) -> HermesRelayStatus:
-        if self._task is not None and not self._task.done():
-            raise RuntimeError("Hermes Discord VL inspection is already running")
+        if self._status.state == "RUNNING":
+            raise RuntimeError("Hermes inspection already running")
         validated = _validate_payload(payload)
         self._status = HermesRelayStatus(
             state="RUNNING",
@@ -108,27 +108,38 @@ class HermesInspectionRelay:
                 message=f"Hermes Discord VL 전달 오류: {type(error).__name__}",
                 ended_at=datetime.now(timezone.utc),
             )
-        else:
-            self._status = replace(
-                self._status,
-                state="COMPLETED",
-                message="Discord에 VL 분석과 단계 승인 요청을 전달했습니다.",
-                ended_at=datetime.now(timezone.utc),
-            )
 
-    async def stop(self) -> HermesRelayStatus:
+    async def _retire_task(self) -> None:
         task = self._task
+        self._task = None
         if task is not None and not task.done():
             task.cancel()
             try:
                 await task
             except asyncio.CancelledError:
                 pass
-        self._task = None
+
+    async def complete(self, message: str = "STOP_DISARMED") -> HermesRelayStatus:
+        if self._status.state != "RUNNING":
+            raise RuntimeError("Hermes inspection is not running")
+        await self._retire_task()
+        verified = message == "STOP_DISARMED"
         self._status = replace(
             self._status,
-            state="STOPPED",
-            message="Hermes Discord VL 점검을 중지했습니다.",
+            state="IDLE" if verified else "ERROR",
+            command=None,
+            message=("AI 점검 명령을 기다리고 있습니다." if verified else message),
+            ended_at=datetime.now(timezone.utc),
+        )
+        return self.status()
+
+    async def stop(self) -> HermesRelayStatus:
+        await self._retire_task()
+        self._status = replace(
+            self._status,
+            state="IDLE",
+            command=None,
+            message="AI 점검 명령을 기다리고 있습니다.",
             ended_at=datetime.now(timezone.utc),
         )
         return self.status()
