@@ -35,8 +35,6 @@ from pathlib import Path
 # Pi rejects any single local command above 0.80 and any HTTP command above maxSpeed.
 MAX_THROTTLE = 0.50
 MAX_FORWARD_BURST_MS = 4000
-YAW_STEP_PI_DEADLINE_S = 30.0
-YAW_STEP_OBSERVATION_GRACE_S = 2.0
 MOVE_PHASES = {"READY", "YAW_STEP_REACHED", "COMPLETED"}
 TEMP_REFERENCE_CAPTURE_ATTEMPTS = 5
 TEMP_REFERENCE_CAPTURE_RETRY_S = 0.2
@@ -611,45 +609,47 @@ def do_turn(edge: Edge, args) -> int:
     direction = args.direction.upper()
     if direction not in {"LEFT", "RIGHT"}:
         raise PilotError("direction must be LEFT or RIGHT")
-    wait_for_motion_preflight(edge, forward=False)
+    health = wait_for_motion_preflight(edge, forward=False)
 
-    if getattr(args, "current", False):
-        started = edge.imu_yaw_step_current(direction, float(args.degrees))
-    elif getattr(args, "relative", False):
-        started = edge.imu_yaw_step_relative(direction)
-    else:
-        started = edge.imu_yaw_step(direction)
-    if (
-        started.get("phase") != "PIVOT_YAW"
-        or started.get("localOperation") != "YAW_STEP"
-    ):
-        raise PilotError(f"Pi-owned yaw step rejected: {started}")
-    target = started.get("yawTargetDeg")
-    print(f"Pi-owned pivot {direction} toward cumulative target {target}°")
+    last_sequence = int(health.get("lastSequence", 0))
+    try:
+        if getattr(args, "current", False):
+            started = edge.imu_yaw_step_current(direction, float(args.degrees))
+        elif getattr(args, "relative", False):
+            started = edge.imu_yaw_step_relative(direction)
+        else:
+            started = edge.imu_yaw_step(direction)
+        if (
+            started.get("phase") != "PIVOT_YAW"
+            or started.get("localOperation") != "YAW_STEP"
+        ):
+            raise PilotError(f"Pi-owned yaw step rejected: {started}")
+        target = started.get("yawTargetDeg")
+        print(f"Pi-owned pivot {direction} toward cumulative target {target}°")
 
-    observation_s = max(float(args.timeout), YAW_STEP_PI_DEADLINE_S)
-    deadline = time.monotonic() + observation_s + YAW_STEP_OBSERVATION_GRACE_S
-    while time.monotonic() < deadline:
-        time.sleep(0.15)
-        health = edge.health()
-        imu = health.get("imu", {})
-        phase = str(imu.get("phase"))
-        if phase == "YAW_STEP_REACHED":
-            if (
-                health.get("armed") is not False
-                or health.get("localOperation") is not None
-                or imu.get("localOperation") is not None
-            ):
-                raise PilotError("Pi-owned yaw step terminal state is unsafe")
-            print(summarize(health))
-            return 0
-        if phase in {"ERROR", "PITCH_LIMIT_REACHED", "ROLL_LIMIT_REACHED"}:
-            print(summarize(health))
-            raise PilotError(f"pivot ended in {phase}")
-    raise PilotError(
-        f"pivot status did not become terminal after the Pi-owned "
-        f"{YAW_STEP_PI_DEADLINE_S:.0f}s deadline"
-    )
+        deadline = time.monotonic() + args.timeout
+        while time.monotonic() < deadline:
+            time.sleep(0.15)
+            health = edge.health()
+            last_sequence = int(health.get("lastSequence", last_sequence))
+            imu = health.get("imu", {})
+            phase = str(imu.get("phase"))
+            if phase == "YAW_STEP_REACHED":
+                if (
+                    health.get("armed") is not False
+                    or health.get("localOperation") is not None
+                    or imu.get("localOperation") is not None
+                ):
+                    raise PilotError("Pi-owned yaw step terminal state is unsafe")
+                print(summarize(health))
+                return 0
+            if phase in {"ERROR", "PITCH_LIMIT_REACHED", "ROLL_LIMIT_REACHED"}:
+                print(summarize(health))
+                raise PilotError(f"pivot ended in {phase}")
+        raise PilotError(f"pivot did not reach target within {args.timeout}s")
+    except Exception:
+        _stop_and_disarm(edge, last_sequence)
+        raise
 
 
 def _stop_and_disarm(edge: Edge, last_sequence: int) -> None:

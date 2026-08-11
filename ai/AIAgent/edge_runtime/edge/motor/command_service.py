@@ -32,18 +32,6 @@ class EdgeCommandService:
         self._reference_nonce_store = Path(reference_nonce_store)
         self.imu = imu
 
-    def _active_operation_rejection(self) -> tuple[int, dict[str, object]] | None:
-        with self.safety.safety_lock:
-            operation = self.safety.local_operation
-            if operation is None:
-                return None
-            return 409, {
-                "ok": False,
-                "accepted": False,
-                "reason": "LOCAL_OPERATION_ACTIVE",
-                "localOperation": operation,
-            }
-
     def health(self) -> dict[str, object]:
         with self.safety.safety_lock:
             left_output, right_output = self.safety.motor.current_speeds
@@ -118,8 +106,6 @@ class EdgeCommandService:
     ) -> tuple[int, dict[str, object]]:
         if not self._authorized(token):
             return self._unauthorized()
-        if rejection := self._active_operation_rejection():
-            return rejection
         if self.imu is None:
             return 409, {"ok": False, "reason": "IMU_UNAVAILABLE"}
         direction = payload.get("direction")
@@ -141,8 +127,6 @@ class EdgeCommandService:
     ) -> tuple[int, dict[str, object]]:
         if not self._authorized(token):
             return self._unauthorized()
-        if rejection := self._active_operation_rejection():
-            return rejection
         if self.imu is None:
             return 409, {"ok": False, "reason": "IMU_UNAVAILABLE"}
         direction = payload.get("direction")
@@ -204,8 +188,6 @@ class EdgeCommandService:
     ) -> tuple[int, dict[str, object]]:
         if not self._authorized(token):
             return self._unauthorized()
-        if rejection := self._active_operation_rejection():
-            return rejection
         if self.imu is None:
             return 409, {"ok": False, "reason": "IMU_UNAVAILABLE"}
         try:
@@ -223,8 +205,6 @@ class EdgeCommandService:
     ) -> tuple[int, dict[str, object]]:
         if not self._authorized(token):
             return self._unauthorized()
-        if rejection := self._active_operation_rejection():
-            return rejection
         if self.imu is None:
             return 409, {"ok": False, "reason": "IMU_UNAVAILABLE"}
         try:
@@ -251,8 +231,6 @@ class EdgeCommandService:
     ) -> tuple[int, dict[str, object]]:
         if not self._authorized(token):
             return self._unauthorized()
-        if rejection := self._active_operation_rejection():
-            return rejection
         if self.imu is None:
             return 409, {"ok": False, "reason": "IMU_UNAVAILABLE"}
         direction = payload.get("direction")
@@ -272,8 +250,6 @@ class EdgeCommandService:
     def imu_start_pitch_guard(self, token: str) -> tuple[int, dict[str, object]]:
         if not self._authorized(token):
             return self._unauthorized()
-        if rejection := self._active_operation_rejection():
-            return rejection
         if self.imu is None:
             return 409, {"ok": False, "reason": "IMU_UNAVAILABLE"}
         try:
@@ -289,8 +265,6 @@ class EdgeCommandService:
     def imu_start_recovery(self, token: str) -> tuple[int, dict[str, object]]:
         if not self._authorized(token):
             return self._unauthorized()
-        if rejection := self._active_operation_rejection():
-            return rejection
         if self.imu is None:
             return 409, {"ok": False, "reason": "IMU_UNAVAILABLE"}
         try:
@@ -312,8 +286,6 @@ class EdgeCommandService:
     ) -> tuple[int, dict[str, object]]:
         if not self._authorized(token):
             return self._unauthorized()
-        if rejection := self._active_operation_rejection():
-            return rejection
         try:
             self.safety.begin_continuous_timed_forward(
                 speed=float(payload.get("speed", 0.40)),
@@ -344,8 +316,6 @@ class EdgeCommandService:
     ) -> tuple[int, dict[str, object]]:
         if not self._authorized(token):
             return self._unauthorized()
-        if rejection := self._active_operation_rejection():
-            return rejection
         try:
             self.safety.begin_continuous_forward(
                 speed=float(payload.get("speed", 0.40)),
@@ -377,8 +347,6 @@ class EdgeCommandService:
     ) -> tuple[int, dict[str, object]]:
         if not self._authorized(token):
             return self._unauthorized()
-        if rejection := self._active_operation_rejection():
-            return rejection
         if self.imu is None:
             self.safety.disarm("RECOVER_PATH_IMU_UNAVAILABLE")
             return 409, {"ok": False, "reason": "IMU_UNAVAILABLE"}
@@ -419,8 +387,6 @@ class EdgeCommandService:
     ) -> tuple[int, dict[str, object]]:
         if not self._authorized(token):
             return self._unauthorized()
-        if rejection := self._active_operation_rejection():
-            return rejection
         if self.imu is None:
             self.safety.disarm("YAW_SCAN_360_IMU_UNAVAILABLE")
             return 409, {"ok": False, "reason": "IMU_UNAVAILABLE"}
@@ -557,10 +523,8 @@ class EdgeCommandService:
         now: datetime | None = None,
     ) -> tuple[int, dict[str, object]]:
         if not self._authorized(token):
+            self.safety.disarm("UNAUTHORIZED")
             return self._unauthorized()
-        if payload.get("action") != "STOP":
-            if rejection := self._active_operation_rejection():
-                return rejection
         current = now or datetime.now(timezone.utc)
         try:
             command = self._parse_command(payload)

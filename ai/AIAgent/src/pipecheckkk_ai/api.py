@@ -51,7 +51,6 @@ from pipecheckkk_ai.models import (
     ProgressAnnouncement,
     ProgressEventType,
     TelemetryObservation,
-    utc_now,
 )
 from pipecheckkk_ai.perception.base import PerceptionProvider
 from pipecheckkk_ai.perception.registry import create_perception_provider
@@ -463,7 +462,6 @@ def create_app(
     app.state.blockage_publish_tasks = set()
     app.state.blockage_publish_keys = set()
     app.state.latest_source_frame = None
-    app.state.latest_source_frame_identity = None
     app.state.inspection_step = 0
     app.state.inspection_context = {
         "area": None,
@@ -494,11 +492,7 @@ def create_app(
         if publish_key in app.state.blockage_publish_keys:
             return
         app.state.blockage_publish_keys.add(publish_key)
-        cached_frame = (
-            app.state.latest_source_frame
-            if app.state.latest_source_frame_identity == (session_id, operation_id)
-            else None
-        )
+        cached_frame = app.state.latest_source_frame
 
         async def publish() -> None:
             try:
@@ -529,8 +523,6 @@ def create_app(
     def clear_inspection_context() -> None:
         cancel_pending_defect_publish()
         app.state.inspection_step = 0
-        app.state.latest_source_frame = None
-        app.state.latest_source_frame_identity = None
         app.state.inspection_context = {
             "area": None,
             "session_id": None,
@@ -653,21 +645,18 @@ def create_app(
         last_fallback_upload = 0.0
         last_scoped_upload = 0.0
         last_telemetry_publish = 0.0
-        side_uploads: dict[str, asyncio.Task | None] = {
-            "fallback": None,
-            "scoped": None,
-        }
+        side_upload: asyncio.Task | None = None
 
-        def spawn_side_upload(slot: str, coroutine) -> bool:
+        def spawn_side_upload(coroutine) -> None:
             """업로드를 뒤에서 돌린다. 앞의 것이 안 끝났으면 이번 것은 버린다.
 
             기다리지 않는 것이 요점이다. 버려도 되는 이유는 둘 다 "최신 한 장"만
             의미가 있어서다 — 밀린 프레임을 굳이 따라잡을 필요가 없다.
             """
-            side_upload = side_uploads[slot]
+            nonlocal side_upload
             if side_upload is not None and not side_upload.done():
                 coroutine.close()      # 안 기다린 코루틴 경고를 막는다
-                return False
+                return
             task = asyncio.create_task(coroutine)
 
             def report_result(done: asyncio.Task) -> None:
@@ -678,8 +667,7 @@ def create_app(
                     LOGGER.warning("EC2 보조 업로드 실패: %s", type(error).__name__)
 
             task.add_done_callback(report_result)
-            side_uploads[slot] = task
-            return True
+            side_upload = task
 
         # 다음 주기의 마감시각. `sleep(interval)` 을 작업 **뒤에** 두면 실제 주기가
         # 「작업시간 + interval」이 된다. 마감시각 기준으로 재우면 작업이 빨라진 만큼
@@ -782,15 +770,8 @@ def create_app(
                     LOGGER.warning("YOLO inference unavailable: %s", type(error).__name__)
                 frame_had_error = True
 
-            if source_frame is not None and inspection_identity is not None:
-                latest_context = dict(app.state.inspection_context)
-                latest_identity = (
-                    latest_context.get("session_id"),
-                    latest_context.get("operation_id"),
-                )
-                if latest_identity == inspection_identity:
-                    app.state.latest_source_frame = source_frame
-                    app.state.latest_source_frame_identity = inspection_identity
+            if source_frame is not None:
+                app.state.latest_source_frame = source_frame
 
             if rendered is not None:
                 if active_frame_stream_publisher is not None:
@@ -802,11 +783,8 @@ def create_app(
                     if active_frame_stream_publisher is None:
                         await active_cloud_publisher.upload_live_frame(rendered)
                     elif captured_at - last_fallback_upload >= FALLBACK_UPLOAD_PERIOD_S:
-                        if spawn_side_upload(
-                            "fallback",
-                            active_cloud_publisher.upload_live_frame(rendered),
-                        ):
-                            last_fallback_upload = captured_at
+                        last_fallback_upload = captured_at
+                        spawn_side_upload(active_cloud_publisher.upload_live_frame(rendered))
 
                     context = dict(app.state.inspection_context)
                     current_session_id = context.get("session_id")
@@ -819,15 +797,14 @@ def create_app(
                     )
                     if inspection_identity is not None and current_identity == inspection_identity:
                         if captured_at - last_scoped_upload >= SCOPED_UPLOAD_PERIOD_S:
-                            if spawn_side_upload(
-                                "scoped",
+                            last_scoped_upload = captured_at
+                            spawn_side_upload(
                                 active_cloud_publisher.upload_frame(
                                     rendered,
                                     session_id=inspection_identity[0],
                                     operation_id=inspection_identity[1],
-                                ),
-                            ):
-                                last_scoped_upload = captured_at
+                                )
+                            )
 
                         if inspection_identity != active_detection_identity:
                             published_detection_signatures.clear()
@@ -1435,10 +1412,6 @@ def create_app(
     async def start_hermes_vl(
         request: HermesStartRequest,
     ) -> dict[str, object]:
-        if active_hermes_relay.status().state == "RUNNING":
-            raise HTTPException(status_code=409, detail="Hermes inspection already running")
-        app.state.latest_source_frame = None
-        app.state.latest_source_frame_identity = None
         if command_bridge is not None:
             try:
                 if command_bridge.status.armed:
@@ -1492,11 +1465,6 @@ def create_app(
                 }
             )
             mission_agent.start_mission(request.area)
-            app.state.latest_source_frame = frame
-            app.state.latest_source_frame_identity = (
-                request.session_id,
-                request.operation_id,
-            )
         except RuntimeError as error:
             clear_inspection_context()
             raise HTTPException(status_code=409, detail=str(error)) from error
@@ -1528,31 +1496,22 @@ def create_app(
         if app.state.inspection_context.get("operation_id") != request.operation_id:
             raise HTTPException(status_code=409, detail="inspection operation does not match")
         try:
-            relay_status = await active_hermes_relay.complete(request.message)
+            relay_status = active_hermes_relay.complete(request.message)
         except RuntimeError as error:
             raise HTTPException(status_code=409, detail=str(error)) from error
-        if relay_status.state == "IDLE":
-            if mission_agent.snapshot.state is MissionState.RUNNING:
-                mission_agent.complete_mission()
-            if mission_agent.snapshot.state is not MissionState.IDLE:
-                mission_agent.reset()
-        elif mission_agent.snapshot.state is MissionState.RUNNING:
-            mission_agent.snapshot.state = MissionState.ERROR
-            mission_agent.snapshot.reason_code = "REPLAY_STOP_UNVERIFIED"
-            mission_agent.snapshot.message = (
-                "Replay ended without verified STOP/DISARM confirmation."
-            )
-            mission_agent.snapshot.agent_action = "AWAIT_OPERATOR_VERIFICATION"
-            mission_agent.snapshot.agent_reason = request.message
-            mission_agent.snapshot.ended_at = utc_now()
-        clear_inspection_context()
-        await progress_service.reset()
+        if mission_agent.snapshot.state is MissionState.RUNNING:
+            mission_agent.complete_mission()
+        if mission_agent.snapshot.state is not MissionState.IDLE:
+            mission_agent.reset()
         return asdict(relay_status)
 
     @app.post("/api/hermes/stage", status_code=202)
     async def publish_hermes_stage(
         request: HermesDecisionRequest,
     ) -> dict[str, object]:
+        app.state.inspection_step = request.step
+        if not _automatic_yolo_db_publish_allowed(request.step):
+            cancel_pending_defect_publish()
         context = dict(app.state.inspection_context)
         session_id = context.get("session_id")
         operation_id = context.get("operation_id")
@@ -1560,9 +1519,6 @@ def create_app(
             operation_id, str
         ) or not operation_id:
             raise HTTPException(status_code=409, detail="no active inspection identity")
-        app.state.inspection_step = request.step
-        if not _automatic_yolo_db_publish_allowed(request.step):
-            cancel_pending_defect_publish()
         if request.step == 20 and "BLOCKAGE" in request.action.upper():
             schedule_blockage_publish(
                 session_id=session_id,

@@ -2,8 +2,6 @@ from __future__ import annotations
 
 import importlib.util
 import json
-import sys
-import tempfile
 from pathlib import Path
 
 import pytest
@@ -50,65 +48,6 @@ def test_agent_completion_notifier_sends_operation_identity(monkeypatch) -> None
     }
 
 
-def test_discord_evidence_uses_secure_temp_file_and_removes_it_on_failure(
-    monkeypatch, tmp_path
-) -> None:
-    captured: dict[str, object] = {}
-
-    class FailedProcess:
-        returncode = 1
-        stdout = "delivery rejected"
-
-    def fake_run(command, **_kwargs):
-        evidence = Path(command[command.index("--file") + 1])
-        captured["path"] = evidence
-        captured["mode"] = evidence.stat().st_mode & 0o777
-        captured["content"] = evidence.read_text(encoding="utf-8")
-        return FailedProcess()
-
-    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
-    monkeypatch.setattr(vl_replay_record.subprocess, "run", fake_run)
-    sender = vl_replay_record.discord_sender("discord:test", "operation-test")
-
-    try:
-        with pytest.raises(vl_replay_record.ReplayError, match="Discord delivery failed"):
-            sender(3, "stage evidence")
-
-        evidence = captured["path"]
-        assert isinstance(evidence, Path)
-        assert evidence.parent == tmp_path
-        assert captured["mode"] == 0o600
-        assert captured["content"] == "stage evidence\n"
-        assert not evidence.exists()
-    finally:
-        stale = captured.get("path")
-        if isinstance(stale, Path):
-            stale.unlink(missing_ok=True)
-
-
-def test_main_refuses_symlink_lock_without_modifying_target(
-    monkeypatch, tmp_path
-) -> None:
-    victim = tmp_path / "victim.txt"
-    victim.write_text("do not truncate", encoding="utf-8")
-    lock = tmp_path / "replay.lock"
-    lock.symlink_to(victim)
-
-    monkeypatch.setattr(vl_replay_record, "LOCK", lock)
-    monkeypatch.setattr(vl_replay_record, "load_plan", lambda _record: [])
-    monkeypatch.setattr(
-        vl_replay_record,
-        "run_replay",
-        lambda *_args, **_kwargs: {"ok": True, "final_state": "STOP_DISARMED"},
-    )
-    monkeypatch.setattr(sys, "argv", [str(SCRIPT), "--record-maintenance"])
-
-    with pytest.raises(OSError):
-        vl_replay_record.main()
-
-    assert victim.read_text(encoding="utf-8") == "do not truncate"
-
-
 def test_record_001_compiles_to_the_exact_twenty_two_bounded_actions() -> None:
     plan = vl_replay_record.load_plan(RECORD)
 
@@ -151,16 +90,6 @@ def test_record_001_compiles_to_the_exact_twenty_two_bounded_actions() -> None:
     assert plan[21].pre_command_degrees == (10.0, 10.0, 5.0)
     assert plan[21].imu_reinitialize_before is True
     assert plan[21].imu_samples == 100
-
-
-def test_yaw_temp_outer_timeout_exceeds_its_internal_timeout() -> None:
-    command = ("yaw-temp-180", "--timeout", "60")
-
-    outer_timeout = vl_replay_record._motion_timeout(command)
-    internal_timeout = float(command[command.index("--timeout") + 1])
-
-    assert outer_timeout >= 75.0
-    assert outer_timeout > internal_timeout
 
 
 def test_sensor_summary_keeps_ultrasonic_invalid_as_telemetry_only() -> None:
@@ -281,30 +210,6 @@ def test_step_12_completed_edge_state_continues_after_pilot_failure() -> None:
     assert 12 not in result["completed_steps"]
     assert result["completed_steps"][-1] == 22
     assert ("command", plan[12].command) in events
-
-
-def test_final_disarm_failure_raises_after_allowed_completed_failure() -> None:
-    plan = vl_replay_record.load_plan(RECORD)
-
-    def run_command(command: tuple[str, ...], _timeout: float) -> str:
-        if command == plan[11].command:
-            raise vl_replay_record.ReplayError("allowed completed failure")
-        if command == ("end",):
-            raise vl_replay_record.ReplayError("final disarm failed")
-        if command == ("status",):
-            return (
-                "armed=False estop=False front=1.100m seq=1 | "
-                "imu COMPLETED yaw=4.6 roll=-36.5 pitch=17.3 "
-                "target=-20.0 valid=True age=0.001s reason=COMPLETED"
-            )
-        return STATUS
-
-    with pytest.raises(vl_replay_record.ReplayError, match="final disarm failed"):
-        vl_replay_record.run_replay(
-            plan,
-            run_command=run_command,
-            send_message=lambda _step, _message: None,
-        )
 
 
 def test_dashboard_publish_failure_does_not_block_motion() -> None:

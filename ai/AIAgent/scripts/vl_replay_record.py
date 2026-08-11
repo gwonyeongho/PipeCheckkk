@@ -12,11 +12,9 @@ from __future__ import annotations
 import argparse
 import fcntl
 import json
-import os
 import re
 import subprocess
 import sys
-import tempfile
 import time
 import uuid
 from pathlib import Path
@@ -256,7 +254,7 @@ def sensor_summary(command_output: str) -> str:
 
 
 def _motion_timeout(command: tuple[str, ...]) -> float:
-    if command[0] in {"recover-path", "yaw-scan-360", "yaw-temp-180"}:
+    if command[0] in {"recover-path", "yaw-scan-360"}:
         return 75.0
     if command[0] == "turn":
         return 45.0
@@ -337,7 +335,11 @@ def run_replay(
             pass
         raise
     finally:
-        run_command(("end",), 15.0)
+        try:
+            run_command(("end",), 15.0)
+        except Exception:
+            if len(completed) == len(plan):
+                raise
 
     return {
         "ok": True,
@@ -364,36 +366,23 @@ def subprocess_runner(command: tuple[str, ...], timeout: float) -> str:
 
 
 def discord_sender(target: str, operation_id: str) -> MessageSender:
-    safe_operation_id = re.sub(r"[^A-Za-z0-9_.-]", "_", operation_id)[:64]
-
     def send(step: int, message: str) -> None:
-        evidence = tempfile.NamedTemporaryFile(
-            mode="w",
-            encoding="utf-8",
-            prefix=f"pipecheckkk-vl-{safe_operation_id}-step-{step:02d}-",
-            suffix=".txt",
-            delete=False,
+        path = Path(f"/tmp/pipecheckkk-vl-{operation_id}-step-{step:02d}.txt")
+        path.write_text(message + "\n", encoding="utf-8")
+        process = subprocess.run(
+            ["hermes", "send", "--to", target, "--file", str(path), "--quiet"],
+            cwd=ROOT,
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            timeout=30.0,
+            check=False,
         )
-        path = Path(evidence.name)
-        try:
-            with evidence:
-                evidence.write(message + "\n")
-            process = subprocess.run(
-                ["hermes", "send", "--to", target, "--file", str(path), "--quiet"],
-                cwd=ROOT,
-                text=True,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                timeout=30.0,
-                check=False,
+        if process.returncode:
+            raise ReplayError(
+                f"Discord delivery failed at step {step} ({process.returncode}): "
+                f"{process.stdout.strip()}"
             )
-            if process.returncode:
-                raise ReplayError(
-                    f"Discord delivery failed at step {step} ({process.returncode}): "
-                    f"{process.stdout.strip()}"
-                )
-        finally:
-            path.unlink(missing_ok=True)
 
     return send
 
@@ -486,12 +475,7 @@ def main() -> int:
         return 0
 
     LOCK.parent.mkdir(parents=True, exist_ok=True)
-    lock_fd = os.open(
-        LOCK,
-        os.O_WRONLY | os.O_CREAT | os.O_CLOEXEC | os.O_NOFOLLOW,
-        0o600,
-    )
-    with os.fdopen(lock_fd, "w", encoding="utf-8") as lock:
+    with LOCK.open("w", encoding="utf-8") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:

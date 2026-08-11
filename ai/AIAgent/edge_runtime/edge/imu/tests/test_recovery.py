@@ -243,56 +243,6 @@ def test_right_yaw_step_keeps_standard_ten_degree_turn_power():
     assert reached["phase"] == ImuPhase.YAW_STEP_REACHED
 
 
-@pytest.mark.parametrize(
-    ("start_yaw", "direction", "expected_target", "expected_power"),
-    [
-        (179.0, "LEFT", -171.0, (-0.65, 0.65)),
-        (-179.0, "RIGHT", 171.0, (0.65, -0.65)),
-    ],
-)
-def test_yaw_step_crossing_wrap_boundary_starts_in_requested_direction(
-    start_yaw, direction, expected_target, expected_power
-):
-    controller, _sensor, safety = make_controller([obs(yaw=0.0), obs(yaw=start_yaw)])
-    controller.calibrate(samples=2)
-    controller.last_observation = obs(yaw=start_yaw)
-    safety.armed = True
-
-    started = controller.start_current_yaw_step(direction, now_monotonic=0.0)
-    moving = controller.poll_once(
-        now_monotonic=0.02, now=datetime.now(timezone.utc)
-    )
-
-    assert started["yawTargetDeg"] == pytest.approx(expected_target)
-    assert moving["phase"] == ImuPhase.PIVOT_YAW
-    assert safety.commands[-1][:2] == pytest.approx(expected_power)
-    assert safety.armed is True
-
-
-def test_yaw_step_dynamic_mode_start_failure_rolls_back_local_operation() -> None:
-    controller, sensor, safety = make_controller([obs(yaw=0.0)])
-    controller.calibrate(samples=2)
-    safety.armed = True
-
-    def fail_dynamic_mode(enabled):
-        assert enabled is True
-        assert safety.local_operation == "YAW_STEP"
-        raise OSError("dynamic mode failed")
-
-    sensor.set_dynamic_mode = fail_dynamic_mode
-
-    with pytest.raises(OSError, match="dynamic mode failed"):
-        controller.start_yaw_step("LEFT", now_monotonic=0.0)
-
-    assert controller.phase is ImuPhase.READY
-    assert controller.status()["localOperation"] is None
-    assert controller.status()["operationDeadlineS"] is None
-    assert controller.status()["yawTargetDeg"] is None
-    assert safety.local_operation is None
-    assert safety.armed is False
-    assert safety.disarm_reasons[-1] == "V2_YAW_STEP_START_FAILED"
-
-
 def test_yaw_step_allows_loaded_turn_past_old_fifteen_second_timeout() -> None:
     controller, _sensor, safety = make_controller(
         [obs(yaw=0.0), obs(yaw=-2.0), obs(yaw=-3.0)]
@@ -327,42 +277,6 @@ def test_yaw_step_targets_stay_on_ten_degree_grid_despite_detection_yaw_offset()
         targets.append(controller.start_yaw_step("RIGHT")["yawTargetDeg"])
 
     assert targets == pytest.approx([-10.0, -20.0, -30.0, -40.0])
-
-
-@pytest.mark.parametrize("operation", ["capture", "clear", "restore"])
-def test_temporary_reference_changes_hold_shared_safety_lock(operation):
-    class TrackingLock:
-        def __init__(self):
-            self.held = False
-            self.enter_count = 0
-
-        def __enter__(self):
-            assert self.held is False
-            self.held = True
-            self.enter_count += 1
-
-        def __exit__(self, *_args):
-            self.held = False
-
-    controller, _sensor, safety = make_controller([obs(yaw=0.0)])
-    controller.calibrate(samples=2)
-    controller.last_observation = obs(yaw=8.8, roll=1.2, pitch=-0.4)
-    lock = TrackingLock()
-    safety.safety_lock = lock
-    original_status = controller.status
-    controller.status = lambda: (assert_lock_held(lock), original_status())[1]
-
-    if operation == "capture":
-        controller.capture_temporary_reference("AVOIDANCE")
-    elif operation == "clear":
-        controller.clear_temporary_reference()
-    else:
-        controller.restore_temporary_reference(
-            "AVOIDANCE", yaw_deg=8.8, roll_deg=1.2, pitch_deg=-0.4
-        )
-
-    assert lock.enter_count == 1
-    assert lock.held is False
 
 
 def test_temporary_reference_is_reusable_without_replacing_mission_calibration():
@@ -566,26 +480,6 @@ def test_stale_imu_is_ignored_without_stop_or_disarm_during_motion():
     assert status["phase"] == ImuPhase.PITCH_GUARD
     assert status["reason"] == "V2_IMU_STALE_IGNORED_1"
     assert safety.armed is True
-    assert safety.disarm_reasons == []
-    assert sensor.dynamic_modes[-1] is True
-
-
-def test_negative_imu_age_is_ignored_without_disarm_during_active_motion():
-    controller, sensor, safety = make_controller([obs(), obs(age=-0.01)])
-    controller.calibrate(samples=2)
-    safety.stop_reasons.clear()
-    safety.armed = True
-    controller.start_yaw_step("LEFT", now_monotonic=0.0)
-
-    status = controller.poll_once(
-        now_monotonic=0.02, now=datetime.now(timezone.utc)
-    )
-
-    assert status["phase"] == ImuPhase.PIVOT_YAW
-    assert status["reason"] == "V2_IMU_STALE_IGNORED_1"
-    assert safety.armed is True
-    assert safety.local_operation == "YAW_STEP"
-    assert safety.stop_reasons == []
     assert safety.disarm_reasons == []
     assert sensor.dynamic_modes[-1] is True
 

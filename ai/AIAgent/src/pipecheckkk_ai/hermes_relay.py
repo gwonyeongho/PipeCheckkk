@@ -109,32 +109,27 @@ class HermesInspectionRelay:
                 ended_at=datetime.now(timezone.utc),
             )
 
-    async def _retire_task(self) -> None:
+    def complete(self, message: str = "기록1 점검을 완료했습니다.") -> HermesRelayStatus:
+        if self._status.state != "RUNNING":
+            raise RuntimeError("Hermes inspection is not running")
+        self._status = replace(
+            self._status,
+            state="IDLE",
+            command=None,
+            message="AI 점검 명령을 기다리고 있습니다.",
+            ended_at=datetime.now(timezone.utc),
+        )
+        return self.status()
+
+    async def stop(self) -> HermesRelayStatus:
         task = self._task
-        self._task = None
         if task is not None and not task.done():
             task.cancel()
             try:
                 await task
             except asyncio.CancelledError:
                 pass
-
-    async def complete(self, message: str = "STOP_DISARMED") -> HermesRelayStatus:
-        if self._status.state != "RUNNING":
-            raise RuntimeError("Hermes inspection is not running")
-        await self._retire_task()
-        verified = message == "STOP_DISARMED"
-        self._status = replace(
-            self._status,
-            state="IDLE" if verified else "ERROR",
-            command=None,
-            message=("AI 점검 명령을 기다리고 있습니다." if verified else message),
-            ended_at=datetime.now(timezone.utc),
-        )
-        return self.status()
-
-    async def stop(self) -> HermesRelayStatus:
-        await self._retire_task()
+        self._task = None
         self._status = replace(
             self._status,
             state="IDLE",
